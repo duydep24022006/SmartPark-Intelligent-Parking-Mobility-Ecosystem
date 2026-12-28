@@ -47,11 +47,15 @@ export interface PartnerSession {
   exitQrVerified: boolean;
 }
 
-const DEV_PARTNER_ACCOUNTS: Record<PartnerRole, { identifier: string; password: string }> = {
-  OWNER: { identifier: "owner.alpha@smartpark.local", password: "SmartPark@2026" },
-  MANAGER: { identifier: "manager.alpha@smartpark.local", password: "SmartPark@2026" },
-  GUARD: { identifier: "guard.alpha@smartpark.local", password: "SmartPark@2026" },
-};
+const IS_DEV = process.env.NODE_ENV === "development";
+
+const DEV_PARTNER_ACCOUNTS: Record<PartnerRole, { identifier: string; password: string }> | null = IS_DEV
+  ? {
+      OWNER: { identifier: "owner.alpha@smartpark.local", password: "SmartPark@2026" },
+      MANAGER: { identifier: "manager.alpha@smartpark.local", password: "SmartPark@2026" },
+      GUARD: { identifier: "guard.alpha@smartpark.local", password: "SmartPark@2026" },
+    }
+  : null;
 
 const LOT_TYPE_VI: Record<string, string> = {
   COMMERCIAL: "Thương mại",
@@ -183,7 +187,7 @@ interface PartnerStateValue {
 
 const EMPTY_LOT: PartnerLot = {
   id: "",
-  name: "Đang tải bãi xe từ PostgreSQL...",
+  name: "Đang tải danh sách bãi xe...",
   capacity: 0,
   present: 0,
   held: 0,
@@ -390,6 +394,14 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
       // 2. First-visit dev convenience fallback if no session cookie exists yet
       if (loggedOutRef.current) return;
+      if (!IS_DEV || !DEV_PARTNER_ACCOUNTS) {
+        setBackendConnected(false);
+        saveToken(null);
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+          window.location.replace("/login");
+        }
+        return;
+      }
       const creds = DEV_PARTNER_ACCOUNTS.OWNER;
       const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
@@ -475,6 +487,11 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       });
     }
     saveToken(null);
+    try {
+      window.localStorage.removeItem("smartpark_gate_live_state");
+    } catch {
+      // ignore storage errors
+    }
     setCurrentUser(null);
     setLots([]);
     setSelectedLotId("");
@@ -578,7 +595,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     await reloadCurrentLot();
     return {
       ok: true,
-      message: `Đã ghi nhận xe ${res.data.plate} vào bãi thành công (đã lưu PostgreSQL).`,
+      message: `Đã ghi nhận xe ${res.data.plate} vào bãi thành công.`,
       session: res.data,
     };
   }
@@ -718,7 +735,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     return {
       ok: true,
       newVersion: res.data.configVersion,
-      message: `Đã lưu cấu hình khả năng vận hành lên PostgreSQL (phiên bản v${res.data.configVersion}) và ghi nhật ký kiểm toán.`,
+      message: `Đã lưu cấu hình khả năng vận hành lên hệ thống (phiên bản v${res.data.configVersion}) và ghi nhật ký kiểm toán.`,
     };
   }
 
@@ -736,7 +753,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm cư dân thất bại" };
     await reloadCurrentLot();
-    return { ok: true, message: `Đã lưu cư dân phòng ${payload.roomCode} xuống PostgreSQL.` };
+    return { ok: true, message: `Đã lưu cư dân phòng ${payload.roomCode} lên hệ thống.` };
   }
 
   async function collectResidentFeeLive(billingItemId: string): Promise<{ ok: boolean; message: string }> {
@@ -747,7 +764,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     );
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thu phí cư dân thất bại" };
     await reloadCurrentLot();
-    return { ok: true, message: "Đã xác nhận thu phí tháng và lưu vào PostgreSQL." };
+    return { ok: true, message: "Đã xác nhận thu phí tháng và lưu lên hệ thống." };
   }
 
   async function createServiceLive(payload: {
@@ -763,7 +780,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm gói dịch vụ thất bại" };
     await reloadCurrentLot();
-    return { ok: true, message: `Đã thêm gói "${payload.name}" vào PostgreSQL.` };
+    return { ok: true, message: `Đã thêm gói "${payload.name}" vào hệ thống.` };
   }
 
   async function updateServiceLive(
@@ -777,7 +794,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     );
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật gói dịch vụ thất bại" };
     await reloadCurrentLot();
-    return { ok: true, message: "Đã cập nhật biểu phí / trạng thái gói trên PostgreSQL." };
+    return { ok: true, message: "Đã cập nhật biểu phí / trạng thái gói trên hệ thống." };
   }
 
   async function createStaffLive(payload: {
@@ -795,7 +812,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     await reloadCurrentLot();
     return {
       ok: true,
-      message: `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập) trên PostgreSQL.`,
+      message: `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập).`,
     };
   }
 
@@ -814,8 +831,8 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       ok: true,
       message:
         status === "SUSPENDED"
-          ? "Đã tạm ngưng nhân sự & thu hồi ngay phiên đăng nhập đang mở trên PostgreSQL."
-          : "Đã kích hoạt lại nhân sự trên PostgreSQL.",
+          ? "Đã tạm ngưng nhân sự & thu hồi ngay phiên đăng nhập đang mở."
+          : "Đã kích hoạt lại nhân sự thành công.",
     };
   }
 
@@ -870,7 +887,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       message:
         action === "PING" || action === "RESTART"
           ? `Đã gửi yêu cầu ${action} xuống thiết bị (đang chờ heartbeat thực tế xác nhận).`
-          : `Đã cập nhật trạng thái thiết bị (${action}) trên PostgreSQL.`,
+          : `Đã cập nhật trạng thái thiết bị (${action}) thành công.`,
     };
   }
 
@@ -892,7 +909,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     await reloadCurrentLot();
     return {
       ok: true,
-      message: `Đã gửi phiếu hỗ trợ #${res.data.code} tới bộ phận CSKH SmartPark Control và lưu vào PostgreSQL.`,
+      message: `Đã gửi phiếu hỗ trợ #${res.data.code} tới bộ phận CSKH SmartPark Control.`,
     };
   }
 

@@ -180,7 +180,7 @@ export default function PartnerStaffPage() {
             {staff.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-sm text-text-secondary">
-                  Đang tải danh sách nhân sự bãi xe từ PostgreSQL...
+                  Đang tải danh sách nhân sự bãi xe...
                 </td>
               </tr>
             ) : null}

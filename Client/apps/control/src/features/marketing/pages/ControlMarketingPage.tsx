@@ -52,7 +52,7 @@ export default function ControlMarketingPage() {
   return (
     <ControlShell
       title="Marketing, Khuyến mãi & Loyalty"
-      subtitle="Quản lý chiến dịch mã ưu đãi toàn nền tảng và danh sách hạng thành viên tích điểm từ PostgreSQL"
+      subtitle="Quản lý chiến dịch mã ưu đãi toàn nền tảng và danh sách hạng thành viên tích điểm"
     >
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <KpiCard label="Chiến dịch đang chạy" value={String(liveMarketing?.activeCampaigns ?? 0)} tone="blue" />

@@ -40,7 +40,7 @@ export default function PartnerSupportPage() {
         <section className="rounded-xl border border-border-default bg-surface p-6 lg:col-span-5">
           <h2 className="font-title text-section-title">Gửi yêu cầu hỗ trợ kỹ thuật / đối soát</h2>
           <p className="mt-1 text-body-sm text-text-secondary">
-            Phiếu yêu cầu được lưu trực tiếp lên PostgreSQL và chuyển ngay tới Trung tâm CSKH SmartPark Control.
+            Phiếu yêu cầu được lưu trực tiếp lên hệ thống và chuyển ngay tới Trung tâm CSKH SmartPark Control.
           </p>
           <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
             <label className="flex flex-col gap-1.5 text-sm">

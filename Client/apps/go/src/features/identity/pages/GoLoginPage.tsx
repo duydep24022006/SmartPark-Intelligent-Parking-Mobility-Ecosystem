@@ -6,18 +6,22 @@ import { useRouter } from "next/navigation";
 import { AlertBanner } from "@smartpark/ui";
 import { useGo } from "@/providers/GoContext";
 
-const DEV_GO_ACCOUNTS = [
-  { email: "driver.dev@smartpark.local", label: "Nguyễn Minh An (SP-DRV-0001 • Ví chính + Đang gửi xe)" },
-  { email: "driver.lan@smartpark.local", label: "Vũ Thị Lan (SP-DRV-0002 • Hạng Vàng + Trả sau)" },
-  { email: "driver.binh@smartpark.local", label: "Trần Thị Bình (SP-DRV-0003 • Tiêu chuẩn)" },
-  { email: "driver.tuan@smartpark.local", label: "Phạm Minh Tuấn (SP-DRV-0004 • Ví trả sau quá hạn)" },
-];
+const IS_DEV = process.env.NODE_ENV === "development";
+
+const DEV_GO_ACCOUNTS = IS_DEV
+  ? [
+      { email: "driver.dev@smartpark.local", label: "Nguyễn Minh An (SP-DRV-0001 • Ví chính + Đang gửi xe)" },
+      { email: "driver.lan@smartpark.local", label: "Vũ Thị Lan (SP-DRV-0002 • Hạng Vàng + Trả sau)" },
+      { email: "driver.binh@smartpark.local", label: "Trần Thị Bình (SP-DRV-0003 • Tiêu chuẩn)" },
+      { email: "driver.tuan@smartpark.local", label: "Phạm Minh Tuấn (SP-DRV-0004 • Ví trả sau quá hạn)" },
+    ]
+  : [];
 
 export default function GoLoginPage() {
   const router = useRouter();
   const { loginWithCredentials } = useGo();
-  const [identifier, setIdentifier] = useState("driver.dev@smartpark.local");
-  const [password, setPassword] = useState("SmartPark@2026");
+  const [identifier, setIdentifier] = useState(IS_DEV ? (DEV_GO_ACCOUNTS[0]?.email ?? "") : "");
+  const [password, setPassword] = useState(IS_DEV ? "SmartPark@2026" : "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,23 +65,25 @@ export default function GoLoginPage() {
         {error ? <AlertBanner tone="error">{error}</AlertBanner> : null}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-          <label className="flex flex-col gap-1.5 text-sm">
-            <span className="font-semibold">Chọn nhanh tài khoản kiểm thử</span>
-            <select
-              value={DEV_GO_ACCOUNTS.some((a) => a.email === identifier) ? identifier : ""}
-              onChange={(e) => {
-                if (e.target.value) setIdentifier(e.target.value);
-              }}
-              className="min-h-[44px] rounded-lg border border-border-strong bg-surface-bg px-3 text-xs"
-            >
-              <option value="">-- Nhập thủ công bên dưới --</option>
-              {DEV_GO_ACCOUNTS.map((acc) => (
-                <option key={acc.email} value={acc.email}>
-                  {acc.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {IS_DEV && DEV_GO_ACCOUNTS.length > 0 ? (
+            <label className="flex flex-col gap-1.5 text-sm">
+              <span className="font-semibold">Chọn nhanh tài khoản kiểm thử</span>
+              <select
+                value={DEV_GO_ACCOUNTS.some((a) => a.email === identifier) ? identifier : ""}
+                onChange={(e) => {
+                  if (e.target.value) setIdentifier(e.target.value);
+                }}
+                className="min-h-[44px] rounded-lg border border-border-strong bg-surface-bg px-3 text-xs"
+              >
+                <option value="">-- Nhập thủ công bên dưới --</option>
+                {DEV_GO_ACCOUNTS.map((acc) => (
+                  <option key={acc.email} value={acc.email}>
+                    {acc.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
 
           <label className="flex flex-col gap-1.5 text-sm">
             <span className="font-semibold">Email hoặc Số điện thoại</span>
@@ -85,7 +91,7 @@ export default function GoLoginPage() {
               type="text"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="driver.dev@smartpark.local"
+              placeholder={IS_DEV ? "driver.dev@smartpark.local" : "Nhập email hoặc số điện thoại"}
               className="min-h-[48px] rounded-lg border border-border-strong px-3.5"
             />
           </label>

@@ -31,7 +31,7 @@ export default function ControlMonitoringPage() {
   return (
     <ControlShell
       title="Giám sát Thiết bị, ALPR & Sức khỏe Hệ thống"
-      subtitle="Theo dõi độ trễ xử lý cổng, sự cố vận hành và điều khiển kiểm tra thiết bị trực tiếp trên PostgreSQL"
+      subtitle="Theo dõi độ trễ xử lý cổng, sự cố vận hành và điều khiển kiểm tra thiết bị trực tuyến"
       actions={
         <button
           type="button"

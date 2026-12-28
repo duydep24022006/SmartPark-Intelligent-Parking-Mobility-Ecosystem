@@ -71,7 +71,7 @@ export default function GoDiscoverPage() {
         {filtered.length === 0 ? (
           <p className="rounded-xl border border-border-default bg-surface p-5 text-center text-sm text-text-secondary">
             {publicLots.length === 0
-              ? "Đang tải danh sách bãi xe từ PostgreSQL..."
+              ? "Đang tải danh sách bãi xe..."
               : "Không tìm thấy bãi xe phù hợp với bộ lọc hiện tại."}
           </p>
         ) : null}

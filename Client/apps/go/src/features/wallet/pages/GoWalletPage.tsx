@@ -177,7 +177,7 @@ export default function GoWalletPage() {
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-action-blue" aria-hidden="true" />
-          <h2 className="font-title text-card-title">Hạn mức bảo vệ ví (PostgreSQL)</h2>
+          <h2 className="font-title text-card-title">Hạn mức bảo vệ ví</h2>
         </div>
         <form onSubmit={handleSaveLimits} className="grid grid-cols-1 gap-2.5 text-xs">
           <label className="flex flex-col gap-1">

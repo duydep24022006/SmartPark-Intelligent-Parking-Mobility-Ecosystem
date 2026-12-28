@@ -65,7 +65,7 @@ export default function ControlPaymentsPage() {
         (a, b) => a.pay - b.pay
       )
     );
-    setNotice({ tone: "success", text: `Đã thêm mệnh giá ${formatVnd(payVal)} vào bản nháp. Bấm "Lưu cấu hình" để ghi PostgreSQL.` });
+    setNotice({ tone: "success", text: `Đã thêm mệnh giá ${formatVnd(payVal)} vào bản nháp. Bấm "Lưu cấu hình" để lưu lên hệ thống.` });
   }
 
   async function handleSaveAll() {
@@ -86,7 +86,7 @@ export default function ControlPaymentsPage() {
   return (
     <ControlShell
       title="Cấu hình Cổng thanh toán & Bảng Mệnh giá Nạp"
-      subtitle="Quản lý trạng thái kênh VietQR, ví điện tử và các gói mệnh giá nạp nhanh lưu theo phiên bản trên PostgreSQL"
+      subtitle="Quản lý trạng thái kênh VietQR, ví điện tử và các gói mệnh giá nạp nhanh lưu theo phiên bản"
       actions={
         <div className="flex items-center gap-2">
           <StatusBadge tone="info">Phiên bản v{livePaymentConfig?.version ?? 1}</StatusBadge>

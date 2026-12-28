@@ -49,7 +49,7 @@ export default function PartnerResidentsPage() {
       }
       setNotice({
         tone: "success",
-        text: `Đã ghi nhận thu phí gửi xe tháng 12/2026 cho phòng ${item.room} và lưu PostgreSQL.`,
+        text: `Đã ghi nhận thu phí gửi xe tháng 12/2026 cho phòng ${item.room}.`,
       });
       return;
     }

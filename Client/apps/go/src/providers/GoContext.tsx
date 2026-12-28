@@ -345,6 +345,14 @@ export function GoProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (loggedOutRef.current) return;
+      if (process.env.NODE_ENV !== "development") {
+        setBackendConnected(false);
+        saveToken(null);
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+          window.location.replace("/login");
+        }
+        return;
+      }
       // 2. First-load dev sandbox bootstrap if no cookie exists yet
       const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
@@ -415,6 +423,11 @@ export function GoProvider({ children }: { children: ReactNode }) {
       });
     }
     saveToken(null);
+    try {
+      window.localStorage.removeItem("smartpark_go_offline_snapshot");
+    } catch {
+      // ignore storage errors
+    }
     setBackendConnected(false);
     setUserFullName("Chưa đăng nhập");
     setUserSmartId("—");
@@ -454,7 +467,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       return { ok: false, message: res.errorMessage ?? "Nạp tiền vào ví thất bại." };
     }
     applyDashboard(res.data);
-    return { ok: true, message: "Nạp tiền vào ví SmartPark thành công (đã lưu PostgreSQL)." };
+    return { ok: true, message: "Nạp tiền vào ví SmartPark thành công." };
   }
 
   async function toggleAutoPayLive(enabled: boolean): Promise<{ ok: boolean; message: string }> {
@@ -508,7 +521,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       return { ok: false, message: res.errorMessage ?? "Thanh toán dư nợ ví trả sau thất bại." };
     }
     applyDashboard(res.data);
-    return { ok: true, message: "Đã thanh toán dư nợ ví trả sau thành công (đã ghi sổ cái PostgreSQL)." };
+    return { ok: true, message: "Đã thanh toán dư nợ ví trả sau thành công." };
   }
 
   async function updateWalletLimitsLive(payload: {
@@ -524,7 +537,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       return { ok: false, message: res.errorMessage ?? "Cập nhật hạn mức bảo vệ ví thất bại." };
     }
     setWalletLimits(res.data);
-    return { ok: true, message: "Đã lưu hạn mức bảo vệ ví vào PostgreSQL." };
+    return { ok: true, message: "Đã lưu hạn mức bảo vệ ví thành công." };
   }
 
   async function purchasePassLive(
@@ -541,7 +554,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     }
     setPassesOverview(res.data);
     await refreshGoLive(tokenRef.current);
-    return { ok: true, message: "Đã mua và kích hoạt vé tháng thành công trên PostgreSQL." };
+    return { ok: true, message: "Đã mua và kích hoạt vé tháng thành công." };
   }
 
   async function payResidentBillLive(billId: string): Promise<{ ok: boolean; message: string }> {
@@ -599,7 +612,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       return { ok: false, message: res.errorMessage ?? "Cập nhật họ tên thất bại." };
     }
     setUserFullName(res.data.fullName);
-    return { ok: true, message: "Đã cập nhật họ tên thành công trên PostgreSQL." };
+    return { ok: true, message: "Đã cập nhật họ tên thành công." };
   }
 
   async function changePasswordLive(
@@ -652,7 +665,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     }
     applyDashboard(res.data);
     await refreshGoLive(tokenRef.current);
-    return { ok: true, message: "Đã đặt chỗ & giữ suất thật trên PostgreSQL (+1 held trên toàn hệ thống)." };
+    return { ok: true, message: "Đã đặt chỗ & giữ suất thành công trên hệ thống." };
   }
 
   async function cancelReservationLive(reservationId: string): Promise<{ ok: boolean; message: string }> {
@@ -674,7 +687,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok || !res.data) return { ok: false, message: res.errorMessage ?? "Đăng ký xe thất bại" };
     applyDashboard(res.data);
-    return { ok: true, message: "Đã đăng ký phương tiện mới vào PostgreSQL (chờ duyệt KYC tại Control)." };
+    return { ok: true, message: "Đã đăng ký phương tiện mới thành công (chờ duyệt KYC tại Control)." };
   }
 
   async function toggleTheftLockLive(vehicleId: string, theftLocked: boolean): Promise<{ ok: boolean; message: string }> {
@@ -684,7 +697,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok || !res.data) return { ok: false, message: res.errorMessage ?? "Cập nhật khóa chống trộm thất bại" };
     applyDashboard(res.data);
-    return { ok: true, message: theftLocked ? "Đã bật khóa chống trộm trên PostgreSQL." : "Đã tắt khóa chống trộm trên PostgreSQL." };
+    return { ok: true, message: theftLocked ? "Đã bật khóa chống trộm thành công." : "Đã tắt khóa chống trộm thành công." };
   }
 
   async function removeVehicleLive(vehicleId: string): Promise<{ ok: boolean; message: string }> {
@@ -693,7 +706,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok || !res.data) return { ok: false, message: res.errorMessage ?? "Không thể gỡ phương tiện" };
     applyDashboard(res.data);
-    return { ok: true, message: "Đã gỡ phương tiện khỏi tài khoản trên PostgreSQL." };
+    return { ok: true, message: "Đã gỡ phương tiện khỏi tài khoản thành công." };
   }
 
   async function issueSmartPassQrLive(): Promise<{

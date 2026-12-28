@@ -32,11 +32,16 @@ import {
 } from "@smartpark/ui";
 import type { AuditLogItem } from "@/lib/mock-data";
 
-const DEV_CONTROL_ACCOUNTS: Record<PlatformRole, { identifier: string; password: string; totpCode: string }> = {
-  SYS_ADMIN: { identifier: "admin.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-  SYS_ACCOUNTANT: { identifier: "accountant.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-  SYS_SUPPORT: { identifier: "support.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-};
+const IS_DEV = process.env.NODE_ENV === "development";
+
+const DEV_CONTROL_ACCOUNTS: Record<PlatformRole, { identifier: string; password: string; totpCode: string }> | null =
+  IS_DEV
+    ? {
+        SYS_ADMIN: { identifier: "admin.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
+        SYS_ACCOUNTANT: { identifier: "accountant.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
+        SYS_SUPPORT: { identifier: "support.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
+      }
+    : null;
 
 export interface ActionResult {
   ok: boolean;
@@ -48,7 +53,6 @@ interface RoleContextValue {
   role: PlatformRole;
   setRole: (role: PlatformRole) => void;
   backendConnected: boolean;
-  accessToken: string | null;
   liveLots: LiveLotSummary[];
   liveSessions: LiveSystemSession[];
   livePostpaid: LivePostpaidAccount[];
@@ -195,7 +199,6 @@ function mapAuditRow(row: LiveAuditLog, idx: number): AuditLogItem {
 export function RoleProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<PlatformRole>("SYS_ADMIN");
   const [backendConnected, setBackendConnected] = useState(false);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
@@ -280,7 +283,6 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
   const saveToken = useCallback((token: string | null) => {
     tokenRef.current = token;
-    setAccessToken(token);
   }, []);
 
   const refreshOrReauthenticate = useCallback(
@@ -300,6 +302,14 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       }
 
       // 2. Fallback to dev control session for the active role if refresh cookie expired/revoked
+      if (!IS_DEV || !DEV_CONTROL_ACCOUNTS) {
+        setBackendConnected(false);
+        saveToken(null);
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+          window.location.replace("/login");
+        }
+        return null;
+      }
       const creds = DEV_CONTROL_ACCOUNTS[activeRole];
       const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
@@ -357,6 +367,32 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       if (manualLoginRef.current && tokenRef.current) {
         manualLoginRef.current = false;
         await loadWithToken(tokenRef.current, role);
+        return;
+      }
+      if (!IS_DEV || !DEV_CONTROL_ACCOUNTS) {
+        const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
+          method: "POST",
+          body: { deviceLabel: "SmartPark Control Web" },
+        });
+        if (!active) return;
+        if (refreshRes.ok && refreshRes.data?.accessToken) {
+          const granted = refreshRes.data.roles?.[0]?.role;
+          const nextRole: PlatformRole =
+            granted === "SYS_ACCOUNTANT" || granted === "SYS_SUPPORT" ? granted : "SYS_ADMIN";
+          setBackendConnected(true);
+          saveToken(refreshRes.data.accessToken);
+          if (nextRole !== role) {
+            manualLoginRef.current = true;
+            setRole(nextRole);
+          }
+          await loadWithToken(refreshRes.data.accessToken, nextRole);
+        } else {
+          setBackendConnected(false);
+          saveToken(null);
+          if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+            window.location.replace("/login");
+          }
+        }
         return;
       }
       const creds = DEV_CONTROL_ACCOUNTS[role];
@@ -469,7 +505,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo đối tác & bãi xe mới thất bại" };
     await refreshControlData();
-    return { ok: true, message: `Đã tạo đối tác & bãi xe "${payload.lotName}" xuống PostgreSQL và ghi audit log.` };
+    return { ok: true, message: `Đã tạo đối tác & bãi xe "${payload.lotName}" lên hệ thống và ghi audit log.` };
   }
 
   async function adjustLotCapacityLive(
@@ -483,7 +519,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Điều chỉnh sức chứa thất bại" };
     await refreshControlData();
-    return { ok: true, message: `Đã điều chỉnh sức chứa tổng lên ${newTotalCapacity} chỗ trên PostgreSQL.` };
+    return { ok: true, message: `Đã điều chỉnh sức chứa tổng lên ${newTotalCapacity} chỗ trên hệ thống.` };
   }
 
   async function updateLotCapabilitiesLive(
@@ -510,7 +546,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     return {
       ok: true,
       newVersion: res.data?.configVersion ?? configVersion + 1,
-      message: `Đã lưu cấu hình lên PostgreSQL (phiên bản v${res.data?.configVersion ?? configVersion + 1}) và ghi nhật ký kiểm toán.`,
+      message: `Đã lưu cấu hình lên hệ thống (phiên bản v${res.data?.configVersion ?? configVersion + 1}) và ghi nhật ký kiểm toán.`,
     };
   }
 
@@ -524,7 +560,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật ví trả sau thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã cập nhật chính sách ví trả sau trên PostgreSQL và ghi audit log." };
+    return { ok: true, message: "Đã cập nhật chính sách ví trả sau trên hệ thống và ghi audit log." };
   }
 
   async function sendPostpaidReminderLive(userId: string, message?: string): Promise<ActionResult> {
@@ -553,7 +589,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật trạng thái đối tác thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã lưu trạng thái đối tác xuống PostgreSQL và ghi nhật ký kiểm toán." };
+    return { ok: true, message: "Đã lưu trạng thái đối tác lên hệ thống và ghi nhật ký kiểm toán." };
   }
 
   async function updateCustomerStatusLive(
@@ -571,8 +607,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       ok: true,
       message:
         status === "SUSPENDED"
-          ? "Đã tạm khóa tài khoản người dùng & thu hồi toàn bộ phiên đăng nhập trên PostgreSQL."
-          : "Đã mở khóa tài khoản người dùng trên PostgreSQL.",
+          ? "Đã tạm khóa tài khoản người dùng & thu hồi toàn bộ phiên đăng nhập."
+          : "Đã mở khóa tài khoản người dùng thành công.",
     };
   }
 
@@ -586,7 +622,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật hồ sơ KYC xe thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã lưu quyết định duyệt phương tiện xuống PostgreSQL." };
+    return { ok: true, message: "Đã lưu quyết định duyệt phương tiện lên hệ thống." };
   }
 
   async function createControlStaffLive(payload: {
@@ -601,7 +637,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm nhân sự nội bộ thất bại" };
     await refreshControlData();
-    return { ok: true, message: `Đã tạo tài khoản nhân sự nội bộ ${payload.fullName} (2FA bật sẵn) trên PostgreSQL.` };
+    return { ok: true, message: `Đã tạo tài khoản nhân sự nội bộ ${payload.fullName} (2FA bật sẵn).` };
   }
 
   async function updateControlStaffLive(
@@ -614,7 +650,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật nhân sự nội bộ thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã cập nhật quyền/trạng thái nhân sự nội bộ trên PostgreSQL." };
+    return { ok: true, message: "Đã cập nhật quyền/trạng thái nhân sự nội bộ thành công." };
   }
 
   async function settlePartnerLotLive(
@@ -637,7 +673,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     await refreshControlData();
     return {
       ok: true,
-      message: `Đã xác nhận chi trả đối soát (chứng từ ${res.data?.transferRef ?? cleanRef}) vào PostgreSQL.`,
+      message: `Đã xác nhận chi trả đối soát (chứng từ ${res.data?.transferRef ?? cleanRef}) lên hệ thống.`,
     };
   }
 
@@ -657,7 +693,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     return {
       ok: true,
       newVersion: res.data?.version,
-      message: `Đã lưu cấu hình cổng thanh toán & mệnh giá nạp nhanh (v${res.data?.version ?? ""}) xuống PostgreSQL.`,
+      message: `Đã lưu cấu hình cổng thanh toán & mệnh giá nạp nhanh (v${res.data?.version ?? ""}) lên hệ thống.`,
     };
   }
 
@@ -673,7 +709,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo phiếu khiếu nại thất bại" };
     await refreshControlData();
-    return { ok: true, message: `Đã tạo phiếu tranh chấp #${res.data?.code ?? ""} và lưu vào PostgreSQL.` };
+    return { ok: true, message: `Đã tạo phiếu tranh chấp #${res.data?.code ?? ""} và lưu lên hệ thống.` };
   }
 
   async function updateDisputeLive(
@@ -686,7 +722,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật phiếu tranh chấp thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã cập nhật tiến độ xử lý tranh chấp & lưu lịch sử trao đổi xuống PostgreSQL." };
+    return { ok: true, message: "Đã cập nhật tiến độ xử lý tranh chấp & lưu lịch sử trao đổi." };
   }
 
   async function createCampaignLive(payload: {
@@ -704,7 +740,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo chiến dịch thất bại" };
     await refreshControlData();
-    return { ok: true, message: `Đã phát hành mã ưu đãi "${payload.code.toUpperCase()}" xuống PostgreSQL.` };
+    return { ok: true, message: `Đã phát hành mã ưu đãi "${payload.code.toUpperCase()}" lên hệ thống.` };
   }
 
   async function updateCampaignLive(
@@ -717,7 +753,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật chiến dịch thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã cập nhật trạng thái/giá trị chiến dịch trên PostgreSQL." };
+    return { ok: true, message: "Đã cập nhật trạng thái/giá trị chiến dịch thành công." };
   }
 
   async function performDeviceActionLive(
@@ -736,7 +772,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       message:
         action === "PING" || action === "RESTART"
           ? `Đã gửi yêu cầu ${action} tới thiết bị (đang chờ tín hiệu heartbeat xác nhận thực tế).`
-          : `Đã cập nhật trạng thái thiết bị (${action}) trên PostgreSQL.`,
+          : `Đã cập nhật trạng thái thiết bị (${action}) thành công.`,
     };
   }
 
@@ -747,7 +783,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thu hồi phiên đăng nhập thất bại" };
     await refreshControlData();
-    return { ok: true, message: "Đã thu hồi phiên đăng nhập từ xa trên PostgreSQL và ghi audit log." };
+    return { ok: true, message: "Đã thu hồi phiên đăng nhập từ xa và ghi audit log." };
   }
 
   async function toggleMaintenanceLive(enabled: boolean, reason?: string): Promise<ActionResult> {
@@ -785,7 +821,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     return {
       ok: true,
       newVersion: res.data?.version,
-      message: `Đã lưu chính sách nền tảng (phiên bản v${res.data?.version ?? ""}) xuống PostgreSQL và ghi audit log.`,
+      message: `Đã lưu chính sách nền tảng (phiên bản v${res.data?.version ?? ""}) lên hệ thống và ghi audit log.`,
     };
   }
 
@@ -795,7 +831,6 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         role,
         setRole,
         backendConnected,
-        accessToken,
         liveLots,
         liveSessions,
         livePostpaid,

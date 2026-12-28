@@ -50,7 +50,7 @@ export default function GoHomePage() {
       <div className="flex items-center justify-between rounded-xl border border-border-default bg-surface px-3.5 py-2.5 text-xs">
         <div className="flex items-center gap-2">
           <StatusBadge tone={backendConnected ? "success" : "warning"}>
-            {backendConnected ? "PostgreSQL Live" : "Đang kết nối"}
+            {backendConnected ? "Trực tuyến" : "Đang kết nối"}
           </StatusBadge>
           {loyaltyOverview ? (
             <span className="inline-flex items-center gap-1 font-medium text-text-secondary">

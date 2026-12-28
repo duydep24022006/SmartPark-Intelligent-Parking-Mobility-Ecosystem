@@ -84,7 +84,7 @@ export default function GateSimulatorPage() {
       lane: "Trạm Cổng Trực Tiếp",
       status: "SUCCESS",
       message:
-        "Đã kết nối PostgreSQL thật & đồng bộ trực tiếp sang Màn hình Cổng Khách hàng (G02). Mọi thao tác vào/ra đều ghi dữ liệu thật.",
+        "Đã kết nối hệ thống & đồng bộ trực tiếp sang Màn hình Cổng Khách hàng (G02). Mọi thao tác vào/ra đều được ghi nhận trực tuyến.",
     },
   ]);
 
@@ -357,7 +357,7 @@ export default function GateSimulatorPage() {
           <div>
             <h1 className="font-title text-xl font-bold">Trạm Điều Khiển Cổng Trực Tiếp</h1>
             <p className="text-sm text-white/80">
-              {currentLot.name} • Chế độ {currentLot.mode} • Kết nối PostgreSQL thật, Camera QR &amp; Đồng bộ Màn hình Cổng G02
+              {currentLot.name} • Chế độ {currentLot.mode} • Kết nối trực tuyến, Camera QR &amp; Đồng bộ Màn hình Cổng G02
             </p>
           </div>
         </div>
@@ -520,7 +520,7 @@ export default function GateSimulatorPage() {
                 onClick={() => void handleConfirmEntryLive()}
                 className="min-h-[50px] rounded-xl bg-action-blue px-4 text-sm font-semibold text-white hover:bg-action-blue-hover disabled:opacity-50"
               >
-                {busy ? "Đang ghi vào PostgreSQL..." : "Ghi nhận Xe Vào Bãi & Cấp Mã QR Vé Lượt"}
+                {busy ? "Đang ghi nhận..." : "Ghi nhận Xe Vào Bãi & Cấp Mã QR Vé Lượt"}
               </button>
 
               {issuedTicket ? (
@@ -675,7 +675,7 @@ export default function GateSimulatorPage() {
                   next ? "WARNING" : "SUCCESS",
                   next
                     ? "Đã chuyển chế độ Ngoại tuyến: ghi tạm hàng đợi chờ đồng bộ."
-                    : "Đã kết nối lại trực tuyến với PostgreSQL."
+                    : "Đã kết nối lại trực tuyến với hệ thống."
                 );
               }}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-border-strong px-3 text-xs font-semibold"
@@ -701,7 +701,7 @@ export default function GateSimulatorPage() {
                 <StatusBadge tone="warning">Chờ đồng bộ: {offlineQueueCount}</StatusBadge>
               ) : null}
               <StatusBadge tone={offlineMode ? "warning" : "success"}>
-                {offlineMode ? "Ngoại tuyến" : "PostgreSQL Live"}
+                {offlineMode ? "Ngoại tuyến" : "Trực tuyến"}
               </StatusBadge>
             </div>
           </div>

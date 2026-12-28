@@ -7,23 +7,27 @@ import { ShieldCheck } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 
-const DEMO_LOT_ACCOUNTS = [
-  { email: "owner.alpha@smartpark.local", label: "Chủ bãi Nguyễn Văn Hùng — CHỈ bãi SmartPark Cầu Giấy" },
-  { email: "manager.alpha@smartpark.local", label: "Quản lý Đỗ Quang Huy — CHỈ bãi SmartPark Cầu Giấy" },
-  { email: "guard.alpha@smartpark.local", label: "Bảo vệ Vũ Văn Dũng — CHỈ bãi SmartPark Cầu Giấy" },
-  { email: "owner.beta@smartpark.local", label: "Chủ bãi Lê Thị Mai — CHỈ bãi Chung cư Mini An Phát" },
-  { email: "guard.beta@smartpark.local", label: "Bảo vệ Bùi Hữu Phước — CHỈ bãi Chung cư Mini An Phát" },
-  { email: "owner.horizon@smartpark.local", label: "Chủ bãi Trịnh Quốc Bảo — CHỈ Hầm B1 Tòa nhà Horizon" },
-  { email: "owner.nghiado@smartpark.local", label: "Chủ bãi Phan Thị Hương — CHỈ Bãi Công viên Nghĩa Đô" },
-  { email: "owner.sunrise@smartpark.local", label: "Chủ bãi Ngô Thành Công — CHỈ Khu Cư dân Sunrise Garden" },
-  { email: "owner.ngo68@smartpark.local", label: "Chủ bãi Đặng Văn Long — CHỈ Nhà xe Hộ gia đình Ngõ 68" },
-];
+const IS_DEV = process.env.NODE_ENV === "development";
+
+const DEMO_LOT_ACCOUNTS = IS_DEV
+  ? [
+      { email: "owner.alpha@smartpark.local", label: "Chủ bãi Nguyễn Văn Hùng — CHỈ bãi SmartPark Cầu Giấy" },
+      { email: "manager.alpha@smartpark.local", label: "Quản lý Đỗ Quang Huy — CHỈ bãi SmartPark Cầu Giấy" },
+      { email: "guard.alpha@smartpark.local", label: "Bảo vệ Vũ Văn Dũng — CHỈ bãi SmartPark Cầu Giấy" },
+      { email: "owner.beta@smartpark.local", label: "Chủ bãi Lê Thị Mai — CHỈ bãi Chung cư Mini An Phát" },
+      { email: "guard.beta@smartpark.local", label: "Bảo vệ Bùi Hữu Phước — CHỈ bãi Chung cư Mini An Phát" },
+      { email: "owner.horizon@smartpark.local", label: "Chủ bãi Trịnh Quốc Bảo — CHỈ Hầm B1 Tòa nhà Horizon" },
+      { email: "owner.nghiado@smartpark.local", label: "Chủ bãi Phan Thị Hương — CHỈ Bãi Công viên Nghĩa Đô" },
+      { email: "owner.sunrise@smartpark.local", label: "Chủ bãi Ngô Thành Công — CHỈ Khu Cư dân Sunrise Garden" },
+      { email: "owner.ngo68@smartpark.local", label: "Chủ bãi Đặng Văn Long — CHỈ Nhà xe Hộ gia đình Ngõ 68" },
+    ]
+  : [];
 
 export default function PartnerLoginPage() {
   const router = useRouter();
   const { loginWithCredentials } = usePartner();
-  const [identifier, setIdentifier] = useState(DEMO_LOT_ACCOUNTS[0]!.email);
-  const [password, setPassword] = useState("SmartPark@2026");
+  const [identifier, setIdentifier] = useState(IS_DEV ? (DEMO_LOT_ACCOUNTS[0]?.email ?? "") : "");
+  const [password, setPassword] = useState(IS_DEV ? "SmartPark@2026" : "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,23 +71,25 @@ export default function PartnerLoginPage() {
         {error ? <AlertBanner tone="error">{error}</AlertBanner> : null}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-          <label className="flex flex-col gap-2">
-            <span className="font-label text-label-md">Chọn nhanh tài khoản theo bãi (Dev)</span>
-            <select
-              value={DEMO_LOT_ACCOUNTS.some((a) => a.email === identifier) ? identifier : ""}
-              onChange={(e) => {
-                if (e.target.value) setIdentifier(e.target.value);
-              }}
-              className="min-h-[48px] rounded-md border border-border-strong bg-surface px-3 text-body-sm"
-            >
-              {DEMO_LOT_ACCOUNTS.map((acc) => (
-                <option key={acc.email} value={acc.email}>
-                  {acc.label}
-                </option>
-              ))}
-              <option value="">Tự nhập email tài khoản khác...</option>
-            </select>
-          </label>
+          {IS_DEV && DEMO_LOT_ACCOUNTS.length > 0 ? (
+            <label className="flex flex-col gap-2">
+              <span className="font-label text-label-md">Chọn nhanh tài khoản theo bãi (Dev)</span>
+              <select
+                value={DEMO_LOT_ACCOUNTS.some((a) => a.email === identifier) ? identifier : ""}
+                onChange={(e) => {
+                  if (e.target.value) setIdentifier(e.target.value);
+                }}
+                className="min-h-[48px] rounded-md border border-border-strong bg-surface px-3 text-body-sm"
+              >
+                {DEMO_LOT_ACCOUNTS.map((acc) => (
+                  <option key={acc.email} value={acc.email}>
+                    {acc.label}
+                  </option>
+                ))}
+                <option value="">Tự nhập email tài khoản khác...</option>
+              </select>
+            </label>
+          ) : null}
           <label className="flex flex-col gap-2">
             <span className="font-label text-label-md">Email / Số điện thoại</span>
             <input
@@ -114,8 +120,8 @@ export default function PartnerLoginPage() {
         </form>
 
         <p className="text-xs text-text-secondary">
-          Mỗi tài khoản chỉ nhìn thấy và điều khiển đúng các bãi xe được cấp quyền trong bảng phân quyền{" "}
-          <span className="font-mono">user_roles</span>; mọi truy cập chéo bãi đều bị Backend chặn (HTTP 403).
+          Mỗi tài khoản chỉ nhìn thấy và điều khiển đúng các bãi xe được cấp quyền; mọi truy cập ngoài phạm vi bãi xe
+          được cấp đều bị hệ thống từ chối tự động.
         </p>
       </main>
     </div>

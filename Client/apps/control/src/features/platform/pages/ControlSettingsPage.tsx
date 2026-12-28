@@ -88,7 +88,7 @@ export default function ControlSettingsPage() {
   return (
     <ControlShell
       title="Cấu hình Chính sách & Bảo trì Nền tảng"
-      subtitle="Quản lý tham số vận hành toàn hệ thống, thông báo diện rộng và chế độ bảo trì lưu version trên PostgreSQL"
+      subtitle="Quản lý tham số vận hành toàn hệ thống, thông báo diện rộng và chế độ bảo trì lưu theo phiên bản"
     >
       {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
 

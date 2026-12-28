@@ -555,7 +555,7 @@ export default function PartnerSettingsPage() {
         <div className="flex flex-col gap-2.5">
           {history.length === 0 ? (
             <p className="rounded-lg border border-border-default bg-surface-subtle p-4 text-sm text-text-secondary">
-              Chưa có thay đổi cấu hình mới trong phiên làm việc này. Mọi thay đổi sau khi bấm Lưu sẽ được ghi nhận vào PostgreSQL và hiển thị tại đây.
+              Chưa có thay đổi cấu hình mới trong phiên làm việc này. Mọi thay đổi sau khi bấm Lưu sẽ được ghi nhận lên hệ thống và hiển thị tại đây.
             </p>
           ) : null}
           {history.map((item) => (

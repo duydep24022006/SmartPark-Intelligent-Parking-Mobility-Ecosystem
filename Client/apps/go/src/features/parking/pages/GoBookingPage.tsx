@@ -107,7 +107,7 @@ function GoBookingContent() {
                 </option>
               ))
             ) : (
-              <option value="">Đang tải danh sách bãi xe từ PostgreSQL...</option>
+              <option value="">Đang tải danh sách bãi xe...</option>
             )}
           </select>
         </label>

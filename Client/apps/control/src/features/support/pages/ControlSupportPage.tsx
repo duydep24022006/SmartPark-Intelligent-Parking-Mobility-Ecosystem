@@ -67,7 +67,7 @@ export default function ControlSupportPage() {
   return (
     <ControlShell
       title="Chăm sóc khách hàng & Xử lý Tranh chấp"
-      subtitle="Tiếp nhận khiếu nại phiên gửi xe, lưu lịch sử trao đổi và phối hợp đối soát với bãi xe trên PostgreSQL"
+      subtitle="Tiếp nhận khiếu nại phiên gửi xe, lưu lịch sử trao đổi và phối hợp đối soát với bãi xe"
     >
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard label="Phiếu mới đang mở" value={String(openCount)} tone={openCount > 0 ? "warning" : "success"} />
