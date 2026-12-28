@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   formatShortVnTime,
   smartParkFetch,
@@ -296,14 +296,20 @@ export function GoProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshGoLive = useCallback(
-    async (token: string | null) => {
-      const lotsRes = await smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots");
-      if (lotsRes.ok && lotsRes.data) {
-        setPublicLots(lotsRes.data);
+    async (token: string | null, skipPublicLots = false) => {
+      const tasks: Promise<unknown>[] = [];
+      if (!skipPublicLots) {
+        tasks.push(
+          smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots").then((lotsRes) => {
+            if (lotsRes.ok && lotsRes.data) {
+              setPublicLots(lotsRes.data);
+            }
+          })
+        );
       }
       if (token) {
-        const [dashRes, limitsRes, passesRes, resiRes, loyaltyRes, ticketsRes, notifRes] =
-          await Promise.all([
+        tasks.push(
+          Promise.all([
             smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }),
             smartParkFetch<LiveWalletLimits>("/api/v1/me/wallet/limits", { token }),
             smartParkFetch<LiveGoPassesOverview>("/api/v1/me/passes", { token }),
@@ -311,15 +317,18 @@ export function GoProvider({ children }: { children: ReactNode }) {
             smartParkFetch<LiveGoLoyaltyOverview>("/api/v1/me/loyalty", { token }),
             smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token }),
             smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }),
-          ]);
-        if (dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
-        if (limitsRes.ok && limitsRes.data) setWalletLimits(limitsRes.data);
-        if (passesRes.ok && passesRes.data) setPassesOverview(passesRes.data);
-        if (resiRes.ok && resiRes.data) setResidentialOverview(resiRes.data);
-        if (loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
-        if (ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
-        if (notifRes.ok && notifRes.data) setNotifications(notifRes.data);
+          ]).then(([dashRes, limitsRes, passesRes, resiRes, loyaltyRes, ticketsRes, notifRes]) => {
+            if (dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
+            if (limitsRes.ok && limitsRes.data) setWalletLimits(limitsRes.data);
+            if (passesRes.ok && passesRes.data) setPassesOverview(passesRes.data);
+            if (resiRes.ok && resiRes.data) setResidentialOverview(resiRes.data);
+            if (loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
+            if (ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
+            if (notifRes.ok && notifRes.data) setNotifications(notifRes.data);
+          })
+        );
       }
+      await Promise.all(tasks);
     },
     [applyDashboard]
   );
@@ -342,7 +351,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(refreshRes.data.accessToken);
-        await refreshGoLive(refreshRes.data.accessToken);
+        await refreshGoLive(refreshRes.data.accessToken, true);
         return;
       }
       if (loggedOutRef.current) return;
@@ -368,7 +377,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       if (loginRes.ok && loginRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(loginRes.data.accessToken);
-        await refreshGoLive(loginRes.data.accessToken);
+        await refreshGoLive(loginRes.data.accessToken, true);
       } else {
         setBackendConnected(false);
         saveToken(null);
@@ -724,61 +733,90 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return { ok: true, data: res.data };
   }
 
-  return (
-    <GoContext.Provider
-      value={{
-        backendConnected,
-        userFullName,
-        userSmartId,
-        userEmail,
-        userPhone,
-        largeText,
-        toggleLargeText,
-        mainBalance,
-        bonusBalance,
-        creditSummary,
-        autoPay,
-        toggleAutoPayLive,
-        sessionPaid,
-        activeSessionId,
-        activeSession,
-        sessionHistory,
-        parkingNote,
-        saveParkingNoteLive,
-        transactions,
-        reservations,
-        publicLots,
-        vehicles,
-        loginWithCredentials,
-        logoutGo,
-        topupWallet,
-        payCurrentSession,
-        repayPostpaidLive,
-        walletLimits,
-        updateWalletLimitsLive,
-        passesOverview,
-        purchasePassLive,
-        residentialOverview,
-        payResidentBillLive,
-        loyaltyOverview,
-        tickets,
-        createTicketLive,
-        notifications,
-        markNotificationReadLive,
-        updateProfileNameLive,
-        changePasswordLive,
-        refreshExtrasLive,
-        createReservationLive,
-        cancelReservationLive,
-        addVehicleLive,
-        toggleTheftLockLive,
-        removeVehicleLive,
-        issueSmartPassQrLive,
-      }}
-    >
-      {children}
-    </GoContext.Provider>
+  const contextValue = useMemo<GoStateValue>(
+    () => ({
+      backendConnected,
+      userFullName,
+      userSmartId,
+      userEmail,
+      userPhone,
+      largeText,
+      toggleLargeText,
+      mainBalance,
+      bonusBalance,
+      creditSummary,
+      autoPay,
+      toggleAutoPayLive,
+      sessionPaid,
+      activeSessionId,
+      activeSession,
+      sessionHistory,
+      parkingNote,
+      saveParkingNoteLive,
+      transactions,
+      reservations,
+      publicLots,
+      vehicles,
+      loginWithCredentials,
+      logoutGo,
+      topupWallet,
+      payCurrentSession,
+      repayPostpaidLive,
+      walletLimits,
+      updateWalletLimitsLive,
+      passesOverview,
+      purchasePassLive,
+      residentialOverview,
+      payResidentBillLive,
+      loyaltyOverview,
+      tickets,
+      createTicketLive,
+      notifications,
+      markNotificationReadLive,
+      updateProfileNameLive,
+      changePasswordLive,
+      refreshExtrasLive,
+      createReservationLive,
+      cancelReservationLive,
+      addVehicleLive,
+      toggleTheftLockLive,
+      removeVehicleLive,
+      issueSmartPassQrLive,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      backendConnected,
+      userFullName,
+      userSmartId,
+      userEmail,
+      userPhone,
+      largeText,
+      mainBalance,
+      bonusBalance,
+      creditSummary,
+      autoPay,
+      sessionPaid,
+      activeSessionId,
+      activeSession,
+      sessionHistory,
+      parkingNote,
+      transactions,
+      reservations,
+      publicLots,
+      vehicles,
+      loginWithCredentials,
+      logoutGo,
+      walletLimits,
+      passesOverview,
+      residentialOverview,
+      loyaltyOverview,
+      tickets,
+      notifications,
+      refreshExtrasLive,
+    ]
   );
+
+  return <GoContext.Provider value={contextValue}>{children}</GoContext.Provider>;
 }
 
 export function useGo(): GoStateValue {

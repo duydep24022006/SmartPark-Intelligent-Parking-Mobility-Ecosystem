@@ -1,16 +1,22 @@
 "use client";
 
 // SRS Traceability: G02 (Public Driver-facing Gate Display — Realtime Sync from G01 + FR-M4-09 privacy-safe, no PII)
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, PhoneCall, Radio, ShieldCheck } from "lucide-react";
-import { RealQrCode, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
+import { computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 import {
   readLastGateLiveEvent,
   subscribeGateLiveEvents,
   type GateLiveEvent,
 } from "@/features/parking/api/gate-live-channel";
+
+const RealQrCode = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.RealQrCode),
+  { ssr: false }
+);
 
 export default function GateDisplayPage() {
   const { currentLot, sessions } = usePartner();

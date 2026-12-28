@@ -1,11 +1,16 @@
 "use client";
 
 // SRS Traceability: U16 (Offline Backup Exit Voucher — ISO QR + localStorage offline fallback)
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { Copy, WifiOff } from "lucide-react";
-import { RealQrCode } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo, type GoActiveSession } from "@/providers/GoContext";
+
+const RealQrCode = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.RealQrCode),
+  { ssr: false }
+);
 
 interface OfflineSnapshot {
   userSmartId: string;

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   formatShortVnTime,
   smartParkFetch,
@@ -234,6 +234,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       mktRes,
       monRes,
       polRes,
+      authSessRes,
+      finRes,
     ] = await Promise.all([
       smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }),
       smartParkFetch<LiveSystemSession[]>("/api/v1/super-admin/sessions", { token }),
@@ -249,6 +251,12 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       smartParkFetch<LiveMarketingOverview>("/api/v1/super-admin/marketing", { token }),
       smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token }),
       smartParkFetch<LivePlatformPolicies>("/api/v1/super-admin/settings/policies", { token }),
+      activeRole === "SYS_ADMIN"
+        ? smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token })
+        : Promise.resolve(null),
+      activeRole === "SYS_ADMIN" || activeRole === "SYS_ACCOUNTANT"
+        ? smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token })
+        : Promise.resolve(null),
     ]);
 
     if (lotsRes.ok && lotsRes.data) setLiveLots(lotsRes.data);
@@ -266,17 +274,15 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     if (polRes.ok && polRes.data) setLivePolicies(polRes.data);
     if (auditRes.ok && auditRes.data) setAuditLogs(auditRes.data.map(mapAuditRow));
 
-    if (activeRole === "SYS_ADMIN") {
-      const authSessRes = await smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token });
-      if (authSessRes.ok && authSessRes.data) setLiveAuthSessions(authSessRes.data);
-    } else {
+    if (authSessRes && authSessRes.ok && authSessRes.data) {
+      setLiveAuthSessions(authSessRes.data);
+    } else if (activeRole !== "SYS_ADMIN") {
       setLiveAuthSessions([]);
     }
 
-    if (activeRole === "SYS_ADMIN" || activeRole === "SYS_ACCOUNTANT") {
-      const finRes = await smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token });
-      if (finRes.ok && finRes.data) setLiveFinance(finRes.data);
-    } else {
+    if (finRes && finRes.ok && finRes.data) {
+      setLiveFinance(finRes.data);
+    } else if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") {
       setLiveFinance(null);
     }
   }, []);
@@ -435,6 +441,121 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     await loadWithToken(token, role);
   }, [role, loadWithToken, refreshOrReauthenticate]);
 
+  const refreshControlSlice = useCallback(
+    async (
+      domain:
+        | "lots"
+        | "partners"
+        | "postpaid"
+        | "customers"
+        | "kyc"
+        | "staff"
+        | "finance"
+        | "payments"
+        | "disputes"
+        | "marketing"
+        | "monitoring"
+        | "security"
+        | "maintenance"
+        | "policies"
+    ) => {
+      let token = tokenRef.current;
+      if (!token) {
+        token = await refreshOrReauthenticate(role);
+      }
+      if (!token) return;
+      const tasks: Promise<unknown>[] = [
+        smartParkFetch<LiveAuditLog[]>("/api/v1/super-admin/audit-logs", { token }).then((r) => {
+          if (r.ok && r.data) setAuditLogs(r.data.map(mapAuditRow));
+        }),
+      ];
+      if (domain === "lots" || domain === "partners") {
+        tasks.push(
+          smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }).then((r) => {
+            if (r.ok && r.data) setLiveLots(r.data);
+          }),
+          smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }).then((r) => {
+            if (r.ok && r.data) setLivePartners(r.data);
+          })
+        );
+      } else if (domain === "postpaid") {
+        tasks.push(
+          smartParkFetch<LivePostpaidAccount[]>("/api/v1/super-admin/postpaid", { token }).then((r) => {
+            if (r.ok && r.data) setLivePostpaid(r.data);
+          })
+        );
+      } else if (domain === "customers") {
+        tasks.push(
+          smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }).then((r) => {
+            if (r.ok && r.data) setLiveCustomers(r.data);
+          })
+        );
+      } else if (domain === "kyc") {
+        tasks.push(
+          smartParkFetch<LiveKycVehicle[]>("/api/v1/super-admin/kyc-vehicles", { token }).then((r) => {
+            if (r.ok && r.data) setLiveKycVehicles(r.data);
+          })
+        );
+      } else if (domain === "staff") {
+        tasks.push(
+          smartParkFetch<LiveControlStaff[]>("/api/v1/super-admin/staff", { token }).then((r) => {
+            if (r.ok && r.data) setLiveControlStaff(r.data);
+          })
+        );
+      } else if (domain === "finance") {
+        tasks.push(
+          smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token }).then((r) => {
+            if (r.ok && r.data) setLiveFinance(r.data);
+          })
+        );
+      } else if (domain === "payments") {
+        tasks.push(
+          smartParkFetch<LivePaymentConfig>("/api/v1/super-admin/payments/config", { token }).then((r) => {
+            if (r.ok && r.data) setLivePaymentConfig(r.data);
+          })
+        );
+      } else if (domain === "disputes") {
+        tasks.push(
+          smartParkFetch<LiveDisputeTicket[]>("/api/v1/super-admin/disputes", { token }).then((r) => {
+            if (r.ok && r.data) setLiveDisputes(r.data);
+          })
+        );
+      } else if (domain === "marketing") {
+        tasks.push(
+          smartParkFetch<LiveMarketingOverview>("/api/v1/super-admin/marketing", { token }).then((r) => {
+            if (r.ok && r.data) setLiveMarketing(r.data);
+          })
+        );
+      } else if (domain === "monitoring") {
+        tasks.push(
+          smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token }).then((r) => {
+            if (r.ok && r.data) setLiveMonitoring(r.data);
+          })
+        );
+      } else if (domain === "security") {
+        tasks.push(
+          smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token }).then((r) => {
+            if (r.ok && r.data) setLiveAuthSessions(r.data);
+          })
+        );
+      } else if (domain === "maintenance") {
+        tasks.push(
+          smartParkFetch<LiveMaintenanceState>("/api/v1/super-admin/settings/maintenance", { token }).then((r) => {
+            if (r.ok && r.data) setLiveMaintenance(r.data);
+          })
+        );
+      } else if (domain === "policies") {
+        tasks.push(
+          smartParkFetch<LivePlatformPolicies>("/api/v1/super-admin/settings/policies", { token }).then((r) => {
+            if (r.ok && r.data) setLivePolicies(r.data);
+          })
+        );
+      }
+      await Promise.all(tasks);
+    },
+    [role, refreshOrReauthenticate]
+  );
+
   const loginWithCredentials = useCallback(
     async (payload: {
       identifier: string;
@@ -504,7 +625,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo đối tác & bãi xe mới thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("partners");
     return { ok: true, message: `Đã tạo đối tác & bãi xe "${payload.lotName}" lên hệ thống và ghi audit log.` };
   }
 
@@ -518,7 +639,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { newTotalCapacity, reason },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Điều chỉnh sức chứa thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("lots");
     return { ok: true, message: `Đã điều chỉnh sức chứa tổng lên ${newTotalCapacity} chỗ trên hệ thống.` };
   }
 
@@ -542,7 +663,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       }
     );
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật cấu hình bãi xe thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("lots");
     return {
       ok: true,
       newVersion: res.data?.configVersion ?? configVersion + 1,
@@ -559,7 +680,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật ví trả sau thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("postpaid");
     return { ok: true, message: "Đã cập nhật chính sách ví trả sau trên hệ thống và ghi audit log." };
   }
 
@@ -569,7 +690,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: message ? { message } : {},
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Gửi thông báo nhắc nợ thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("postpaid");
     return { ok: true, message: "Đã gửi thông báo nhắc nợ vào bảng notifications và ghi nhật ký kiểm toán." };
   }
 
@@ -588,7 +709,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { status, reason },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật trạng thái đối tác thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("partners");
     return { ok: true, message: "Đã lưu trạng thái đối tác lên hệ thống và ghi nhật ký kiểm toán." };
   }
 
@@ -602,7 +723,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { status, reason },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật trạng thái người dùng thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("customers");
     return {
       ok: true,
       message:
@@ -621,7 +742,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { decision },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật hồ sơ KYC xe thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("kyc");
     return { ok: true, message: "Đã lưu quyết định duyệt phương tiện lên hệ thống." };
   }
 
@@ -636,7 +757,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm nhân sự nội bộ thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("staff");
     return { ok: true, message: `Đã tạo tài khoản nhân sự nội bộ ${payload.fullName} (2FA bật sẵn).` };
   }
 
@@ -649,7 +770,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật nhân sự nội bộ thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("staff");
     return { ok: true, message: "Đã cập nhật quyền/trạng thái nhân sự nội bộ thành công." };
   }
 
@@ -670,7 +791,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Chốt đối soát thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("finance");
     return {
       ok: true,
       message: `Đã xác nhận chi trả đối soát (chứng từ ${res.data?.transferRef ?? cleanRef}) lên hệ thống.`,
@@ -689,7 +810,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Lưu cấu hình thanh toán thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("payments");
     return {
       ok: true,
       newVersion: res.data?.version,
@@ -708,7 +829,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo phiếu khiếu nại thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("disputes");
     return { ok: true, message: `Đã tạo phiếu tranh chấp #${res.data?.code ?? ""} và lưu lên hệ thống.` };
   }
 
@@ -721,7 +842,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật phiếu tranh chấp thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("disputes");
     return { ok: true, message: "Đã cập nhật tiến độ xử lý tranh chấp & lưu lịch sử trao đổi." };
   }
 
@@ -739,7 +860,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo chiến dịch thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("marketing");
     return { ok: true, message: `Đã phát hành mã ưu đãi "${payload.code.toUpperCase()}" lên hệ thống.` };
   }
 
@@ -752,7 +873,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật chiến dịch thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("marketing");
     return { ok: true, message: "Đã cập nhật trạng thái/giá trị chiến dịch thành công." };
   }
 
@@ -766,7 +887,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { action, reason },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thao tác thiết bị thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("monitoring");
     return {
       ok: true,
       message:
@@ -782,7 +903,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: reason ? { reason } : {},
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thu hồi phiên đăng nhập thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("security");
     return { ok: true, message: "Đã thu hồi phiên đăng nhập từ xa và ghi audit log." };
   }
 
@@ -792,7 +913,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: { enabled, reason },
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật chế độ bảo trì thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("maintenance");
     return {
       ok: true,
       message: enabled
@@ -817,7 +938,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       body: payload,
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Lưu chính sách nền tảng thất bại" };
-    await refreshControlData();
+    await refreshControlSlice("policies");
     return {
       ok: true,
       newVersion: res.data?.version,
@@ -825,57 +946,78 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  return (
-    <RoleContext.Provider
-      value={{
-        role,
-        setRole,
-        backendConnected,
-        liveLots,
-        liveSessions,
-        livePostpaid,
-        liveCustomers,
-        livePartners,
-        liveKycVehicles,
-        liveMaintenance,
-        liveControlStaff,
-        liveFinance,
-        livePaymentConfig,
-        liveDisputes,
-        liveMarketing,
-        liveMonitoring,
-        liveAuthSessions,
-        livePolicies,
-        auditLogs,
-        appendAuditLog,
-        refreshControlData,
-        loginWithCredentials,
-        createPartnerLotLive,
-        adjustLotCapacityLive,
-        updateLotCapabilitiesLive,
-        updatePostpaidLive,
-        sendPostpaidReminderLive,
-        fetchPostpaidHistoryLive,
-        updatePartnerStatusLive,
-        updateCustomerStatusLive,
-        reviewKycVehicleLive,
-        createControlStaffLive,
-        updateControlStaffLive,
-        settlePartnerLotLive,
-        updatePaymentConfigLive,
-        createDisputeLive,
-        updateDisputeLive,
-        createCampaignLive,
-        updateCampaignLive,
-        performDeviceActionLive,
-        revokeAuthSessionLive,
-        toggleMaintenanceLive,
-        updatePlatformPoliciesLive,
-      }}
-    >
-      {children}
-    </RoleContext.Provider>
+  const contextValue = useMemo<RoleContextValue>(
+    () => ({
+      role,
+      setRole,
+      backendConnected,
+      liveLots,
+      liveSessions,
+      livePostpaid,
+      liveCustomers,
+      livePartners,
+      liveKycVehicles,
+      liveMaintenance,
+      liveControlStaff,
+      liveFinance,
+      livePaymentConfig,
+      liveDisputes,
+      liveMarketing,
+      liveMonitoring,
+      liveAuthSessions,
+      livePolicies,
+      auditLogs,
+      appendAuditLog,
+      refreshControlData,
+      loginWithCredentials,
+      createPartnerLotLive,
+      adjustLotCapacityLive,
+      updateLotCapabilitiesLive,
+      updatePostpaidLive,
+      sendPostpaidReminderLive,
+      fetchPostpaidHistoryLive,
+      updatePartnerStatusLive,
+      updateCustomerStatusLive,
+      reviewKycVehicleLive,
+      createControlStaffLive,
+      updateControlStaffLive,
+      settlePartnerLotLive,
+      updatePaymentConfigLive,
+      createDisputeLive,
+      updateDisputeLive,
+      createCampaignLive,
+      updateCampaignLive,
+      performDeviceActionLive,
+      revokeAuthSessionLive,
+      toggleMaintenanceLive,
+      updatePlatformPoliciesLive,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      role,
+      backendConnected,
+      liveLots,
+      liveSessions,
+      livePostpaid,
+      liveCustomers,
+      livePartners,
+      liveKycVehicles,
+      liveMaintenance,
+      liveControlStaff,
+      liveFinance,
+      livePaymentConfig,
+      liveDisputes,
+      liveMarketing,
+      liveMonitoring,
+      liveAuthSessions,
+      livePolicies,
+      auditLogs,
+      refreshControlData,
+      loginWithCredentials,
+    ]
   );
+
+  return <RoleContext.Provider value={contextValue}>{children}</RoleContext.Provider>;
 }
 
 export function useControlRole(): RoleContextValue {

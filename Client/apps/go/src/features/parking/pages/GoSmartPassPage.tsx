@@ -1,12 +1,23 @@
 "use client";
 
 // SRS Traceability: U05 (SmartPass Dynamic QR 60s single-use), U29 (Journey State), U08 (Find My Car)
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Copy, RefreshCw, Sparkles, UserCheck, Wallet, WifiOff } from "lucide-react";
-import { LiveCameraScanner, RealQrCode, StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
+import { StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
+
+const LiveCameraScanner = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.LiveCameraScanner),
+  { ssr: false }
+);
+
+const RealQrCode = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.RealQrCode),
+  { ssr: false }
+);
 
 export default function GoSmartPassPage() {
   const {

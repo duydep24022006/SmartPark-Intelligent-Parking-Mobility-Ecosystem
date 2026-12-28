@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   Bell,
@@ -89,27 +89,35 @@ export function ControlShell({
 
   const profile = ROLE_PROFILES[role];
   const currentItem = CONTROL_NAV_ITEMS.find((i) => i.href === pathname);
-  const filteredNav = CONTROL_NAV_ITEMS.filter((i) =>
-    i.label.toLowerCase().includes(navSearch.trim().toLowerCase())
-  );
+  const deferredNavSearch = useDeferredValue(navSearch);
+  const deferredGlobalSearch = useDeferredValue(globalSearch);
 
-  const q = globalSearch.trim().toLowerCase();
-  const searchResults = q.length >= 2
-    ? [
-        ...liveLots
-          .filter((l) => l.name.toLowerCase().includes(q) || l.address.toLowerCase().includes(q))
-          .slice(0, 3)
-          .map((l) => ({ key: `lot-${l.id}`, label: l.name, sub: `Bãi xe • Còn ${l.available}/${l.capacity}`, href: "/lots" })),
-        ...liveSessions
-          .filter((s) => s.plate.toLowerCase().includes(q) || s.smartId.toLowerCase().includes(q))
-          .slice(0, 3)
-          .map((s) => ({ key: `ses-${s.id}`, label: s.plate, sub: `Phiên • ${s.lotName} (${s.status})`, href: "/lots" })),
-        ...liveCustomers
-          .filter((c) => c.fullName.toLowerCase().includes(q) || c.smartId.toLowerCase().includes(q) || c.email.toLowerCase().includes(q))
-          .slice(0, 3)
-          .map((c) => ({ key: `cus-${c.userId}`, label: `${c.fullName} (${c.smartId})`, sub: `Khách hàng • ${c.email}`, href: "/customers" })),
-      ]
-    : [];
+  const filteredNav = useMemo(() => {
+    const nq = deferredNavSearch.trim().toLowerCase();
+    return CONTROL_NAV_ITEMS.filter((i) => i.label.toLowerCase().includes(nq));
+  }, [deferredNavSearch]);
+
+  const q = deferredGlobalSearch.trim().toLowerCase();
+  const searchResults = useMemo(
+    () =>
+      q.length >= 2
+        ? [
+            ...liveLots
+              .filter((l) => l.name.toLowerCase().includes(q) || l.address.toLowerCase().includes(q))
+              .slice(0, 3)
+              .map((l) => ({ key: `lot-${l.id}`, label: l.name, sub: `Bãi xe • Còn ${l.available}/${l.capacity}`, href: "/lots" })),
+            ...liveSessions
+              .filter((s) => s.plate.toLowerCase().includes(q) || s.smartId.toLowerCase().includes(q))
+              .slice(0, 3)
+              .map((s) => ({ key: `ses-${s.id}`, label: s.plate, sub: `Phiên • ${s.lotName} (${s.status})`, href: "/lots" })),
+            ...liveCustomers
+              .filter((c) => c.fullName.toLowerCase().includes(q) || c.smartId.toLowerCase().includes(q) || c.email.toLowerCase().includes(q))
+              .slice(0, 3)
+              .map((c) => ({ key: `cus-${c.userId}`, label: `${c.fullName} (${c.smartId})`, sub: `Khách hàng • ${c.email}`, href: "/customers" })),
+          ]
+        : [],
+    [q, liveLots, liveSessions, liveCustomers]
+  );
 
   const pendingPartners = livePartners.filter((p) => p.status === "PENDING_APPROVAL").length;
   const pendingKyc = liveKycVehicles.filter((v) => v.status === "PENDING").length;

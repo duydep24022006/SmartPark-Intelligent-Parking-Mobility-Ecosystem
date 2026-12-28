@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   computeAvailableCapacity,
   formatShortVnTime,
@@ -922,53 +922,73 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  return (
-    <PartnerContext.Provider
-      value={{
-        role,
-        setRole,
-        currentUser,
-        backendConnected,
-        lots,
-        selectedLotId,
-        setSelectedLotId,
-        currentLot,
-        sessions,
-        liveCapabilities,
-        liveResidents,
-        liveServices,
-        liveStaff,
-        liveFinance,
-        liveDevices,
-        liveSupportTickets,
-        offlineMode,
-        setOfflineMode,
-        offlineQueueCount,
-        loginWithCredentials,
-        logoutPartner,
-        recordVehicleEntry,
-        recordVehicleEntryLive,
-        markSessionPaid,
-        confirmVehicleExited,
-        markSessionPaidLive,
-        confirmVehicleExitedLive,
-        saveEvidence,
-        updateLotOperatingMode,
-        updateCapabilitiesLive,
-        createResidentLive,
-        collectResidentFeeLive,
-        createServiceLive,
-        updateServiceLive,
-        createStaffLive,
-        updateStaffStatusLive,
-        assistedTopupLive,
-        performDeviceActionLive,
-        createSupportTicketLive,
-      }}
-    >
-      {children}
-    </PartnerContext.Provider>
+  const contextValue = useMemo<PartnerStateValue>(
+    () => ({
+      role,
+      setRole,
+      currentUser,
+      backendConnected,
+      lots,
+      selectedLotId,
+      setSelectedLotId,
+      currentLot,
+      sessions,
+      liveCapabilities,
+      liveResidents,
+      liveServices,
+      liveStaff,
+      liveFinance,
+      liveDevices,
+      liveSupportTickets,
+      offlineMode,
+      setOfflineMode,
+      offlineQueueCount,
+      loginWithCredentials,
+      logoutPartner,
+      recordVehicleEntry,
+      recordVehicleEntryLive,
+      markSessionPaid,
+      confirmVehicleExited,
+      markSessionPaidLive,
+      confirmVehicleExitedLive,
+      saveEvidence,
+      updateLotOperatingMode,
+      updateCapabilitiesLive,
+      createResidentLive,
+      collectResidentFeeLive,
+      createServiceLive,
+      updateServiceLive,
+      createStaffLive,
+      updateStaffStatusLive,
+      assistedTopupLive,
+      performDeviceActionLive,
+      createSupportTicketLive,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      role,
+      setRole,
+      currentUser,
+      backendConnected,
+      lots,
+      selectedLotId,
+      currentLot,
+      sessions,
+      liveCapabilities,
+      liveResidents,
+      liveServices,
+      liveStaff,
+      liveFinance,
+      liveDevices,
+      liveSupportTickets,
+      offlineMode,
+      offlineQueueCount,
+      loginWithCredentials,
+      logoutPartner,
+    ]
   );
+
+  return <PartnerContext.Provider value={contextValue}>{children}</PartnerContext.Provider>;
 }
 
 export function usePartner(): PartnerStateValue {

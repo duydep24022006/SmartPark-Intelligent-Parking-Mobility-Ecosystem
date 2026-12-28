@@ -19,7 +19,6 @@ import {
 import {
   AlertBanner,
   CapacityBar,
-  RealQrCode,
   StatusBadge,
   computeAvailableCapacity,
   formatShortVnTime,
@@ -30,6 +29,11 @@ import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
 
 const LiveCameraScanner = dynamic(
   () => import("@smartpark/ui").then((mod) => mod.LiveCameraScanner),
+  { ssr: false }
+);
+
+const RealQrCode = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.RealQrCode),
   { ssr: false }
 );
 
