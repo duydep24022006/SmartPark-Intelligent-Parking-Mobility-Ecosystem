@@ -1,7 +1,7 @@
 "use client";
 
 // SRS Traceability: S04 (Customer Directory), S10 (Vehicle KYC Approval)
-import { useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { AlertBanner, KpiCard, StatusBadge, formatVnd } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
@@ -46,26 +46,35 @@ export default function ControlCustomersPage() {
   }, [backendConnected, liveKycVehicles]);
 
   const canManage = role === "SYS_ADMIN" || role === "SYS_SUPPORT";
-  const q = search.trim().toLowerCase();
+  const deferredSearch = useDeferredValue(search);
+  const q = deferredSearch.trim().toLowerCase();
 
-  const filteredCustomers = liveCustomers.filter(
-    (c) =>
-      !q ||
-      c.fullName.toLowerCase().includes(q) ||
-      c.smartId.toLowerCase().includes(q) ||
-      c.email.toLowerCase().includes(q) ||
-      c.phone.toLowerCase().includes(q)
+  const filteredCustomers = useMemo(
+    () =>
+      liveCustomers.filter(
+        (c) =>
+          !q ||
+          c.fullName.toLowerCase().includes(q) ||
+          c.smartId.toLowerCase().includes(q) ||
+          c.email.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q)
+      ),
+    [liveCustomers, q]
   );
 
-  const filteredKyc = items.filter((item) => {
-    const matchStatus = kycFilter === "ALL" || item.status === kycFilter;
-    const matchQ =
-      !q ||
-      item.plate.toLowerCase().includes(q) ||
-      item.owner.toLowerCase().includes(q) ||
-      item.smartId.toLowerCase().includes(q);
-    return matchStatus && matchQ;
-  });
+  const filteredKyc = useMemo(
+    () =>
+      items.filter((item) => {
+        const matchStatus = kycFilter === "ALL" || item.status === kycFilter;
+        const matchQ =
+          !q ||
+          item.plate.toLowerCase().includes(q) ||
+          item.owner.toLowerCase().includes(q) ||
+          item.smartId.toLowerCase().includes(q);
+        return matchStatus && matchQ;
+      }),
+    [items, kycFilter, q]
+  );
 
   async function decideKyc(id: string, next: "APPROVED" | "REJECTED") {
     if (!canManage) {

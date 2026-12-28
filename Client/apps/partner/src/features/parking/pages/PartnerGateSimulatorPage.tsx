@@ -1,6 +1,7 @@
 "use client";
 
 // SRS Traceability: G01 (Live Gate Control Station — Real PG Entry/Exit, 2-Factor Plate+QR, ISO Ticket QR, Visual Barrier & G02 Sync)
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
@@ -18,7 +19,6 @@ import {
 import {
   AlertBanner,
   CapacityBar,
-  LiveCameraScanner,
   RealQrCode,
   StatusBadge,
   computeAvailableCapacity,
@@ -27,6 +27,11 @@ import {
 } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
+
+const LiveCameraScanner = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.LiveCameraScanner),
+  { ssr: false }
+);
 
 interface GateLogItem {
   id: string;

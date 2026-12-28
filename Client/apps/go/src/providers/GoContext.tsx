@@ -327,17 +327,18 @@ export function GoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     async function connectGo() {
-      const lotsRes = await smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots");
+      // Run public lots discovery and HttpOnly refresh cookie check in parallel (eliminates startup waterfall)
+      const [lotsRes, refreshRes] = await Promise.all([
+        smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
+        smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
+          method: "POST",
+          body: { deviceLabel: "SmartPark Go Web" },
+        }),
+      ]);
       if (!active) return;
       if (lotsRes.ok && lotsRes.data) {
         setPublicLots(lotsRes.data);
       }
-      // 1. Try restoring existing authenticated Go user via HttpOnly refresh cookie
-      const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
-        method: "POST",
-        body: { deviceLabel: "SmartPark Go Web" },
-      });
-      if (!active) return;
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(refreshRes.data.accessToken);

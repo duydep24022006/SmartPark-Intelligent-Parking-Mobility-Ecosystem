@@ -2,7 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Camera, CameraOff, ImageUp, Loader2, RefreshCw, ScanLine, ScanText } from "lucide-react";
-import jsQR from "jsqr";
+
+type JsQrFn = typeof import("jsqr").default;
+let cachedJsQrPromise: Promise<JsQrFn> | null = null;
+
+function loadJsQr(): Promise<JsQrFn> {
+  if (!cachedJsQrPromise) {
+    cachedJsQrPromise = import("jsqr").then((mod) => mod.default);
+  }
+  return cachedJsQrPromise;
+}
 
 interface BarcodeDetectorLike {
   detect: (source: HTMLVideoElement | HTMLCanvasElement) => Promise<Array<{ rawValue?: string }>>;
@@ -44,10 +53,11 @@ export interface LiveCameraScannerProps {
   compact?: boolean;
 }
 
-function decodeQrFromCanvas(canvas: HTMLCanvasElement): string | null {
+async function decodeQrFromCanvas(canvas: HTMLCanvasElement): Promise<string | null> {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
   try {
+    const jsQR = await loadJsQr();
     const fullData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const fullRes = jsQR(fullData.data, canvas.width, canvas.height, {
       inversionAttempts: "attemptBoth",
@@ -116,7 +126,7 @@ export function LiveCameraScanner({
 
       // 1. Thử đọc QR trực tiếp từ ảnh vừa chụp/tải lên
       if (enableQrScan) {
-        const qrFromSnap = decodeQrFromCanvas(canvas);
+        const qrFromSnap = await decodeQrFromCanvas(canvas);
         if (qrFromSnap) {
           lastCodeRef.current = qrFromSnap;
           setLastScanned(qrFromSnap);
@@ -269,6 +279,7 @@ export function LiveCameraScanner({
                 scanCanvas.height = targetH;
                 scanCtx.drawImage(video, sx, sy, sw, sh, 0, 0, targetW, targetH);
                 const imageData = scanCtx.getImageData(0, 0, targetW, targetH);
+                const jsQR = await loadJsQr();
                 const decoded = jsQR(imageData.data, targetW, targetH, {
                   inversionAttempts: "attemptBoth",
                 });

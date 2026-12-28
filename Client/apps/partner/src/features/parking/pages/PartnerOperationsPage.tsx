@@ -1,12 +1,18 @@
 "use client";
 
 // SRS Traceability: A05-A06 (Vehicle Entry/Exit, PAID !== EXITED, FR-M3-04 Plate + QR + Theft-Lock), A16 (Camera Evidence)
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState } from "react";
 import { Camera, Monitor, QrCode, ShieldAlert, WifiOff } from "lucide-react";
-import { AlertBanner, LiveCameraScanner, StatusBadge, formatVnd } from "@smartpark/ui";
+import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
+
+const LiveCameraScanner = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.LiveCameraScanner),
+  { ssr: false }
+);
 
 export default function PartnerOperationsPage() {
   const {

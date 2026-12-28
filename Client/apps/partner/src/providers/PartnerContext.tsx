@@ -204,6 +204,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
   const loggedOutRef = useRef(false);
+  const lastLoadedLotKeyRef = useRef<string>("");
 
   const [lots, setLots] = useState<PartnerLot[]>([]);
   const [selectedLotId, setSelectedLotId] = useState<string>("");
@@ -268,6 +269,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       }
       setBackendConnected(false);
       saveToken(null);
+    lastLoadedLotKeyRef.current = "";
       return null;
     },
     [extractUserFromAuth, saveToken]
@@ -367,6 +369,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       const nextLotId =
         preferredLotId && mapped.some((m) => m.id === preferredLotId) ? preferredLotId : mapped[0]!.id;
       setSelectedLotId(nextLotId);
+      lastLoadedLotKeyRef.current = `${nextLotId}:${activeRole}`;
       await loadLotDetails(token, nextLotId, activeRole);
     },
     [loadLotDetails]
@@ -397,6 +400,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       if (!IS_DEV || !DEV_PARTNER_ACCOUNTS) {
         setBackendConnected(false);
         saveToken(null);
+    lastLoadedLotKeyRef.current = "";
         if (typeof window !== "undefined" && window.location.pathname !== "/login") {
           window.location.replace("/login");
         }
@@ -424,6 +428,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       } else {
         setBackendConnected(false);
         saveToken(null);
+    lastLoadedLotKeyRef.current = "";
       }
     }
     void bootstrapPartnerSession();
@@ -442,6 +447,9 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     if (lotRole !== role) {
       setRoleState(lotRole);
     }
+    const key = `${selectedLotId}:${lotRole}`;
+    if (lastLoadedLotKeyRef.current === key) return;
+    lastLoadedLotKeyRef.current = key;
     void loadLotDetails(accessToken, selectedLotId, lotRole);
   }, [backendConnected, accessToken, selectedLotId, currentUser, role, resolveRoleForLot, loadLotDetails]);
 
@@ -487,6 +495,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       });
     }
     saveToken(null);
+    lastLoadedLotKeyRef.current = "";
     try {
       window.localStorage.removeItem("smartpark_gate_live_state");
     } catch {
