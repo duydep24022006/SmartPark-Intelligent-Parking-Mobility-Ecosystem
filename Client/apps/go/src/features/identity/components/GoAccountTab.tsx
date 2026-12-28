@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { KeyRound, Lock, ShieldAlert, Trash2, Unlock } from "lucide-react";
 import { StatusBadge, formatVnd } from "@smartpark/ui";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 export function GoAccountTab({
   onNotice,

@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Ticket } from "lucide-react";
 import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 export function GoPassesSection({
   onNotice,

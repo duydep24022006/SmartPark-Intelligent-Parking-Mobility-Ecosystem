@@ -15,7 +15,7 @@ import {
 } from "@smartpark/ui";
 import { CheckCircle2, Info, ShieldAlert, Sliders } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 import type { ParkingLotItem } from "@/lib/mock-data";
 
 type CapabilityKey =

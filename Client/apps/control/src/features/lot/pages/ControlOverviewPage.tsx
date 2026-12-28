@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Car, ClipboardCheck, Download, MapPin, Plus, Wallet, X } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 type LotFilter = "all" | "commercial" | "residential";
 

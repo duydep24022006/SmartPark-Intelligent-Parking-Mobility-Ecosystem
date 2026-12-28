@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertBanner } from "@smartpark/ui";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 const DEV_GO_ACCOUNTS = [
   { email: "driver.dev@smartpark.local", label: "Nguyễn Minh An (SP-DRV-0001 • Ví chính + Đang gửi xe)" },

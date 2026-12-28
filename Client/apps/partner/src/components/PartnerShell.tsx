@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { computeAvailableCapacity, type PartnerRole } from "@smartpark/ui";
-import { usePartner } from "./PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 
 const PARTNER_NAV = [
   { href: "/", label: "1. Tổng quan", breadcrumb: "Tổng quan", icon: LayoutDashboard },

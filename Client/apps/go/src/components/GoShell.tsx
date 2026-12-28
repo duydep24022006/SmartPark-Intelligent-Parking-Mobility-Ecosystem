@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { ArrowLeft, Bell, Home, QrCode, Search, User, Wallet } from "lucide-react";
-import { useGo } from "./GoContext";
+import { useGo } from "@/providers/GoContext";
 
 const GO_BOTTOM_NAV = [
   { href: "/", label: "Trang chủ", icon: Home },

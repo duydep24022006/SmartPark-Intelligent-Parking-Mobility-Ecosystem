@@ -5,7 +5,7 @@ import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import { AlertBanner, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 const RES_STATUS_VI: Record<string, { label: string; tone: "success" | "warning" | "error" | "neutral" }> = {
   CONFIRMED: { label: "Đang giữ suất", tone: "success" },

@@ -25,7 +25,7 @@ import {
   formatShortVnTime,
   formatVnd,
 } from "@smartpark/ui";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
 
 interface GateLogItem {

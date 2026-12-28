@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { RoleProvider } from "@/components/RoleContext";
+import { RoleProvider } from "@/providers/RoleContext";
 import "./globals.css";
 
 export const metadata: Metadata = {

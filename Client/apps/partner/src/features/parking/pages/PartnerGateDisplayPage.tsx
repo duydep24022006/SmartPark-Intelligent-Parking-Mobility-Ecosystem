@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, PhoneCall, Radio, ShieldCheck } from "lucide-react";
 import { RealQrCode, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 import {
   readLastGateLiveEvent,
   subscribeGateLiveEvents,

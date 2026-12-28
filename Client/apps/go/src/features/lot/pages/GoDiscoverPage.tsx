@@ -6,7 +6,7 @@ import { useState } from "react";
 import { MapPin, Search } from "lucide-react";
 import { StatusBadge } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 const LOT_TYPE_VI: Record<string, string> = {
   ALL: "Tất cả",

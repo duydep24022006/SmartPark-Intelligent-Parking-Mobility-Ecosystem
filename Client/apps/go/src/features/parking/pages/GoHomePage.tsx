@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 export default function GoHomePage() {
   const {

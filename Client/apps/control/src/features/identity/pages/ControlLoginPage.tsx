@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Lock, ShieldCheck, X } from "lucide-react";
 import type { PlatformRole } from "@smartpark/ui";
 import { AlertBanner } from "@smartpark/ui";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 const ROLE_EMAILS: Record<PlatformRole, string> = {
   SYS_ADMIN: "admin.dev@smartpark.local",

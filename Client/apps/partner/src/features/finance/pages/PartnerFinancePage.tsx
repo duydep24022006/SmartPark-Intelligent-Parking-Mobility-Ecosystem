@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerFinancePage() {
   const { currentLot, liveFinance, assistedTopupLive } = usePartner();

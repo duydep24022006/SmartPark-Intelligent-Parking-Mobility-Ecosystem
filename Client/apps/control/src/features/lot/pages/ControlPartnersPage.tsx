@@ -4,7 +4,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 import type { PartnerItem } from "@/lib/mock-data";
 
 export default function ControlPartnersPage() {

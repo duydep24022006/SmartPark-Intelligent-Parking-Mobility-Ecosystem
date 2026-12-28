@@ -10,7 +10,7 @@ import {
   type LiveTopupDenominationConfig,
 } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 export default function ControlPaymentsPage() {
   const { role, livePaymentConfig, updatePaymentConfigLive } = useControlRole();

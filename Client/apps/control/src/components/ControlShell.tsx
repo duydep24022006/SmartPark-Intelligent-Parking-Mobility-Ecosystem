@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import type { PlatformRole } from "@smartpark/ui";
-import { useControlRole } from "./RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 interface NavItem {
   href: string;

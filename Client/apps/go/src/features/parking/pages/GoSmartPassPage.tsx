@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Copy, RefreshCw, Sparkles, UserCheck, Wallet, WifiOff } from "lucide-react";
 import { LiveCameraScanner, RealQrCode, StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 export default function GoSmartPassPage() {
   const {

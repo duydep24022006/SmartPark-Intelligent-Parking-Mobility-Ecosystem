@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { AlertBanner, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 export default function GoPaymentPage() {
   const { mainBalance, bonusBalance, creditSummary, sessionPaid, activeSession, payCurrentSession } = useGo();

@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ArrowDownCircle, ArrowUpCircle } from "lucide-react";
 import { StatusBadge, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerDashboardPage() {
   const { currentLot, sessions } = usePartner();

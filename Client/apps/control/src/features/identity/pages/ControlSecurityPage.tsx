@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 export default function ControlSecurityAuditPage() {
   const { role, auditLogs, liveAuthSessions, revokeAuthSessionLive } = useControlRole();

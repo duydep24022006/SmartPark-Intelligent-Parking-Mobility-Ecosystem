@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { AlertBanner, CapacityBar, StatusBadge } from "@smartpark/ui";
 import { CheckCircle2, History, Info, ShieldAlert, Sliders } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
-import { usePartner, type PartnerLot } from "@/components/PartnerContext";
+import { usePartner, type PartnerLot } from "@/providers/PartnerContext";
 
 type CapabilityKey =
   | "MANUAL_ENTRY"

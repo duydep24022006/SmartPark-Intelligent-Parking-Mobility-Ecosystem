@@ -6,7 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { PlusCircle, ShieldCheck, Wallet } from "lucide-react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo } from "@/components/GoContext";
+import { useGo } from "@/providers/GoContext";
 
 const CREDIT_STATUS_VI: Record<string, { label: string; tone: "success" | "warning" | "error" | "neutral" }> = {
   ACTIVE: { label: "Đang hoạt động", tone: "success" },

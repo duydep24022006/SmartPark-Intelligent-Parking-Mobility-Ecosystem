@@ -4,7 +4,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 
 interface ServiceItem {
   id: string;

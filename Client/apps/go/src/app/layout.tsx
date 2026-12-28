@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { GoProvider } from "@/components/GoContext";
+import { GoProvider } from "@/providers/GoContext";
 import "./globals.css";
 
 export const metadata: Metadata = {

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Download, Lock, Search, ShieldAlert, Unlock, X } from "lucide-react";
 import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 import type { PostpaidAccountItem } from "@/lib/mock-data";
 
 type FilterStatus = "ALL" | "ACTIVE" | "OVERDUE" | "LOCKED";

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Copy, WifiOff } from "lucide-react";
 import { RealQrCode } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
-import { useGo, type GoActiveSession } from "@/components/GoContext";
+import { useGo, type GoActiveSession } from "@/providers/GoContext";
 
 interface OfflineSnapshot {
   userSmartId: string;

@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
-import { usePartner } from "@/components/PartnerContext";
+import { usePartner } from "@/providers/PartnerContext";
 
 const DEMO_LOT_ACCOUNTS = [
   { email: "owner.alpha@smartpark.local", label: "Chủ bãi Nguyễn Văn Hùng — CHỈ bãi SmartPark Cầu Giấy" },

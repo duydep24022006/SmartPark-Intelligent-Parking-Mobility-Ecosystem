@@ -4,7 +4,7 @@
 import { useState, type FormEvent } from "react";
 import { AlertBanner, StatusBadge, type PlatformRole } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { useControlRole } from "@/components/RoleContext";
+import { useControlRole } from "@/providers/RoleContext";
 
 const ROLE_LABELS: Record<PlatformRole, string> = {
   SYS_ADMIN: "Quản trị hệ thống",
