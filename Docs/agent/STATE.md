@@ -1,9 +1,9 @@
 # Persistent project state
 
 Version: 2.0 | 2026-12-15
-UTC Updated: 2026-12-16T06:46:00Z
-Status: FULL_BACKEND_73_OF_73_AND_ALL_3_PORTALS_VERIFIED_LIVE
-Stage: Resolved all 3 remaining AuthService security defects (FR-M1-04 no user enumeration on suspended accounts, FR-M1-06 5-attempt 2FA lockout + audit, BE-03 PESSIMISTIC_WRITE FOR UPDATE concurrent refresh race protection); FULL Backend suite 73/73 PASS (0 failures, 0 errors, 0 skipped) + Control/Partner/Go all live verified
+UTC Updated: 2026-12-16T08:55:00Z
+Status: ZERO_OVERDUE_WEEK1_AND_ALL_SYSTEMS_VERIFIED_LIVE
+Stage: Audited and resolved all 24 overdue Week-1 tasks in SmartPark_Ke_hoach_V4.1_Giu_form_cu.xlsx (OVERDUE_COUNT=0/78): marked UI-01 as superseded by live Next.js 3-app monorepo, implemented missing T005 (docker-compose.yml), T006 (.github/workflows/ci.yml, .env.example, README.md), and T008 (Docs/api/openapi-v4.2.yaml), synced evidence for 20 completed tasks, and generated Docs/audit/overdue-tasks-resolution-report.md
 Branch: feat/backend-base-v4.2 (latest pushed commit 36f7607; local commit 2dd14a1; dedicated Control DTO refactoring uncommitted awaiting user approval)
 Baseline main: c3f75c8f3e6c4efb2e8adaaf1a4ab3b2155fe668
 Prior review branches:
@@ -14,8 +14,8 @@ Prior review branches:
 
 Sources:
 
-- SmartPark_SRS_V4.2_Hop_nhat.docx (SHA-256: 5201A2ECDE6DF1C9A63D9AAB7996E172B9610A2896C4595B19857634D263F839)
-- SmartPark_Ke_hoach_V4.1_Giu_form_cu.xlsx (SHA-256: 1D5F427F8F353C6E073268BC613B4B7EA1AF515B24DFA71A919238ABEBD4CC30)
+- SmartPark_SRS_V4.2_Hop_nhat.docx (SHA-256: 9495DD0D91019872E53FD7D0B0C13DA0E9136703BA7D6BE9112F89E34ED103E6)
+- SmartPark_Ke_hoach_V4.1_Giu_form_cu.xlsx (SHA-256: C64FF3501680B21EC7FC9018A8064E8F688EB0EF56878011BD264AE7E16053FE)
 - Stitch V22 Design Baseline: 17636248692935966533 (Design/baseline/ & Design/repaired/)
 
 Completed across all 3 Frontend Portals (Client/ pnpm monorepo + @smartpark/ui):

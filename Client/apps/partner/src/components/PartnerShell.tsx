@@ -179,21 +179,30 @@ export function PartnerShell({
         {/* Topbar with Lot Selector + Shift + XE VÀO / XE RA */}
         <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-default bg-surface px-4 py-3 lg:static lg:px-6">
           <div className="flex flex-wrap items-center gap-2.5">
-            <label className="flex items-center gap-2 rounded-md border border-border-strong bg-surface-bg px-3 py-2">
-              <MapPin className="h-4 w-4 shrink-0 text-action-blue" aria-hidden="true" />
-              <select
-                aria-label="Chọn bãi xe đang quản lý"
-                value={selectedLotId}
-                onChange={(e) => setSelectedLotId(e.target.value)}
-                className="bg-transparent pr-2 text-label-md text-text-main focus:outline-none"
-              >
-                {lots.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name} ({computeAvailableCapacity(l)}/{l.capacity} trống)
-                  </option>
-                ))}
-              </select>
-            </label>
+            {lots.length > 1 ? (
+              <label className="flex items-center gap-2 rounded-md border border-border-strong bg-surface-bg px-3 py-2">
+                <MapPin className="h-4 w-4 shrink-0 text-action-blue" aria-hidden="true" />
+                <select
+                  aria-label="Chọn bãi xe đang quản lý"
+                  value={selectedLotId}
+                  onChange={(e) => setSelectedLotId(e.target.value)}
+                  className="bg-transparent pr-2 text-label-md text-text-main focus:outline-none"
+                >
+                  {lots.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name} ({computeAvailableCapacity(l)}/{l.capacity} trống)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="flex items-center gap-2 rounded-md border border-border-strong bg-surface-bg px-3 py-2 text-label-md font-semibold text-text-main">
+                <MapPin className="h-4 w-4 shrink-0 text-action-blue" aria-hidden="true" />
+                <span>
+                  {currentLot.name} ({computeAvailableCapacity(currentLot)}/{currentLot.capacity} trống)
+                </span>
+              </div>
+            )}
 
             <span
               className={`inline-flex items-center gap-2 rounded-sm px-3 py-1.5 text-label-sm ${

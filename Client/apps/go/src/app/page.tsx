@@ -1,61 +1,72 @@
 "use client";
 
-// SRS Traceability: U00 (Go Mobile Home — Active vs Idle state, Wallet, SmartPass, Quick Utilities)
+// SRS Traceability: U00 (Go Mobile Home — Live Session, Wallet, SmartPass, Quick Utilities, Loyalty & Reservations)
 import Link from "next/link";
 import { useState } from "react";
 import {
   ArrowRight,
+  Award,
   Building2,
   CalendarCheck,
-  LayoutGrid,
+  Headphones,
   MapPin,
   PlusCircle,
   QrCode,
+  RefreshCw,
   Sparkles,
   Ticket,
 } from "lucide-react";
-import { formatVnd } from "@smartpark/ui";
+import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/components/GoContext";
 
 export default function GoHomePage() {
-  const { mainBalance, bonusBalance, sessionPaid, activeSession, vehicles } = useGo();
-  const [homeState, setHomeState] = useState<"active" | "idle">("active");
+  const {
+    backendConnected,
+    mainBalance,
+    bonusBalance,
+    sessionPaid,
+    activeSession,
+    vehicles,
+    reservations,
+    loyaltyOverview,
+    refreshExtrasLive,
+  } = useGo();
+  const [refreshing, setRefreshing] = useState(false);
   const primaryPlate = activeSession?.plate ?? vehicles[0]?.plate ?? "Chưa đăng ký xe";
+  const activeReservation = reservations.find(
+    (r) => r.status === "CONFIRMED" || r.status === "PENDING"
+  );
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    await refreshExtrasLive();
+    setRefreshing(false);
+  }
 
   return (
     <GoShell>
-      {/* Home State Switcher — Stitch V22 U00 */}
-      <div
-        className="flex items-center justify-between rounded-xl bg-surface-subtle p-1"
-        role="tablist"
-        aria-label="Trạng thái gửi xe"
-      >
+      {/* Live Sync Bar */}
+      <div className="flex items-center justify-between rounded-xl border border-border-default bg-surface px-3.5 py-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <StatusBadge tone={backendConnected ? "success" : "warning"}>
+            {backendConnected ? "PostgreSQL Live" : "Đang kết nối"}
+          </StatusBadge>
+          {loyaltyOverview ? (
+            <span className="inline-flex items-center gap-1 font-medium text-text-secondary">
+              <Award className="h-3.5 w-3.5 text-brand-yellow" aria-hidden="true" />
+              {loyaltyOverview.tier} • {loyaltyOverview.pointsBalance.toLocaleString("vi-VN")} điểm
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
-          role="tab"
-          aria-selected={homeState === "active"}
-          onClick={() => setHomeState("active")}
-          className={`min-h-[40px] flex-1 rounded-lg font-label text-label-sm transition-colors ${
-            homeState === "active"
-              ? "bg-surface text-primary-navy shadow-sm"
-              : "text-on-surface-subtle"
-          }`}
+          disabled={refreshing}
+          onClick={() => void handleRefresh()}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-action-blue hover:bg-surface-bg disabled:opacity-50"
         >
-          Đang gửi xe
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={homeState === "idle"}
-          onClick={() => setHomeState("idle")}
-          className={`min-h-[40px] flex-1 rounded-lg font-label text-label-sm transition-colors ${
-            homeState === "idle"
-              ? "bg-surface text-primary-navy shadow-sm"
-              : "text-on-surface-subtle"
-          }`}
-        >
-          Chưa có phiên gửi
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
+          <span>Làm mới</span>
         </button>
       </div>
 
@@ -96,8 +107,8 @@ export default function GoHomePage() {
         </div>
       </Link>
 
-      {/* Active vs Idle Session Card */}
-      {homeState === "active" && activeSession ? (
+      {/* Live Active vs Idle Session Card */}
+      {activeSession ? (
         <section className="flex flex-col gap-3 rounded-xl border border-action-blue bg-surface p-4">
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -148,6 +159,24 @@ export default function GoHomePage() {
         </section>
       )}
 
+      {/* Active Reservation Banner (if any) */}
+      {activeReservation ? (
+        <Link
+          href="/booking"
+          className="flex items-center justify-between gap-3 rounded-xl border border-border-default bg-surface p-3.5 text-xs"
+        >
+          <div>
+            <div className="font-semibold text-primary-navy">
+              Đang giữ suất tại {activeReservation.lotName}
+            </div>
+            <div className="text-text-secondary">
+              {activeReservation.plate} • Giữ đến {formatShortVnTime(activeReservation.holdUntil)}
+            </div>
+          </div>
+          <StatusBadge tone="success">Đang giữ suất</StatusBadge>
+        </Link>
+      ) : null}
+
       {/* Quick Utilities 3x2 Grid — Stitch V22 U00 */}
       <section aria-label="Tiện ích nhanh" className="grid grid-cols-3 gap-3">
         <Link
@@ -169,16 +198,16 @@ export default function GoHomePage() {
           <span className="font-label text-label-sm text-text-main">Đặt chỗ</span>
         </Link>
         <Link
-          href="/profile"
+          href="/profile?tab=PASSES"
           className="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-xl border border-border-default bg-surface p-3 text-center"
         >
           <span className="flex h-10 w-10 items-center justify-center rounded-md bg-success-bg text-on-success-bg">
             <Ticket className="h-5 w-5" aria-hidden="true" />
           </span>
-          <span className="font-label text-label-sm text-text-main">Xe &amp; Vé</span>
+          <span className="font-label text-label-sm text-text-main">Vé tháng</span>
         </Link>
         <Link
-          href="/profile"
+          href="/profile?tab=PASSES"
           className="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-xl border border-border-default bg-surface p-3 text-center"
         >
           <span className="flex h-10 w-10 items-center justify-center rounded-md bg-primary-tint text-on-primary-tint">
@@ -196,13 +225,13 @@ export default function GoHomePage() {
           <span className="font-label text-label-sm text-text-main">Phiếu Offline</span>
         </Link>
         <Link
-          href="/wallet"
+          href="/profile?tab=SUPPORT"
           className="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-xl border border-border-default bg-surface p-3 text-center"
         >
           <span className="flex h-10 w-10 items-center justify-center rounded-md bg-surface-subtle text-on-surface-subtle">
-            <LayoutGrid className="h-5 w-5" aria-hidden="true" />
+            <Headphones className="h-5 w-5" aria-hidden="true" />
           </span>
-          <span className="font-label text-label-sm text-text-main">Ví &amp; Gói</span>
+          <span className="font-label text-label-sm text-text-main">Hỗ trợ</span>
         </Link>
       </section>
     </GoShell>

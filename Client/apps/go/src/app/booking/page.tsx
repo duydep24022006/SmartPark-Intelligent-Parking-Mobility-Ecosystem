@@ -1,7 +1,8 @@
 "use client";
 
 // SRS Traceability: U18-U24 (Booking, Capacity Hold & Cancellation)
-import { useEffect, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
 import { AlertBanner, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/components/GoContext";
@@ -15,9 +16,11 @@ const RES_STATUS_VI: Record<string, { label: string; tone: "success" | "warning"
   NO_SHOW: { label: "Không đến", tone: "error" },
 };
 
-export default function GoBookingPage() {
+function GoBookingContent() {
+  const searchParams = useSearchParams();
+  const initialLotId = searchParams.get("lotId") ?? "";
   const { publicLots, vehicles, reservations, createReservationLive, cancelReservationLive } = useGo();
-  const [selectedLotId, setSelectedLotId] = useState("");
+  const [selectedLotId, setSelectedLotId] = useState(initialLotId);
   const [selectedVehicleId, setSelectedVehicleId] = useState("");
   const [timeSlot, setTimeSlot] = useState("30");
   const [submitting, setSubmitting] = useState(false);
@@ -25,10 +28,17 @@ export default function GoBookingPage() {
   const [result, setResult] = useState<{ tone: "success" | "error"; title: string; text: string } | null>(null);
 
   useEffect(() => {
-    if (publicLots.length > 0 && !publicLots.some((l) => l.id === selectedLotId)) {
-      setSelectedLotId(publicLots[0]!.id);
+    if (publicLots.length === 0) return;
+    if (initialLotId && publicLots.some((l) => l.id === initialLotId) && !selectedLotId) {
+      setSelectedLotId(initialLotId);
+      return;
     }
-  }, [publicLots, selectedLotId]);
+    if (!publicLots.some((l) => l.id === selectedLotId)) {
+      setSelectedLotId(
+        initialLotId && publicLots.some((l) => l.id === initialLotId) ? initialLotId : publicLots[0]!.id
+      );
+    }
+  }, [publicLots, selectedLotId, initialLotId]);
 
   useEffect(() => {
     if (vehicles.length > 0 && !vehicles.some((v) => v.id === selectedVehicleId)) {
@@ -183,5 +193,13 @@ export default function GoBookingPage() {
         )}
       </section>
     </GoShell>
+  );
+}
+
+export default function GoBookingPage() {
+  return (
+    <Suspense fallback={null}>
+      <GoBookingContent />
+    </Suspense>
   );
 }

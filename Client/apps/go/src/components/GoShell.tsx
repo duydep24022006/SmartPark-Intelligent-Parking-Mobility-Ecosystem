@@ -30,8 +30,9 @@ export function GoShell({
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const { userFullName, userSmartId, largeText, toggleLargeText } = useGo();
+  const { userFullName, userSmartId, largeText, toggleLargeText, notifications } = useGo();
   const isHome = pathname === "/";
+  const unreadCount = notifications.filter((n) => n.status === "UNREAD").length;
 
   return (
     <div
@@ -69,12 +70,16 @@ export function GoShell({
               A+
             </button>
             <Link
-              href="/profile"
+              href="/profile?tab=REWARDS"
               aria-label="Thông báo"
               className="relative flex h-11 w-11 items-center justify-center rounded-md bg-primary-navy-hover"
             >
               <Bell className="h-5 w-5 text-on-primary-navy" aria-hidden="true" />
-              <span className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-brand-yellow" />
+              {unreadCount > 0 ? (
+                <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-yellow px-1 text-[10px] font-bold text-on-brand-yellow">
+                  {unreadCount > 9 ? "9+" : unreadCount}
+                </span>
+              ) : null}
             </Link>
           </div>
         </header>

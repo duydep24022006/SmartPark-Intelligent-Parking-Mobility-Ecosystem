@@ -1,4 +1,5 @@
 package com.smartpark.common.security;
+import com.smartpark.config.JwtProperties;
 
 import com.smartpark.common.domain.PortalType;
 import com.smartpark.common.domain.RoleName;

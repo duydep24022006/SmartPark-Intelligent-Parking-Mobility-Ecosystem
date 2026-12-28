@@ -2,7 +2,7 @@ package com.smartpark;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.smartpark.common.config.DevSeedRunner;
+import com.smartpark.config.seed.DevSeedRunner;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterAll;
@@ -475,7 +475,7 @@ class BackendSecurityAndContractIntegrationTest {
         seedRunner.run(null);
         Integer seededUsers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM users", Integer.class);
         Integer seededLots = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM lots", Integer.class);
-        assertThat(seededUsers).isEqualTo(14);
+        assertThat(seededUsers).isEqualTo(18);
         assertThat(seededLots).isEqualTo(6);
     }
 

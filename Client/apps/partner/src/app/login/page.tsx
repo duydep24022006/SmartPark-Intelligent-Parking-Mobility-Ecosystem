@@ -8,11 +8,15 @@ import { AlertBanner } from "@smartpark/ui";
 import { usePartner } from "@/components/PartnerContext";
 
 const DEMO_LOT_ACCOUNTS = [
-  { email: "owner.alpha@smartpark.local", label: "Chủ bãi Nguyễn Văn Hùng — Cụm Alpha (Cầu Giấy, Horizon, Nghĩa Đô)" },
-  { email: "manager.alpha@smartpark.local", label: "Quản lý Đỗ Quang Huy — Riêng bãi SmartPark Cầu Giấy" },
-  { email: "guard.alpha@smartpark.local", label: "Bảo vệ Vũ Văn Dũng — Riêng bãi SmartPark Cầu Giấy" },
-  { email: "owner.beta@smartpark.local", label: "Chủ bãi Lê Thị Mai — Cụm Beta (An Phát, Sunrise Garden, Ngõ 68)" },
-  { email: "guard.beta@smartpark.local", label: "Bảo vệ Bùi Hữu Phước — Riêng Chung cư Mini An Phát" },
+  { email: "owner.alpha@smartpark.local", label: "Chủ bãi Nguyễn Văn Hùng — CHỈ bãi SmartPark Cầu Giấy" },
+  { email: "manager.alpha@smartpark.local", label: "Quản lý Đỗ Quang Huy — CHỈ bãi SmartPark Cầu Giấy" },
+  { email: "guard.alpha@smartpark.local", label: "Bảo vệ Vũ Văn Dũng — CHỈ bãi SmartPark Cầu Giấy" },
+  { email: "owner.beta@smartpark.local", label: "Chủ bãi Lê Thị Mai — CHỈ bãi Chung cư Mini An Phát" },
+  { email: "guard.beta@smartpark.local", label: "Bảo vệ Bùi Hữu Phước — CHỈ bãi Chung cư Mini An Phát" },
+  { email: "owner.horizon@smartpark.local", label: "Chủ bãi Trịnh Quốc Bảo — CHỈ Hầm B1 Tòa nhà Horizon" },
+  { email: "owner.nghiado@smartpark.local", label: "Chủ bãi Phan Thị Hương — CHỈ Bãi Công viên Nghĩa Đô" },
+  { email: "owner.sunrise@smartpark.local", label: "Chủ bãi Ngô Thành Công — CHỈ Khu Cư dân Sunrise Garden" },
+  { email: "owner.ngo68@smartpark.local", label: "Chủ bãi Đặng Văn Long — CHỈ Nhà xe Hộ gia đình Ngõ 68" },
 ];
 
 export default function PartnerLoginPage() {

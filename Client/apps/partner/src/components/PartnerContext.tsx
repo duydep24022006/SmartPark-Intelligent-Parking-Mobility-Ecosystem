@@ -115,6 +115,10 @@ interface PartnerStateValue {
   }) => Promise<{ ok: boolean; role?: PartnerRole; message: string }>;
   logoutPartner: () => Promise<void>;
   recordVehicleEntry: (plate: string, vehicleType: string) => { ok: boolean; message: string };
+  recordVehicleEntryLive: (
+    plate: string,
+    vehicleType: string
+  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
   markSessionPaid: (id: string) => { ok: boolean; message: string };
   confirmVehicleExited: (id: string) => { ok: boolean; message: string };
   markSessionPaidLive: (
@@ -551,6 +555,34 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     };
   }
 
+  async function recordVehicleEntryLive(
+    plate: string,
+    vehicleType: string
+  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
+    const norm = plate.trim().toUpperCase();
+    if (!norm) return { ok: false, message: "Vui lòng nhập biển số phương tiện." };
+    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe đang hoạt động." };
+    if (offlineMode) {
+      return recordVehicleEntry(norm, vehicleType);
+    }
+    const res = await authedFetch<LivePartnerSession>(
+      `/api/v1/partner/lots/${currentLot.id}/sessions/entry`,
+      {
+        method: "POST",
+        body: { plate: norm, vehicleType },
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Không thể ghi nhận xe vào bãi." };
+    }
+    await reloadCurrentLot();
+    return {
+      ok: true,
+      message: `Đã ghi nhận xe ${res.data.plate} vào bãi thành công (đã lưu PostgreSQL).`,
+      session: res.data,
+    };
+  }
+
   function markSessionPaid(id: string): { ok: boolean; message: string } {
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
@@ -889,6 +921,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         loginWithCredentials,
         logoutPartner,
         recordVehicleEntry,
+        recordVehicleEntryLive,
         markSessionPaid,
         confirmVehicleExited,
         markSessionPaidLive,

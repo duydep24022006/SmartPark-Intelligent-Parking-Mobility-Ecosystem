@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Camera, Monitor, QrCode, ShieldAlert, WifiOff } from "lucide-react";
-import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
+import { AlertBanner, LiveCameraScanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/components/PartnerContext";
 
@@ -165,6 +165,41 @@ export default function PartnerOperationsPage() {
                   </span>
                 </div>
               </div>
+
+              <LiveCameraScanner
+                title="Camera cổng (Quét QR + Đọc biển số OCR)"
+                openButtonLabel="Mở Camera quét QR / Đọc biển số"
+                enableQrScan
+                enablePlateOcr
+                compact
+                onQrDetected={(code) => {
+                  if (!manualOverride && !selectedSession.exitQrVerified) {
+                    setQrToken(code);
+                    setFeedback({ tone: "success", text: `Camera đã quét được mã QR: ${code}` });
+                  }
+                }}
+                onPlateDetected={(detectedPlate, confidence) => {
+                  const cleanNorm = detectedPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                  setExitPlate(detectedPlate);
+                  const matched = openSessions.find(
+                    (s) => s.plate.replace(/[^A-Za-z0-9]/g, "").toUpperCase() === cleanNorm
+                  );
+                  if (matched) {
+                    setSelectedSessionId(matched.id);
+                  }
+                  setFeedback({
+                    tone: "success",
+                    text: `OCR đã đọc được biển số ${detectedPlate} (${confidence}%) — đã tự điền vào ô biển số cổng ra!`,
+                  });
+                }}
+                onSnapshot={() => {
+                  saveEvidence(selectedSession.id);
+                  setFeedback({
+                    tone: "success",
+                    text: `Đã chụp ảnh bằng chứng từ camera cho xe ${selectedSession.plate}.`,
+                  });
+                }}
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-5">

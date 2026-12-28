@@ -1,6 +1,6 @@
 package com.smartpark.common.api;
 
-import com.smartpark.common.config.RequestIdFilter;
+import com.smartpark.config.RequestIdFilter;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Path;

@@ -746,9 +746,10 @@ Tạo 1 Environment mới trong Postman với các biến sau:
 ```
 - **Mong đợi:** `200 OK` → Thêm bản ghi đặt chỗ `CONFIRMED`, sức chứa `held` của bãi tăng 1.
 
-#### [ ] 5.5. Thanh toán phiên gửi xe bằng Ví
-- `POST {{baseUrl}}/api/v1/me/sessions/<activeSessionId>/pay`
-- **Mong đợi:** `200 OK` → Phiên chuyển sang `PAID`, trừ tiền ví đúng sổ cái (xe vẫn cần xác nhận ra cổng ở Partner).
+#### [ ] 5.5. Thanh toán phiên gửi xe bằng Ví (Ví thưởng trước → Ví chính, hoặc Ví trả sau)
+- **Trừ ví thông thường:** `POST {{baseUrl}}/api/v1/me/sessions/<activeSessionId>/pay` *(kèm Header `Idempotency-Key: PAY-GO-001`)*
+- **Hoặc ghi nợ Ví trả sau:** `POST {{baseUrl}}/api/v1/me/sessions/<activeSessionId>/pay?usePostpaid=true` *(yêu cầu ví trả sau `ACTIVE` và còn hạn mức)*
+- **Mong đợi:** `200 OK` → Phiên chuyển sang `PAID`, tự ưu tiên trừ `bonusBalance` trước rồi mới trừ `mainBalance` (SRS `D01`), ghi sổ cái append-only (xe vẫn cần xác nhận ra cổng ở Partner).
 
 #### [ ] 5.6. Quản lý Phương tiện cá nhân (Thêm / Khóa chống trộm / Xóa)
 - **Thêm xe:** `POST {{baseUrl}}/api/v1/me/vehicles`
@@ -788,6 +789,77 @@ Tạo 1 Environment mới trong Postman với các biến sau:
 #### [ ] 5.10. Hủy đặt chỗ & giải phóng suất giữ (`RELEASED`)
 - `DELETE {{baseUrl}}/api/v1/me/reservations/<reservationId>`
 - **Mong đợi:** `200 OK` → Đặt chỗ chuyển `CANCELLED` và `capacity_holds` chuyển `RELEASED` (`-1 held`).
+
+#### [ ] 5.11. Thanh toán dư nợ Ví trả sau (`Idempotency-Key`)
+- `POST {{baseUrl}}/api/v1/me/wallet/repay-postpaid`
+- **Headers:** `Authorization: Bearer {{goToken}}`, `Idempotency-Key: REPAY-GO-001`
+- **Body:**
+```json
+{
+  "amount": 50000
+}
+```
+- **Mong đợi:** `200 OK` → Trừ `mainBalance`, giảm `creditUsed`, ghi cặp bút toán `MAIN`/`CREDIT` vào `wallet_transactions`. Nếu trả hết nợ khi đang `OVERDUE` sẽ tự động khôi phục trạng thái `ACTIVE`. Gửi lại đúng `Idempotency-Key` không trừ tiền lần 2.
+
+#### [ ] 5.12. Xem & Cập nhật Hạn mức bảo vệ ví
+- **Xem:** `GET {{baseUrl}}/api/v1/me/wallet/limits`
+- **Cập nhật:** `PATCH {{baseUrl}}/api/v1/me/wallet/limits`
+```json
+{
+  "oneTapLimit": 150000,
+  "dailyLimit": 600000,
+  "lowBalanceThreshold": 50000
+}
+```
+- **Mong đợi:** `200 OK` *(nếu `oneTapLimit > dailyLimit` → `422 VALIDATION_ERROR`)*.
+
+#### [ ] 5.13. Xem & Mua gói Vé tháng bằng Ví SmartPark
+- **Xem vé của tôi & gói đang mở:** `GET {{baseUrl}}/api/v1/me/passes`
+- **Mua vé tháng:** `POST {{baseUrl}}/api/v1/me/passes/purchase` *(kèm Header `Idempotency-Key: PASS-GO-001`)*
+```json
+{
+  "planId": "<planId từ GET /api/v1/me/passes>",
+  "vehicleId": "<vehicleId cùng loại xe với plan>"
+}
+```
+- **Mong đợi:** `200 OK` → Tạo `monthly_passes` (`ACTIVE`), trừ `bonusBalance` trước `mainBalance`. Mua trùng vé tháng đang hoạt động cho cùng xe tại cùng bãi → `409 VERSION_CONFLICT`.
+
+#### [ ] 5.14. Hồ sơ Cư dân & Thanh toán hóa đơn cư dân định kỳ
+- **Xem căn hộ & hóa đơn:** `GET {{baseUrl}}/api/v1/me/residential`
+- **Thanh toán hóa đơn cư dân:** `POST {{baseUrl}}/api/v1/me/residential/bills/<billId>/pay` *(kèm Header `Idempotency-Key: RESBILL-GO-001`)*
+- **Mong đợi:** `200 OK` → Hóa đơn chuyển `PAID`, tài xế khác gọi trả `404 NOT_FOUND`.
+
+#### [ ] 5.15. Điểm thưởng Loyalty, Khuyến mãi & Thông báo cá nhân
+- **Điểm thưởng & Ưu đãi đang mở:** `GET {{baseUrl}}/api/v1/me/loyalty`
+- **Danh sách thông báo:** `GET {{baseUrl}}/api/v1/me/notifications`
+- **Đánh dấu đã đọc:** `PATCH {{baseUrl}}/api/v1/me/notifications/<notificationId>/read`
+- **Mong đợi:** `200 OK`.
+
+#### [ ] 5.16. Gửi & Theo dõi yêu cầu Hỗ trợ / Khiếu nại (chuyển thẳng về Control)
+- **Xem lịch sử:** `GET {{baseUrl}}/api/v1/me/tickets`
+- **Tạo mới:** `POST {{baseUrl}}/api/v1/me/tickets`
+```json
+{
+  "lotId": "{{lotAlphaId}}",
+  "subject": "Kiểm tra lại phí phiên gửi xe",
+  "message": "Nhờ SmartPark kiểm tra giúp thời gian ra vào bãi sáng nay."
+}
+```
+- **Mong đợi:** `200 OK` → `status: "OPEN"`, `escalatedToSystem: true`, đồng bộ ngay lên mục 9 (Chăm sóc khách hàng) bên Control.
+
+#### [ ] 5.17. Cập nhật họ tên & Đổi mật khẩu (tự thu hồi phiên trên thiết bị khác)
+- **Cập nhật họ tên:** `PATCH {{baseUrl}}/api/v1/me/profile`
+```json
+{ "fullName": "Nguyễn Minh An (Go)" }
+```
+- **Đổi mật khẩu:** `POST {{baseUrl}}/api/v1/me/change-password`
+```json
+{
+  "currentPassword": "SmartPark@2026",
+  "newPassword": "SmartPark@2027"
+}
+```
+- **Mong đợi:** `200 OK` → Phiên hiện tại vẫn hoạt động, mọi phiên đăng nhập cũ ở thiết bị khác của tài khoản bị thu hồi ngay (`revoked_at != null`) và ghi `audit_logs`. *(Chú ý: sau khi test hãy đổi lại mật khẩu về `SmartPark@2026` nếu cần giữ khớp dữ liệu seed).*
 
 ---
 

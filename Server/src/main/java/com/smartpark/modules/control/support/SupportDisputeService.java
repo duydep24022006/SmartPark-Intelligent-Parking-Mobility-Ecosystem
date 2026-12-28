@@ -1,12 +1,12 @@
 package com.smartpark.modules.control.support;
 
-import com.smartpark.modules.control.shared.ControlCredentialSupport;
+import com.smartpark.common.util.ControlCredentialSupport;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
-import com.smartpark.modules.audit.application.AuditService;
+import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.control.support.dto.request.CreateDisputeRequest;
 import com.smartpark.modules.control.support.dto.response.DisputeTicketDto;
 import com.smartpark.modules.control.support.dto.request.UpdateDisputeRequest;

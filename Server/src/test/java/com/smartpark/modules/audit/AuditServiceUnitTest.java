@@ -1,9 +1,9 @@
 package com.smartpark.modules.audit;
 
-import com.smartpark.common.config.RequestIdFilter;
-import com.smartpark.modules.audit.application.AuditService;
-import com.smartpark.modules.audit.domain.AuditLogEntity;
-import com.smartpark.modules.audit.infrastructure.AuditLogRepository;
+import com.smartpark.config.RequestIdFilter;
+import com.smartpark.modules.audit.service.AuditService;
+import com.smartpark.modules.audit.entity.AuditLogEntity;
+import com.smartpark.modules.audit.repository.AuditLogRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

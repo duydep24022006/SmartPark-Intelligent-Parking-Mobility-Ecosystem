@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Copy, RefreshCw, Sparkles, UserCheck, Wallet, WifiOff } from "lucide-react";
-import { formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
+import { LiveCameraScanner, RealQrCode, StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/components/GoContext";
 
@@ -15,6 +15,7 @@ export default function GoSmartPassPage() {
     userSmartId,
     sessionPaid,
     activeSession,
+    sessionHistory,
     vehicles,
     parkingNote,
     saveParkingNoteLive,
@@ -124,25 +125,12 @@ export default function GoSmartPassPage() {
           </span>
         </div>
 
-        <div className="relative flex h-48 w-48 items-center justify-center rounded-xl border-2 border-primary-navy bg-surface p-3">
-          <svg
-            viewBox="0 0 100 100"
-            className="h-full w-full text-primary-navy"
-            aria-label={`Mã QR SmartPass ${qrData?.qrToken ?? "đang tạo"}`}
-          >
-            <rect x="6" y="6" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="6" />
-            <rect x="14" y="14" width="12" height="12" fill="currentColor" />
-            <rect x="66" y="6" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="6" />
-            <rect x="74" y="14" width="12" height="12" fill="currentColor" />
-            <rect x="6" y="66" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="6" />
-            <rect x="14" y="74" width="12" height="12" fill="currentColor" />
-            <rect x="42" y="10" width="14" height="14" fill="currentColor" />
-            <rect x="42" y="34" width="16" height="16" fill="currentColor" />
-            <rect x="10" y="42" width="20" height="12" fill="currentColor" />
-            <rect x="66" y="42" width="24" height="14" fill="currentColor" />
-            <rect x="44" y="64" width="22" height="12" fill="currentColor" />
-            <rect x="74" y="66" width="18" height="24" fill="currentColor" />
-          </svg>
+        <div className="relative flex h-52 w-52 items-center justify-center rounded-xl border-2 border-primary-navy bg-white p-2">
+          <RealQrCode
+            value={qrData?.qrToken ?? ""}
+            size={192}
+            alt={`Mã QR SmartPass ${qrData?.qrToken ?? "đang tạo"}`}
+          />
         </div>
 
         <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-default bg-surface-bg px-3 py-2">
@@ -229,6 +217,13 @@ export default function GoSmartPassPage() {
           </div>
         </form>
 
+        <LiveCameraScanner
+          title="Chụp ảnh vị trí đỗ xe (Find My Car)"
+          openButtonLabel="Mở Camera chụp vị trí"
+          enableQrScan={false}
+          compact
+        />
+
         <div className="grid grid-cols-2 gap-2">
           <Link
             href="/payment"
@@ -249,11 +244,11 @@ export default function GoSmartPassPage() {
 
       <div className="grid grid-cols-2 gap-3">
         <Link
-          href="/profile"
+          href="/profile?tab=SUPPORT"
           className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-border-default bg-surface px-3 font-label text-label-sm"
         >
           <UserCheck className="h-4 w-4 text-primary-navy" aria-hidden="true" />
-          <span>Ủy quyền lấy xe</span>
+          <span>Hỗ trợ cổng</span>
         </Link>
         <Link
           href="/offline-voucher"
@@ -263,6 +258,48 @@ export default function GoSmartPassPage() {
           <span>Phiếu ra Offline</span>
         </Link>
       </div>
+
+      {/* Session Journey History — SRS U11/U29 */}
+      <section className="flex flex-col gap-2.5 rounded-xl border border-border-default bg-surface p-4">
+        <h2 className="font-title text-card-title">Lịch sử hành trình gửi xe ({sessionHistory.length})</h2>
+        {sessionHistory.length === 0 ? (
+          <p className="text-body-sm text-text-secondary">Chưa có lịch sử gửi xe nào.</p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {sessionHistory.slice(0, 8).map((s) => (
+              <div key={s.id} className="flex items-start justify-between gap-2 rounded-lg bg-surface-bg p-3 text-xs">
+                <div>
+                  <div className="font-semibold text-primary-navy">{s.lotName}</div>
+                  <div className="font-mono text-text-secondary">
+                    {s.plate} • Vào {formatShortVnTime(s.entryAt)}
+                    {s.exitAt ? ` → Ra ${formatShortVnTime(s.exitAt)}` : ""}
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <StatusBadge
+                    tone={
+                      s.status === "COMPLETED" || s.status === "PAID"
+                        ? "success"
+                        : s.status === "ACTIVE"
+                          ? "info"
+                          : "neutral"
+                    }
+                  >
+                    {s.status === "COMPLETED"
+                      ? "Hoàn tất"
+                      : s.status === "PAID"
+                        ? "Đã trả"
+                        : s.status === "ACTIVE"
+                          ? "Đang gửi"
+                          : s.status}
+                  </StatusBadge>
+                  <span className="font-mono font-semibold text-text-main">{formatVnd(s.totalFee)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </GoShell>
   );
 }

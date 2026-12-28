@@ -5,7 +5,7 @@ import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
-import com.smartpark.modules.audit.application.AuditService;
+import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.partner.resident.dto.request.CreateResidentRequest;
 import com.smartpark.modules.partner.resident.dto.response.ResidentRoomDto;
 import org.springframework.dao.DataIntegrityViolationException;

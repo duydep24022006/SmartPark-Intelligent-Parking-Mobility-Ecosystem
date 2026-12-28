@@ -2,7 +2,7 @@ package com.smartpark.modules.control.payment;
 
 import com.smartpark.modules.control.payment.dto.request.UpdatePaymentConfigRequest;
 import com.smartpark.modules.control.payment.dto.response.PaymentConfigDto;
-import com.smartpark.modules.control.shared.ControlHttpHeaderSupport;
+import com.smartpark.common.util.ControlHttpHeaderSupport;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;

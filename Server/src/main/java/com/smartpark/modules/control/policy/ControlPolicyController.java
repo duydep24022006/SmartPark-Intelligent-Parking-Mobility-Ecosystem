@@ -2,7 +2,7 @@ package com.smartpark.modules.control.policy;
 
 import com.smartpark.modules.control.policy.dto.request.UpdatePlatformPoliciesRequest;
 import com.smartpark.modules.control.policy.dto.response.PlatformPoliciesDto;
-import com.smartpark.modules.control.shared.ControlHttpHeaderSupport;
+import com.smartpark.common.util.ControlHttpHeaderSupport;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;

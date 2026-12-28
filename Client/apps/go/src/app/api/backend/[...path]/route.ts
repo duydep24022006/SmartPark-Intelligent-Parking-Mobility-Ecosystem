@@ -12,9 +12,16 @@ async function proxyRequest(
   const targetUrl = `${BACKEND_BASE}/${targetPath}${search}`;
 
   const forwardHeaders = new Headers();
-  for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id", "cookie"]) {
+  for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
+  }
+  const rawCookie = request.headers.get("cookie");
+  if (rawCookie) {
+    const match = rawCookie.match(/(?:^|;\s*)sp_refresh_go=([^;]+)/);
+    if (match) {
+      forwardHeaders.set("cookie", `sp_refresh_token=${match[1]}`);
+    }
   }
 
   try {
@@ -37,7 +44,12 @@ async function proxyRequest(
     if (reqId) resHeaders.set("X-Request-Id", reqId);
     const setCookie = upstream.headers.get("set-cookie");
     if (setCookie) {
-      resHeaders.set("Set-Cookie", setCookie.replace(/Path=\/api\/v1\/auth/gi, "Path=/api/backend/api/v1/auth"));
+      resHeaders.set(
+        "Set-Cookie",
+        setCookie
+          .replace(/sp_refresh_token=/gi, "sp_refresh_go=")
+          .replace(/Path=\/api\/v1\/auth/gi, "Path=/api/backend/api/v1/auth")
+      );
     }
 
     return new NextResponse(respText, { status: upstream.status, headers: resHeaders });

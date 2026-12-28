@@ -26,6 +26,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -86,7 +87,10 @@ class GoModuleIntegrationTest {
     @BeforeEach
     void seedFixture() {
         jdbcTemplate.execute("""
-                TRUNCATE TABLE smartpass_qr_tokens, capacity_holds, reservations, parking_sessions,
+                TRUNCATE TABLE ticket_messages, support_tickets, notifications, loyalty_accounts, promotions,
+                               resident_billing_items, monthly_passes, pass_plans, resident_unit_memberships,
+                               resident_profiles, residential_units,
+                               smartpass_qr_tokens, capacity_holds, reservations, parking_sessions,
                                wallet_transactions, wallets, vehicles, tariffs, gates, lot_capacities,
                                lot_capabilities, lots, audit_logs, auth_sessions, user_roles, users
                 RESTART IDENTITY CASCADE
@@ -239,6 +243,194 @@ class GoModuleIntegrationTest {
                 "SELECT status FROM capacity_holds WHERE reservation_id = ?",
                 String.class, UUID.fromString(reservationId));
         assertThat(holdStatus).isEqualTo("RELEASED");
+    }
+
+    @Test
+    void bonusFirstPaymentPostpaidRepayAndWalletLimitsWorkAtomically() throws Exception {
+        String tokenA = loginGo("driver.a@smartpark.local");
+        // Set bonus = 5_000, main = 200_000, overdue debt = 40_000
+        jdbcTemplate.update("""
+                UPDATE wallets
+                SET main_balance = 200000, bonus_balance = 5000, credit_used = 40000, credit_status = 'OVERDUE'
+                WHERE user_id = ?
+                """, driverAId);
+
+        // Pay session 15_000 -> deducts 5_000 from bonus first, 10_000 from main (D01 policy)
+        mockMvc.perform(post("/api/v1/me/sessions/" + sessionAId + "/pay")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .header("Idempotency-Key", "pay-bonus-first-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.wallet.bonusBalance").value(0))
+                .andExpect(jsonPath("$.wallet.mainBalance").value(190000))
+                .andExpect(jsonPath("$.sessions[0].status").value("PAID"));
+
+        // Repay full overdue debt 40_000 twice with same Idempotency-Key -> only deducted once & status restores ACTIVE
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/v1/me/wallet/repay-postpaid")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                            .header("Idempotency-Key", "repay-idem-1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("amount", 40_000))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.wallet.mainBalance").value(150000))
+                    .andExpect(jsonPath("$.wallet.creditUsed").value(0))
+                    .andExpect(jsonPath("$.wallet.creditStatus").value("ACTIVE"));
+        }
+
+        // Wallet limits: oneTap > daily -> 422; valid limits -> 200 persisted
+        mockMvc.perform(patch("/api/v1/me/wallet/limits")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "oneTapLimit", 300_000,
+                                "dailyLimit", 200_000,
+                                "lowBalanceThreshold", 30_000))))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(patch("/api/v1/me/wallet/limits")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "oneTapLimit", 150_000,
+                                "dailyLimit", 600_000,
+                                "lowBalanceThreshold", 40_000))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.oneTapLimit").value(150_000))
+                .andExpect(jsonPath("$.dailyLimit").value(600_000));
+    }
+
+    @Test
+    void monthlyPassPurchaseAndResidentBillPaymentEnforceOwnershipAndIdempotency() throws Exception {
+        String tokenA = loginGo("driver.a@smartpark.local");
+        String tokenB = loginGo("driver.b@smartpark.local");
+        jdbcTemplate.update("UPDATE wallets SET main_balance = 500000 WHERE user_id = ?", driverAId);
+
+        UUID planId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO pass_plans (id, lot_id, name, vehicle_type, price, valid_days, active)
+                VALUES (?, ?, 'Vé tháng Xe máy Tiêu chuẩn', 'MOTORBIKE', 120000, 30, TRUE)
+                """, planId, lotId);
+
+        // Purchase monthly pass with Idempotency-Key (replay safe)
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/v1/me/passes/purchase")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                            .header("Idempotency-Key", "buy-pass-001")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "planId", planId.toString(),
+                                    "vehicleId", vehicleAId.toString()))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.myPasses.length()").value(1))
+                    .andExpect(jsonPath("$.myPasses[0].status").value("ACTIVE"));
+        }
+
+        // Buying a second active pass for same vehicle & lot with new key -> 409 conflict
+        mockMvc.perform(post("/api/v1/me/passes/purchase")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .header("Idempotency-Key", "buy-pass-002")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "planId", planId.toString(),
+                                "vehicleId", vehicleAId.toString()))))
+                .andExpect(status().isConflict());
+
+        // Seed an OPEN resident bill linked to Driver A's pass
+        UUID passId = jdbcTemplate.queryForObject(
+                "SELECT id FROM monthly_passes WHERE user_id = ? LIMIT 1", UUID.class, driverAId);
+        UUID billId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO resident_billing_items (id, lot_id, monthly_pass_id, period_start, period_end, amount_vnd, status)
+                VALUES (?, ?, ?, '2026-12-01', '2026-12-31', 100000, 'OPEN')
+                """, billId, lotId, passId);
+
+        // Driver B cannot pay Driver A's resident bill -> 404
+        mockMvc.perform(post("/api/v1/me/residential/bills/" + billId + "/pay")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenB))
+                .andExpect(status().isNotFound());
+
+        // Driver A pays bill -> PAID
+        mockMvc.perform(post("/api/v1/me/residential/bills/" + billId + "/pay")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA)
+                        .header("Idempotency-Key", "pay-bill-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bills[0].status").value("PAID"));
+    }
+
+    @Test
+    void supportTicketsLoyaltyNotificationsProfileAndPasswordChangeWorkEndToEnd() throws Exception {
+        String tokenA1 = loginGo("driver.a@smartpark.local");
+        String tokenA2 = loginGo("driver.a@smartpark.local");
+
+        UUID notifId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO notifications (id, user_id, type, body, status, dedup_key)
+                VALUES (?, ?, 'SYSTEM', 'Chào mừng đến SmartPark Go', 'UNREAD', 'notif-test-1')
+                """, notifId, driverAId);
+
+        jdbcTemplate.update("""
+                INSERT INTO loyalty_accounts (user_id, tier, points_balance, lifetime_points)
+                VALUES (?, 'GOLD', 350, 1200)
+                """, driverAId);
+
+        // Create & list support ticket
+        mockMvc.perform(post("/api/v1/me/tickets")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lotId", lotId.toString(),
+                                "sessionId", sessionAId.toString(),
+                                "subject", "Kiểm tra lại phí phiên gửi xe",
+                                "message", "Nhờ hỗ trợ kiểm tra giúp phí gửi xe vào sáng nay tại bãi Cầu Giấy."))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.escalatedToSystem").value(true));
+
+        // Loyalty overview & mark notification read
+        mockMvc.perform(get("/api/v1/me/loyalty")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tier").value("GOLD"))
+                .andExpect(jsonPath("$.pointsBalance").value(350));
+
+        mockMvc.perform(patch("/api/v1/me/notifications/" + notifId + "/read")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("READ"));
+
+        // Update profile name
+        mockMvc.perform(patch("/api/v1/me/profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("fullName", "Nguyễn Minh An (Đã cập nhật)"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Nguyễn Minh An (Đã cập nhật)"));
+
+        // Change password -> revokes other session tokenA2 while keeping tokenA1 valid
+        mockMvc.perform(post("/api/v1/me/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "SmartPark@2026",
+                                "newPassword", "NewSecret@2026"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PASSWORD_UPDATED"))
+                .andExpect(jsonPath("$.revokedOtherSessions").value(1));
+
+        // Old other session tokenA2 is immediately rejected (401)
+        mockMvc.perform(get("/api/v1/me/profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenA2))
+                .andExpect(status().isUnauthorized());
+
+        // Login with new password succeeds
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "portal", "GO",
+                                "identifier", "driver.a@smartpark.local",
+                                "password", "NewSecret@2026",
+                                "deviceLabel", "JUnit NewPw"))))
+                .andExpect(status().isOk());
     }
 
     private String loginGo(String email) throws Exception {

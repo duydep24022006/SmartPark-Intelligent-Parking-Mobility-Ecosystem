@@ -1,93 +1,58 @@
 "use client";
 
-// SRS Traceability: G02 (Public Driver-facing Gate Display — FR-M4-09 privacy-safe, no PII shown)
+// SRS Traceability: G02 (Public Driver-facing Gate Display — Realtime Sync from G01 + FR-M4-09 privacy-safe, no PII)
 import Link from "next/link";
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, PhoneCall, QrCode, ShieldCheck } from "lucide-react";
-import { computeAvailableCapacity, formatVnd } from "@smartpark/ui";
+import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, PhoneCall, Radio, ShieldCheck } from "lucide-react";
+import { RealQrCode, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { usePartner } from "@/components/PartnerContext";
-
-type DisplayMode = "autopay" | "vietqr" | "monthly" | "exception";
-
-const MODE_CONTENT: Record<
-  DisplayMode,
-  {
-    badge: string;
-    badgeCls: string;
-    plate: string;
-    entryTime: string;
-    duration: string;
-    fee: number;
-    headline: string;
-    instruction: string;
-    showQr: boolean;
-  }
-> = {
-  autopay: {
-    badge: "ĐÃ THANH TOÁN — MỜI XE RA KHỎI BÃI",
-    badgeCls: "bg-success-bg text-on-success-bg border-success/30",
-    plate: "29-B1 123.45",
-    entryTime: "08:15",
-    duration: "02 giờ 30 phút",
-    fee: 25000,
-    headline: "Thanh toán tự động hoàn tất",
-    instruction:
-      "Phí gửi xe đã được thanh toán qua Ví SmartPark. Vui lòng di chuyển xe ra khỏi làn khi thanh chắn mở.",
-    showQr: false,
-  },
-  vietqr: {
-    badge: "CHỜ THANH TOÁN PHÍ GỬI XE",
-    badgeCls: "bg-warning-bg text-on-warning-bg border-warning/30",
-    plate: "29-B1 123.45",
-    entryTime: "08:15",
-    duration: "02 giờ 30 phút",
-    fee: 25000,
-    headline: "Quét mã để thanh toán tại cổng",
-    instruction:
-      "Mở ứng dụng ngân hàng hoặc SmartPark Go quét mã VietQR bên dưới. Hệ thống tự động mở cổng ngay khi nhận thanh toán.",
-    showQr: true,
-  },
-  monthly: {
-    badge: "VÉ THÁNG HỢP LỆ — MỜI ĐI QUA",
-    badgeCls: "bg-success-bg text-on-success-bg border-success/30",
-    plate: "30H-456.78",
-    entryTime: "07:45",
-    duration: "03 giờ 00 phút",
-    fee: 0,
-    headline: "Phương tiện thuộc gói vé tháng",
-    instruction:
-      "Đã xác thực biển số và quyền ra cổng hợp lệ (0 ₫). Vui lòng di chuyển an toàn qua làn ra.",
-    showQr: false,
-  },
-  exception: {
-    badge: "CẦN HỖ TRỢ — VUI LÒNG CHỜ BẢO VỆ",
-    badgeCls: "bg-error-bg text-on-error-bg border-error/30",
-    plate: "29-D2 889.10",
-    entryTime: "09:20",
-    duration: "01 giờ 25 phút",
-    fee: 15000,
-    headline: "Cần đối chiếu thủ công tại làn",
-    instruction:
-      "Biển số ảnh chụp chưa khớp hoàn toàn hoặc phương tiện đang bật khóa bảo vệ. Nhân viên trực cổng sẽ hỗ trợ ngay.",
-    showQr: false,
-  },
-};
+import {
+  readLastGateLiveEvent,
+  subscribeGateLiveEvents,
+  type GateLiveEvent,
+} from "@/lib/gate-live-channel";
 
 export default function GateDisplayPage() {
   const { currentLot, sessions } = usePartner();
-  const [mode, setMode] = useState<DisplayMode>("autopay");
-  const baseInfo = MODE_CONTENT[mode];
-  const liveSession = sessions.find((s) => s.state !== "EXITED") ?? sessions[0] ?? null;
-  const info = liveSession
-    ? {
-        ...baseInfo,
-        plate: liveSession.plate,
-        entryTime: liveSession.entryTime,
-        fee: mode === "monthly" ? 0 : liveSession.fee,
-      }
-    : baseInfo;
-  const displaySessionCode = liveSession ? liveSession.id.slice(0, 8).toUpperCase() : "CHỜ PHIÊN";
+  const [liveEvent, setLiveEvent] = useState<GateLiveEvent | null>(null);
+
+  useEffect(() => {
+    const initial = readLastGateLiveEvent();
+    if (initial) setLiveEvent(initial);
+    return subscribeGateLiveEvents((ev) => {
+      setLiveEvent(ev);
+    });
+  }, []);
+
+  const fallbackSession = sessions.find((s) => s.state !== "EXITED") ?? null;
   const available = computeAvailableCapacity(currentLot);
+
+  const status = liveEvent?.status ?? (fallbackSession ? "AWAITING_PAYMENT" : "IDLE");
+  const plate = liveEvent?.plate ?? fallbackSession?.plate ?? "CHỜ XE VÀO LÀN";
+  const entryTime = liveEvent?.entryTime ?? fallbackSession?.entryTime ?? "—";
+  const fee = liveEvent?.fee ?? fallbackSession?.fee ?? 0;
+  const sessionCode =
+    liveEvent?.sessionCode ?? (fallbackSession ? fallbackSession.id.slice(0, 8).toUpperCase() : "SẴN SÀNG");
+  const headline =
+    liveEvent?.headline ??
+    (fallbackSession ? "Xe đang chờ xử lý tại làn cổng" : "Chào mừng đến với SmartPark");
+  const instruction =
+    liveEvent?.instruction ??
+    "Đưa mã SmartPass QR hoặc vé lượt vào trước máy quét tại làn cổng để hệ thống tự động xử lý.";
+  const qrPayload = liveEvent?.qrPayload;
+  const qrCaption = liveEvent?.qrCaption;
+  const barrierOpen = liveEvent?.barrierOpen ?? false;
+
+  const badgeMeta =
+    status === "ALERT_BLOCKED"
+      ? { label: "CẦN HỖ TRỢ — BARRIER ĐANG KHÓA", cls: "bg-error-bg text-on-error-bg border-error/40" }
+      : status === "PAID_OPEN_BARRIER" || status === "ENTRY_WELCOME"
+        ? { label: "BARRIER ĐANG MỞ — MỜI XE DI CHUYỂN", cls: "bg-success-bg text-on-success-bg border-success/40" }
+        : status === "EXITED_GOODBYE"
+          ? { label: "HOÀN TẤT — THƯỢNG LỘ BÌNH AN", cls: "bg-success-bg text-on-success-bg border-success/40" }
+          : status === "AWAITING_PAYMENT"
+            ? { label: "CHỜ XÁC THỰC & THANH TOÁN", cls: "bg-warning-bg text-on-warning-bg border-warning/40" }
+            : { label: "LÀN CỔNG SẴN SÀNG ĐÓN XE", cls: "bg-action-tint text-on-action-tint border-action-blue/30" };
 
   return (
     <div className="flex min-h-screen flex-col bg-primary-navy text-on-primary-navy">
@@ -100,9 +65,9 @@ export default function GateDisplayPage() {
             className="h-11 w-11 rounded-xl bg-white p-1 object-contain"
           />
           <div>
-            <h1 className="font-title text-xl font-bold tracking-tight">Màn hình Hiển thị tại Cổng</h1>
+            <h1 className="font-title text-xl font-bold tracking-tight">Màn hình Hiển thị tại Cổng (Kiosk G02)</h1>
             <p className="text-sm text-white/80">
-              {currentLot.name} • LÀN RA SỐ 01 • Còn trống{" "}
+              {liveEvent?.lotName || currentLot.name} • {liveEvent?.lane || "LÀN CỔNG 01"} • Còn trống{" "}
               <strong className="font-mono text-brand-yellow">
                 {available}/{currentLot.capacity}
               </strong>{" "}
@@ -112,127 +77,97 @@ export default function GateDisplayPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMode("autopay")}
-            className={`min-h-[44px] rounded-lg px-3.5 text-xs font-semibold ${
-              mode === "autopay"
-                ? "bg-brand-yellow text-on-brand-yellow"
-                : "border border-white/25 text-white hover:bg-white/10"
-            }`}
-          >
-            Auto-Pay thành công
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("vietqr")}
-            className={`min-h-[44px] rounded-lg px-3.5 text-xs font-semibold ${
-              mode === "vietqr"
-                ? "bg-action-blue text-white"
-                : "border border-white/25 text-white hover:bg-white/10"
-            }`}
-          >
-            Chờ thanh toán VietQR
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("monthly")}
-            className={`min-h-[44px] rounded-lg px-3.5 text-xs font-semibold ${
-              mode === "monthly"
-                ? "bg-success text-white"
-                : "border border-white/25 text-white hover:bg-white/10"
-            }`}
-          >
-            Vé tháng hợp lệ
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("exception")}
-            className={`min-h-[44px] rounded-lg px-3.5 text-xs font-semibold ${
-              mode === "exception"
-                ? "bg-error text-white"
-                : "border border-white/25 text-white hover:bg-white/10"
-            }`}
-          >
-            Ngoại lệ cổng
-          </button>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/40">
+            <Radio className="h-3.5 w-3.5 animate-pulse" aria-hidden="true" />
+            <span>Đồng bộ trực tiếp từ Trạm Cổng</span>
+          </span>
           <Link
             href="/gate/simulator"
-            className="inline-flex min-h-[44px] items-center rounded-lg border border-white/30 px-3.5 text-xs font-semibold text-white hover:bg-white/10"
+            className="inline-flex min-h-[40px] items-center rounded-lg border border-white/30 px-3.5 text-xs font-semibold text-white hover:bg-white/10"
           >
-            Về giả lập cổng
+            Về Trạm Điều Khiển Cổng
           </Link>
         </div>
       </header>
 
       <main className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-6 p-6 lg:grid-cols-2">
         <section className="flex flex-col gap-5 rounded-3xl bg-surface p-8 text-text-main shadow-xl">
-          <div className="text-xs font-bold uppercase tracking-wider text-text-secondary">
-            Thông tin phương tiện tại làn ra
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-text-secondary">
+              Thông tin phương tiện tại làn
+            </span>
+            <span className="font-mono text-xs font-semibold text-text-secondary">
+              PHIÊN #{sessionCode}
+            </span>
           </div>
+
           <div className="rounded-2xl border-2 border-primary-navy/15 bg-surface-bg px-6 py-5 text-center">
             <div className="text-xs font-semibold text-text-secondary">Biển số nhận diện</div>
             <div className="mt-1 font-mono text-4xl font-extrabold tracking-widest text-primary-navy sm:text-5xl">
-              {info.plate}
+              {plate}
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4 rounded-2xl bg-surface-bg p-5 text-sm">
             <div>
               <div className="text-xs text-text-secondary">Giờ vào cổng</div>
-              <div className="mt-1 font-mono text-lg font-bold text-primary-navy">
-                {info.entryTime}
-              </div>
+              <div className="mt-1 font-mono text-lg font-bold text-primary-navy">{entryTime}</div>
             </div>
             <div>
-              <div className="text-xs text-text-secondary">Thời lượng gửi</div>
-              <div className="mt-1 font-mono text-lg font-bold text-primary-navy">
-                {info.duration}
+              <div className="text-xs text-text-secondary">Trạng thái Barrier</div>
+              <div
+                className={`mt-1 font-mono text-lg font-bold ${
+                  status === "ALERT_BLOCKED"
+                    ? "text-error"
+                    : barrierOpen
+                      ? "text-success"
+                      : "text-primary-navy"
+                }`}
+              >
+                {status === "ALERT_BLOCKED" ? "KHÓA CẢNH BÁO" : barrierOpen ? "ĐANG MỞ" : "ĐANG ĐÓNG"}
               </div>
             </div>
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-primary-navy px-6 py-5 text-on-primary-navy">
-            <span className="text-sm font-semibold text-white/80">Tổng phí gửi xe</span>
+            <span className="text-sm font-semibold text-white/80">Phí gửi xe</span>
             <span className="font-mono text-3xl font-extrabold tabular-nums text-brand-yellow">
-              {formatVnd(info.fee)}
+              {formatVnd(fee)}
             </span>
           </div>
         </section>
 
         <section className="flex flex-col items-center gap-5 rounded-3xl bg-surface p-8 text-center text-text-main shadow-xl">
-          <span
-            className={`inline-flex items-center gap-2 rounded-full border px-5 py-2 text-sm font-bold ${info.badgeCls}`}
-          >
-            {mode === "exception" ? (
+          <span className={`inline-flex items-center gap-2 rounded-full border px-5 py-2 text-sm font-bold ${badgeMeta.cls}`}>
+            {status === "ALERT_BLOCKED" ? (
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            ) : mode === "vietqr" ? (
-              <QrCode className="h-4 w-4" aria-hidden="true" />
             ) : (
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{info.badge}</span>
+            <span>{badgeMeta.label}</span>
           </span>
 
-          <h2 className="font-title text-2xl font-bold text-primary-navy">{info.headline}</h2>
-          <p className="max-w-md text-body-md text-text-secondary">{info.instruction}</p>
+          <h2 className="font-title text-2xl font-bold text-primary-navy">{headline}</h2>
+          <p className="max-w-md text-body-md text-text-secondary">{instruction}</p>
 
-          {info.showQr ? (
-            <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-action-blue bg-surface-bg p-6">
-              <div className="flex h-36 w-36 items-center justify-center rounded-xl border border-border-default bg-surface text-primary-navy">
-                <QrCode className="h-24 w-24" aria-hidden="true" />
+          {qrPayload ? (
+            <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-action-blue bg-surface-bg p-5">
+              <div className="flex h-44 w-44 items-center justify-center rounded-xl border border-border-default bg-white p-2">
+                <RealQrCode value={qrPayload} size={160} alt={qrCaption || "Mã QR tại cổng"} />
               </div>
               <div className="font-mono text-xs font-bold text-primary-navy">
-                MÃ VIETQR THANH TOÁN NHANH • {formatVnd(info.fee)} • PHIÊN #{displaySessionCode}
+                {qrCaption || qrPayload}
               </div>
             </div>
           ) : (
             <div className="flex w-full max-w-sm items-center justify-center gap-2 rounded-2xl bg-surface-bg p-5 text-sm font-semibold text-primary-navy">
-              <ShieldCheck className="h-5 w-5 text-success" aria-hidden="true" />
+              <ShieldCheck className={`h-5 w-5 ${status === "ALERT_BLOCKED" ? "text-error" : "text-success"}`} aria-hidden="true" />
               <span>
-                {mode === "exception"
-                  ? "Đã gửi cảnh báo tới thiết bị nhân viên trực cổng"
-                  : "Trạng thái an ninh hợp lệ — Đang chờ xác nhận xe qua làn"}
+                {status === "ALERT_BLOCKED"
+                  ? "Đã gửi cảnh báo an ninh tới nhân viên trực cổng"
+                  : barrierOpen
+                    ? "Thanh chắn đã mở — Mời quý khách di chuyển an toàn"
+                    : "Đang chờ tín hiệu từ Trạm Điều Khiển Cổng"}
               </span>
             </div>
           )}
@@ -244,7 +179,7 @@ export default function GateDisplayPage() {
           <PhoneCall className="h-4 w-4 text-brand-yellow" aria-hidden="true" />
           <span>Hỗ trợ bãi xe 24/7: 1900 6868</span>
         </div>
-        <span>Màn hình công khai tại làn — Không hiển thị thông tin cá nhân hay số dư ví.</span>
+        <span>Màn hình công khai tại làn (FR-M4-09) — Không hiển thị tên, SĐT hay số dư ví khách hàng.</span>
       </footer>
     </div>
   );

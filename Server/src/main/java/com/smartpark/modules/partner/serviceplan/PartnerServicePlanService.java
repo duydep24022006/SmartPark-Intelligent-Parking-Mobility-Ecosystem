@@ -5,7 +5,7 @@ import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
-import com.smartpark.modules.audit.application.AuditService;
+import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.partner.serviceplan.dto.request.CreateServicePlanRequest;
 import com.smartpark.modules.partner.serviceplan.dto.request.UpdateServicePlanRequest;
 import com.smartpark.modules.partner.serviceplan.dto.response.ServicePlanDto;

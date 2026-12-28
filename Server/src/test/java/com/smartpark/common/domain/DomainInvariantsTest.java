@@ -1,6 +1,6 @@
 package com.smartpark.common.domain;
 
-import com.smartpark.common.security.JwtProperties;
+import com.smartpark.config.JwtProperties;
 import com.smartpark.common.security.JwtService;
 import com.smartpark.common.security.SmartParkPrincipal;
 import org.junit.jupiter.api.Test;

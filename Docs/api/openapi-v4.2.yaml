@@ -1,0 +1,705 @@
+openapi: 3.0.3
+info:
+  title: SmartPark V4.2 Core API Specification
+  version: 4.2.1
+  description: >
+    Đặc tả OpenAPI cốt lõi cho hệ sinh thái SmartPark V4.2 (SRS T008 / BE-03 / BE-04 / BE-09):
+    Xác thực đa cổng (CONTROL / PARTNER / GO), cô lập tenant theo lot_id, optimistic locking (ETag / If-Match),
+    idempotency cho giao dịch tài chính (Idempotency-Key), xác thực cổng ra 2 yếu tố (Biển số + SmartPass QR)
+    và dịch vụ AI ALPR cục bộ.
+servers:
+  - url: http://localhost:8080
+    description: Local Spring Boot Backend API
+  - url: http://localhost:8090
+    description: Local AI ALPR Service (fast-alpr ONNX)
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    RefreshCookie:
+      type: apiKey
+      in: cookie
+      name: sp_refresh_token
+
+  parameters:
+    LotIdParam:
+      name: lotId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatchHeader:
+      name: If-Match
+      in: header
+      required: true
+      description: Phiên bản cấu hình hiện tại (ETag) chống ghi đè đồng thời (409 VERSION_CONFLICT).
+      schema:
+        type: string
+        example: '"3"'
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Khóa chống trùng giao dịch tài chính (nạp tiền, nạp hộ, thanh toán, đối soát).
+      schema:
+        type: string
+        maxLength: 64
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message, requestId, timestamp]
+      properties:
+        code:
+          type: string
+          enum:
+            - AUTH_REQUIRED
+            - INVALID_CREDENTIALS
+            - TWO_FA_REQUIRED
+            - ACCOUNT_LOCKED
+            - FORBIDDEN
+            - NOT_FOUND
+            - VERSION_CONFLICT
+            - VALIDATION_ERROR
+            - CAPACITY_FULL
+            - INSUFFICIENT_FUNDS
+            - PAYMENT_REQUIRED
+            - INTERNAL_ERROR
+        message:
+          type: string
+          description: Thông báo lỗi tiếng Việt an toàn, không lộ stacktrace nội bộ.
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    LoginRequest:
+      type: object
+      required: [portal, identifier, password]
+      properties:
+        portal:
+          type: string
+          enum: [CONTROL, PARTNER, GO]
+        identifier:
+          type: string
+          description: Email, số điện thoại hoặc SmartID
+        password:
+          type: string
+          minLength: 6
+          maxLength: 128
+        totpCode:
+          type: string
+          description: Bắt buộc với cổng CONTROL (sai 5 lần khóa 15 phút - 429 ACCOUNT_LOCKED)
+        deviceLabel:
+          type: string
+
+    AuthTokenResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresInSeconds:
+          type: integer
+          example: 600
+        userId:
+          type: string
+          format: uuid
+        smartId:
+          type: string
+        fullName:
+          type: string
+        portal:
+          type: string
+          enum: [CONTROL, PARTNER, GO]
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+              lotId:
+                type: string
+                format: uuid
+                nullable: true
+
+    GateExitVerificationRequest:
+      type: object
+      required: [exitPlate]
+      properties:
+        exitPlate:
+          type: string
+          description: Biển số xe đối chiếu tại cổng ra (phải khớp biển số vào - 422 nếu lệch)
+        qrToken:
+          type: string
+          description: Mã SmartPass QR động 60s (SP-QR-...) hoặc mã QR vé lượt (SP-TKT-...)
+        manualOverrideReason:
+          type: string
+          minLength: 10
+          description: Bắt buộc >= 10 ký tự khi khách mất điện thoại/vé giấy (ghi audit_logs)
+
+    AlprRecognizeRequest:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          description: Ảnh JPEG/PNG dạng data URL base64
+
+    AlprRecognizeResponse:
+      type: object
+      properties:
+        detected:
+          type: boolean
+        plate:
+          type: string
+          nullable: true
+          example: 70F1-666.66
+        rawPlate:
+          type: string
+        confidence:
+          type: number
+          example: 99.9
+        elapsedMs:
+          type: number
+        annotatedImage:
+          type: string
+          nullable: true
+
+  responses:
+    Unauthorized:
+      description: Thiếu hoặc hết hạn JWT / phát hiện tái sử dụng refresh token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Không đủ vai trò, truy cập chéo lot_id hoặc xe đang bật Khóa chống trộm
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Xung đột phiên bản ETag/If-Match, trùng biển số/đặt chỗ hoặc replay QR
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: Dữ liệu không hợp lệ hoặc biển số vào/ra không khớp
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+paths:
+  /actuator/health:
+    get:
+      tags: [Health]
+      summary: Kiểm tra trạng thái sống của Backend
+      responses:
+        '200':
+          description: UP
+
+  /api/v1/public/lots:
+    get:
+      tags: [Public]
+      summary: Danh sách bãi xe đang hoạt động và sức chứa khả dụng thực tế
+      responses:
+        '200':
+          description: Danh sách bãi xe công khai
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Đăng nhập phân tách theo cổng (CONTROL / PARTNER / GO)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Thành công, trả JWT và đặt HttpOnly refresh cookie
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          description: Tài khoản bị khóa tạm 15 phút do sai mật khẩu hoặc 2FA 5 lần liên tiếp
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Xoay vòng Refresh Token có khóa PESSIMISTIC_WRITE chống race condition (BE-03)
+      security:
+        - RefreshCookie: []
+      responses:
+        '200':
+          description: Cấp cặp access/refresh token mới
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Thu hồi phiên hiện tại và xóa cookie
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: LOGGED_OUT
+
+  /api/v1/super-admin/partners:
+    get:
+      tags: [Control]
+      summary: Danh sách đối tác & bãi xe trên toàn hệ thống
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Control]
+      summary: Tạo đối tác/bãi xe mới (hỗ trợ tái sử dụng tài khoản Chủ bãi cũ để mở thêm bãi)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Đã tạo bãi xe và gán quyền OWNER
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/super-admin/lots/{lotId}/capabilities:
+    get:
+      tags: [Control]
+      summary: Xem cấu hình mô hình bãi & 13 capabilities (kèm header ETag)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+      responses:
+        '200':
+          description: OK
+    patch:
+      tags: [Control]
+      summary: Cập nhật mô hình bãi & capabilities (SYS_ADMIN, bắt buộc If-Match)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+        - $ref: '#/components/parameters/IfMatchHeader'
+      responses:
+        '200':
+          description: Đã cập nhật và ghi audit_logs
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/super-admin/finance/settlements/{settlementId}/payout:
+    post:
+      tags: [Control]
+      summary: Xác nhận thanh toán đối soát chủ bãi có Idempotency-Key
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: settlementId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Đã đánh dấu PAID với bằng chứng giao dịch
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/partner/lots:
+    get:
+      tags: [Partner]
+      summary: Danh sách bãi xe mà tài khoản Partner hiện tại được cấp quyền (cô lập theo user_roles)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Danh sách bãi thuộc quyền quản lý
+
+  /api/v1/partner/lots/{lotId}/sessions/entry:
+    post:
+      tags: [Partner]
+      summary: Ghi nhận xe vào bãi (khóa sức chứa FOR UPDATE, cấp ticket_qr_code cho khách vãng lai)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+      responses:
+        '200':
+          description: Phiên gửi xe vừa tạo kèm ticketQrCode
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/partner/lots/{lotId}/sessions/{sessionId}/pay:
+    post:
+      tags: [Partner]
+      summary: Bước 1 cổng ra — Xác thực 2 yếu tố (Biển số + QR + Khóa chống trộm) & Thu phí (PAID !== EXITED)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GateExitVerificationRequest'
+      responses:
+        '200':
+          description: Chuyển trạng thái PAID (chưa giải phóng chỗ)
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/partner/lots/{lotId}/sessions/{sessionId}/exit:
+    post:
+      tags: [Partner]
+      summary: Bước 2 cổng ra — Xác nhận xe đã qua cổng & giải phóng sức chứa
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GateExitVerificationRequest'
+      responses:
+        '200':
+          description: Chuyển trạng thái COMPLETED, giảm 1 present
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/partner/lots/{lotId}/finance/assisted-topup:
+    post:
+      tags: [Partner]
+      summary: Nạp tiền hộ tại quầy cho tài xế (Idempotency-Key + append-only wallet_transactions)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LotIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Nạp hộ thành công
+
+  /api/v1/me/dashboard:
+    get:
+      tags: [Go]
+      summary: Dashboard tài xế (Ví chính/thưởng/trả sau, xe, phiên gửi, đặt chỗ, lịch sử ví)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/smartpass-qr:
+    post:
+      tags: [Go]
+      summary: Phát hành mã SmartPass QR động 60s dùng 1 lần (SHA-256 chống replay)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Trả qrToken (SP-QR-...) và ttlSeconds = 60
+
+  /api/v1/me/wallet/topup:
+    post:
+      tags: [Go]
+      summary: Nạp tiền ví SmartPark (Idempotency-Key + thưởng nạp ví tính tại Backend)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Dashboard đã cập nhật số dư
+
+  /api/v1/me/wallet/auto-pay:
+    patch:
+      tags: [Go]
+      summary: Bật/tắt tự động trừ ví khi ra cổng (wallets.one_tap_enabled)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/sessions/{sessionId}/note:
+    patch:
+      tags: [Go]
+      summary: Lưu ghi chú vị trí đỗ xe (Find My Car)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/reservations/{reservationId}:
+    delete:
+      tags: [Go]
+      summary: Hủy đặt chỗ và giải phóng capacity_holds sang RELEASED
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: reservationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/sessions/{sessionId}/pay:
+    post:
+      tags: [Go]
+      summary: Thanh toán phiên gửi xe (ưu tiên ví thưởng trước ví chính hoặc ví trả sau với ?usePostpaid=true)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: usePostpaid
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Đã chuyển phiên sang PAID (vẫn tách biệt xác nhận qua cổng)
+
+  /api/v1/me/wallet/repay-postpaid:
+    post:
+      tags: [Go]
+      summary: Thanh toán dư nợ ví trả sau từ ví chính (Idempotency-Key + tự mở khóa OVERDUE -> ACTIVE khi hết nợ)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Dashboard đã cập nhật số dư và dư nợ
+
+  /api/v1/me/wallet/limits:
+    get:
+      tags: [Go]
+      summary: Xem hạn mức bảo vệ ví (1 chạm, ngày, ngưỡng cảnh báo)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+    patch:
+      tags: [Go]
+      summary: Cập nhật hạn mức bảo vệ ví (kiểm tra oneTapLimit <= dailyLimit)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/me/passes:
+    get:
+      tags: [Go]
+      summary: Xem vé tháng của tài xế và danh sách gói vé tháng đang mở bán
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/passes/purchase:
+    post:
+      tags: [Go]
+      summary: Mua vé tháng bằng ví (ưu tiên ví thưởng, Idempotency-Key, chặn trùng vé hiệu lực 409)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Đã kích hoạt vé tháng
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/me/residential:
+    get:
+      tags: [Go]
+      summary: Xem danh sách căn hộ liên kết và hóa đơn cư dân định kỳ
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/residential/bills/{billId}/pay:
+    post:
+      tags: [Go]
+      summary: Thanh toán hóa đơn cư dân bằng ví (FOR UPDATE + Idempotency-Key + cô lập user_id)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: billId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Hóa đơn chuyển PAID
+
+  /api/v1/me/tickets:
+    get:
+      tags: [Go]
+      summary: Lịch sử phiếu hỗ trợ / khiếu nại của tài xế
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+    post:
+      tags: [Go]
+      summary: Gửi phiếu hỗ trợ / khiếu nại (tự chuyển lên SmartPark Control)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Đã tạo phiếu hỗ trợ
+
+  /api/v1/me/loyalty:
+    get:
+      tags: [Go]
+      summary: Hạng thành viên, điểm thưởng và danh sách ưu đãi đang mở
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/notifications:
+    get:
+      tags: [Go]
+      summary: Danh sách thông báo cá nhân của tài xế
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/notifications/{notificationId}/read:
+    patch:
+      tags: [Go]
+      summary: Đánh dấu đã đọc một thông báo cá nhân
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/profile:
+    patch:
+      tags: [Go]
+      summary: Cập nhật họ tên hiển thị của tài xế (ghi audit_logs)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: OK
+
+  /api/v1/me/change-password:
+    post:
+      tags: [Go]
+      summary: Đổi mật khẩu và tự động thu hồi mọi phiên đăng nhập ở thiết bị khác
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Đổi mật khẩu thành công
+
+  /api/v1/alpr/recognize:
+    post:
+      tags: [ALPR]
+      summary: Nhận diện & khoanh vùng biển số xe Việt Nam bằng AI fast-alpr (YOLO-v9 + ONNX)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlprRecognizeRequest'
+      responses:
+        '200':
+          description: Kết quả nhận diện kèm tọa độ bbox và ảnh vẽ khung xanh lá
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlprRecognizeResponse'

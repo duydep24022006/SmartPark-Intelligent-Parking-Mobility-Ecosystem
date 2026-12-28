@@ -7,8 +7,14 @@ import {
   type ApiResult,
   type AuthLoginResponse,
   type LiveGoDashboard,
+  type LiveGoLoyaltyOverview,
+  type LiveGoNotification,
+  type LiveGoPassesOverview,
+  type LiveGoResidentialOverview,
+  type LiveGoSupportTicket,
   type LiveLotSummary,
   type LiveSmartPassQrResponse,
+  type LiveWalletLimits,
 } from "@smartpark/ui";
 
 interface GoTransaction {
@@ -53,6 +59,7 @@ interface GoStateValue {
   sessionPaid: boolean;
   activeSessionId: string | null;
   activeSession: GoActiveSession | null;
+  sessionHistory: LiveGoDashboard["sessions"];
   parkingNote: string;
   saveParkingNoteLive: (note: string) => Promise<{ ok: boolean; message: string }>;
   transactions: GoTransaction[];
@@ -65,7 +72,34 @@ interface GoStateValue {
   }) => Promise<{ ok: boolean; message: string }>;
   logoutGo: () => Promise<void>;
   topupWallet: (amount: number, channel?: string) => Promise<{ ok: boolean; message: string }>;
-  payCurrentSession: () => Promise<{ ok: boolean; message: string }>;
+  payCurrentSession: (usePostpaid?: boolean) => Promise<{ ok: boolean; message: string }>;
+  repayPostpaidLive: (amount: number) => Promise<{ ok: boolean; message: string }>;
+  walletLimits: LiveWalletLimits | null;
+  updateWalletLimitsLive: (payload: {
+    oneTapLimit: number;
+    dailyLimit: number;
+    lowBalanceThreshold: number;
+  }) => Promise<{ ok: boolean; message: string }>;
+  passesOverview: LiveGoPassesOverview;
+  purchasePassLive: (planId: string, vehicleId: string) => Promise<{ ok: boolean; message: string }>;
+  residentialOverview: LiveGoResidentialOverview;
+  payResidentBillLive: (billId: string) => Promise<{ ok: boolean; message: string }>;
+  loyaltyOverview: LiveGoLoyaltyOverview | null;
+  tickets: LiveGoSupportTicket[];
+  createTicketLive: (payload: {
+    lotId?: string;
+    sessionId?: string;
+    subject: string;
+    message: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  notifications: LiveGoNotification[];
+  markNotificationReadLive: (notificationId: string) => Promise<{ ok: boolean; message: string }>;
+  updateProfileNameLive: (fullName: string) => Promise<{ ok: boolean; message: string }>;
+  changePasswordLive: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  refreshExtrasLive: () => Promise<void>;
   createReservationLive: (
     lotId: string,
     arrivalInMinutes?: number,
@@ -105,11 +139,24 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [sessionPaid, setSessionPaid] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<GoActiveSession | null>(null);
+  const [sessionHistory, setSessionHistory] = useState<LiveGoDashboard["sessions"]>([]);
   const [parkingNote, setParkingNote] = useState("");
   const [transactions, setTransactions] = useState<GoTransaction[]>([]);
   const [reservations, setReservations] = useState<LiveGoDashboard["reservations"]>([]);
   const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
   const [vehicles, setVehicles] = useState<LiveGoDashboard["vehicles"]>([]);
+  const [walletLimits, setWalletLimits] = useState<LiveWalletLimits | null>(null);
+  const [passesOverview, setPassesOverview] = useState<LiveGoPassesOverview>({
+    myPasses: [],
+    availablePlans: [],
+  });
+  const [residentialOverview, setResidentialOverview] = useState<LiveGoResidentialOverview>({
+    units: [],
+    bills: [],
+  });
+  const [loyaltyOverview, setLoyaltyOverview] = useState<LiveGoLoyaltyOverview | null>(null);
+  const [tickets, setTickets] = useState<LiveGoSupportTicket[]>([]);
+  const [notifications, setNotifications] = useState<LiveGoNotification[]>([]);
 
   const saveToken = useCallback((token: string | null) => {
     tokenRef.current = token;
@@ -132,13 +179,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
     });
     setVehicles(data.vehicles);
     setReservations(data.reservations ?? []);
+    setSessionHistory(data.sessions ?? []);
 
     const openSession = data.sessions.find(
       (s) => s.status === "ACTIVE" || s.status === "AWAITING_PAYMENT" || s.status === "PAID"
     );
     if (openSession) {
-      setActiveSessionId(openSession.id);
-      setActiveSession({
+      const mappedActive: GoActiveSession = {
         id: openSession.id,
         shortCode: openSession.id.slice(0, 8).toUpperCase(),
         lotName: openSession.lotName,
@@ -147,14 +194,34 @@ export function GoProvider({ children }: { children: ReactNode }) {
         entryTime: formatShortVnTime(openSession.entryAt),
         fee: openSession.totalFee,
         status: openSession.status,
-      });
+      };
+      setActiveSessionId(openSession.id);
+      setActiveSession(mappedActive);
       setSessionPaid(openSession.status === "PAID");
       setParkingNote(openSession.parkingNote ?? "");
+      try {
+        window.localStorage.setItem(
+          "smartpark_go_offline_snapshot",
+          JSON.stringify({
+            userSmartId: data.smartId,
+            activeSession: mappedActive,
+            sessionPaid: openSession.status === "PAID",
+            savedAt: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
     } else {
       setActiveSessionId(null);
       setActiveSession(null);
       setSessionPaid(false);
       setParkingNote("");
+      try {
+        window.localStorage.removeItem("smartpark_go_offline_snapshot");
+      } catch {
+        // Ignore storage errors
+      }
     }
     setTransactions(
       data.transactions.map((t) => ({
@@ -166,7 +233,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
               ? "Thưởng nạp ví SmartPark"
               : t.type === "POSTPAID_CHARGE"
                 ? "Ghi nhận ví trả sau"
-                : "Thanh toán phí gửi xe",
+                : t.type === "POSTPAID_REPAY"
+                  ? "Thanh toán dư nợ trả sau"
+                  : t.type === "PASS_PURCHASE"
+                    ? "Mua vé tháng SmartPark"
+                    : t.type === "RESIDENT_BILL_PAY"
+                      ? "Thanh toán hóa đơn cư dân"
+                      : "Thanh toán phí gửi xe",
         time: formatShortVnTime(t.createdAt),
         amount: t.delta,
         type: t.delta >= 0 ? "TOPUP" : "PAY",
@@ -229,10 +302,23 @@ export function GoProvider({ children }: { children: ReactNode }) {
         setPublicLots(lotsRes.data);
       }
       if (token) {
-        const dashRes = await smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token });
-        if (dashRes.ok && dashRes.data) {
-          applyDashboard(dashRes.data);
-        }
+        const [dashRes, limitsRes, passesRes, resiRes, loyaltyRes, ticketsRes, notifRes] =
+          await Promise.all([
+            smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }),
+            smartParkFetch<LiveWalletLimits>("/api/v1/me/wallet/limits", { token }),
+            smartParkFetch<LiveGoPassesOverview>("/api/v1/me/passes", { token }),
+            smartParkFetch<LiveGoResidentialOverview>("/api/v1/me/residential", { token }),
+            smartParkFetch<LiveGoLoyaltyOverview>("/api/v1/me/loyalty", { token }),
+            smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token }),
+            smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }),
+          ]);
+        if (dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
+        if (limitsRes.ok && limitsRes.data) setWalletLimits(limitsRes.data);
+        if (passesRes.ok && passesRes.data) setPassesOverview(passesRes.data);
+        if (resiRes.ok && resiRes.data) setResidentialOverview(resiRes.data);
+        if (loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
+        if (ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
+        if (notifRes.ok && notifRes.data) setNotifications(notifRes.data);
       }
     },
     [applyDashboard]
@@ -341,10 +427,17 @@ export function GoProvider({ children }: { children: ReactNode }) {
     setSessionPaid(false);
     setActiveSessionId(null);
     setActiveSession(null);
+    setSessionHistory([]);
     setParkingNote("");
     setTransactions([]);
     setReservations([]);
     setVehicles([]);
+    setWalletLimits(null);
+    setPassesOverview({ myPasses: [], availablePlans: [] });
+    setResidentialOverview({ units: [], bills: [] });
+    setLoyaltyOverview(null);
+    setTickets([]);
+    setNotifications([]);
   }, [saveToken]);
 
   function toggleLargeText() {
@@ -381,16 +474,17 @@ export function GoProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  async function payCurrentSession(): Promise<{ ok: boolean; message: string }> {
+  async function payCurrentSession(usePostpaid = false): Promise<{ ok: boolean; message: string }> {
     if (!activeSessionId) {
       return { ok: false, message: "Hiện chưa có phiên gửi xe đang hoạt động để thanh toán." };
     }
     if (sessionPaid) {
       return { ok: true, message: "Phiên gửi xe đã được thanh toán trước đó." };
     }
-    const res = await authedFetch<LiveGoDashboard>(`/api/v1/me/sessions/${activeSessionId}/pay`, {
+    const query = usePostpaid ? "?usePostpaid=true" : "";
+    const res = await authedFetch<LiveGoDashboard>(`/api/v1/me/sessions/${activeSessionId}/pay${query}`, {
       method: "POST",
-      idempotencyKey: `go-pay-${activeSessionId}-${Date.now()}`,
+      idempotencyKey: `go-pay-${activeSessionId}-${usePostpaid ? "pp" : "wl"}-${Date.now()}`,
     });
     if (!res.ok || !res.data) {
       return { ok: false, message: res.errorMessage ?? "Thanh toán phiên gửi xe thất bại." };
@@ -398,10 +492,136 @@ export function GoProvider({ children }: { children: ReactNode }) {
     applyDashboard(res.data);
     return {
       ok: true,
-      message:
-        "Thanh toán thành công! Lưu ý: Trạng thái đã thanh toán tách biệt với xác nhận xe ra khỏi bãi — vui lòng đưa mã SmartPass tại cổng ra để hoàn tất.",
+      message: usePostpaid
+        ? "Đã thanh toán phiên gửi xe bằng Ví trả sau SmartPark! Vui lòng đưa mã SmartPass tại cổng ra để hoàn tất."
+        : "Thanh toán thành công (ưu tiên trừ ví thưởng trước ví chính)! Lưu ý: Vui lòng đưa mã SmartPass tại cổng ra để hoàn tất.",
     };
   }
+
+  async function repayPostpaidLive(amount: number): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveGoDashboard>("/api/v1/me/wallet/repay-postpaid", {
+      method: "POST",
+      idempotencyKey: `go-repay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      body: { amount },
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Thanh toán dư nợ ví trả sau thất bại." };
+    }
+    applyDashboard(res.data);
+    return { ok: true, message: "Đã thanh toán dư nợ ví trả sau thành công (đã ghi sổ cái PostgreSQL)." };
+  }
+
+  async function updateWalletLimitsLive(payload: {
+    oneTapLimit: number;
+    dailyLimit: number;
+    lowBalanceThreshold: number;
+  }): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveWalletLimits>("/api/v1/me/wallet/limits", {
+      method: "PATCH",
+      body: payload,
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Cập nhật hạn mức bảo vệ ví thất bại." };
+    }
+    setWalletLimits(res.data);
+    return { ok: true, message: "Đã lưu hạn mức bảo vệ ví vào PostgreSQL." };
+  }
+
+  async function purchasePassLive(
+    planId: string,
+    vehicleId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveGoPassesOverview>("/api/v1/me/passes/purchase", {
+      method: "POST",
+      idempotencyKey: `go-pass-${planId.slice(0, 8)}-${Date.now()}`,
+      body: { planId, vehicleId },
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Mua vé tháng thất bại." };
+    }
+    setPassesOverview(res.data);
+    await refreshGoLive(tokenRef.current);
+    return { ok: true, message: "Đã mua và kích hoạt vé tháng thành công trên PostgreSQL." };
+  }
+
+  async function payResidentBillLive(billId: string): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveGoResidentialOverview>(
+      `/api/v1/me/residential/bills/${billId}/pay`,
+      {
+        method: "POST",
+        idempotencyKey: `go-resbill-${billId.slice(0, 8)}-${Date.now()}`,
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Thanh toán hóa đơn cư dân thất bại." };
+    }
+    setResidentialOverview(res.data);
+    await refreshGoLive(tokenRef.current);
+    return { ok: true, message: "Đã thanh toán hóa đơn cư dân thành công." };
+  }
+
+  async function createTicketLive(payload: {
+    lotId?: string;
+    sessionId?: string;
+    subject: string;
+    message: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveGoSupportTicket>("/api/v1/me/tickets", {
+      method: "POST",
+      body: payload,
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Gửi yêu cầu hỗ trợ thất bại." };
+    }
+    setTickets((prev) => [res.data!, ...prev]);
+    return { ok: true, message: "Đã gửi yêu cầu hỗ trợ thành công (đã chuyển tới SmartPark Control)." };
+  }
+
+  async function markNotificationReadLive(
+    notificationId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<LiveGoNotification>(`/api/v1/me/notifications/${notificationId}/read`, {
+      method: "PATCH",
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Không thể đánh dấu đã đọc thông báo." };
+    }
+    setNotifications((prev) => prev.map((n) => (n.id === notificationId ? res.data! : n)));
+    return { ok: true, message: "Đã đánh dấu thông báo đã đọc." };
+  }
+
+  async function updateProfileNameLive(fullName: string): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<{ fullName: string }>("/api/v1/me/profile", {
+      method: "PATCH",
+      body: { fullName },
+    });
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Cập nhật họ tên thất bại." };
+    }
+    setUserFullName(res.data.fullName);
+    return { ok: true, message: "Đã cập nhật họ tên thành công trên PostgreSQL." };
+  }
+
+  async function changePasswordLive(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> {
+    const res = await authedFetch<{ message: string }>("/api/v1/me/change-password", {
+      method: "POST",
+      body: { currentPassword, newPassword },
+    });
+    if (!res.ok) {
+      return { ok: false, message: res.errorMessage ?? "Đổi mật khẩu thất bại." };
+    }
+    return {
+      ok: true,
+      message: res.data?.message ?? "Đổi mật khẩu thành công. Các thiết bị khác đã được đăng xuất.",
+    };
+  }
+
+  const refreshExtrasLive = useCallback(async () => {
+    await refreshGoLive(tokenRef.current);
+  }, [refreshGoLive]);
 
   async function saveParkingNoteLive(note: string): Promise<{ ok: boolean; message: string }> {
     if (!activeSessionId) {
@@ -508,6 +728,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
         sessionPaid,
         activeSessionId,
         activeSession,
+        sessionHistory,
         parkingNote,
         saveParkingNoteLive,
         transactions,
@@ -518,6 +739,21 @@ export function GoProvider({ children }: { children: ReactNode }) {
         logoutGo,
         topupWallet,
         payCurrentSession,
+        repayPostpaidLive,
+        walletLimits,
+        updateWalletLimitsLive,
+        passesOverview,
+        purchasePassLive,
+        residentialOverview,
+        payResidentBillLive,
+        loyaltyOverview,
+        tickets,
+        createTicketLive,
+        notifications,
+        markNotificationReadLive,
+        updateProfileNameLive,
+        changePasswordLive,
+        refreshExtrasLive,
         createReservationLive,
         cancelReservationLive,
         addVehicleLive,

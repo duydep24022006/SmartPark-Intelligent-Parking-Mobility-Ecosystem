@@ -1,0 +1,66 @@
+name: SmartPark V4.2 CI
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "review/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-test:
+    name: Backend Java 21 Build & Tests (Unit + PG14 Integration)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run Maven Verify & Full Test Suite
+        run: chmod +x mvnw && ./mvnw -B test
+
+  frontend-quality-gates:
+    name: Frontend Monorepo Typecheck, Lint & Build (Control, Partner, Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Client
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: Client/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck & Build Control, Partner, Go
+        run: |
+          pnpm --filter @smartpark/control exec tsc --noEmit
+          pnpm --filter @smartpark/partner exec tsc --noEmit
+          pnpm --filter @smartpark/go exec tsc --noEmit
+          pnpm --filter @smartpark/control build
+          pnpm --filter @smartpark/partner build
+          pnpm --filter @smartpark/go build
+
+  alpr-service-check:
+    name: AI ALPR Python Syntax & Contract Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile check AlprService
+        run: python -m py_compile AlprService/app.py

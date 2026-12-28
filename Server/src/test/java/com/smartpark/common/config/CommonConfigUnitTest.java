@@ -1,6 +1,10 @@
 package com.smartpark.common.config;
+import com.smartpark.config.CorsProperties;
+import com.smartpark.config.OpenApiConfig;
+import com.smartpark.config.RequestIdFilter;
+import com.smartpark.config.seed.DevSeedRunner;
 
-import com.smartpark.common.security.JwtProperties;
+import com.smartpark.config.JwtProperties;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import jakarta.servlet.FilterChain;

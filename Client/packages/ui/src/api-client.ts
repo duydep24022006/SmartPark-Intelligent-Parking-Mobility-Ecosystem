@@ -544,6 +544,96 @@ export interface LiveGoDashboard {
   }>;
 }
 
+export interface LiveWalletLimits {
+  walletId: string;
+  oneTapLimit: number;
+  dailyLimit: number;
+  lowBalanceThreshold: number;
+  oneTapEnabled: boolean;
+}
+
+export interface LiveGoPassesOverview {
+  myPasses: Array<{
+    id: string;
+    planId: string;
+    planName: string;
+    lotId: string;
+    lotName: string;
+    vehicleId: string;
+    plate: string;
+    vehicleType: string;
+    validFrom: string;
+    validUntil: string;
+    status: string;
+  }>;
+  availablePlans: Array<{
+    id: string;
+    lotId: string;
+    lotName: string;
+    name: string;
+    vehicleType: string;
+    price: number;
+    validDays: number;
+  }>;
+}
+
+export interface LiveGoResidentialOverview {
+  units: Array<{
+    residentProfileId: string;
+    lotId: string;
+    lotName: string;
+    unitCode: string;
+    displayName: string;
+    status: string;
+  }>;
+  bills: Array<{
+    id: string;
+    lotId: string;
+    lotName: string;
+    plate: string;
+    periodStart: string;
+    periodEnd: string;
+    amountVnd: number;
+    status: string;
+  }>;
+}
+
+export interface LiveGoLoyaltyOverview {
+  tier: string;
+  pointsBalance: number;
+  lifetimePoints: number;
+  activePromotions: Array<{
+    id: string;
+    code: string;
+    title: string;
+    scope: string;
+    discountType: string;
+    discountValue: number;
+    maxDiscount: number | null;
+    validUntil: string;
+  }>;
+}
+
+export interface LiveGoSupportTicket {
+  id: string;
+  lotId: string | null;
+  lotName: string;
+  subject: string;
+  status: string;
+  escalatedToSystem: boolean;
+  createdAt: string;
+  latestMessage: string | null;
+}
+
+export interface LiveGoNotification {
+  id: string;
+  type: string;
+  body: string;
+  status: string;
+  createdAt: string;
+  readAt: string | null;
+}
+
 export async function smartParkFetch<T>(
   path: string,
   options: {
