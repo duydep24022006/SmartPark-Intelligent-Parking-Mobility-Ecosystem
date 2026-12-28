@@ -132,6 +132,7 @@ export function LiveCameraScanner({
           const resp = await fetch(alprEndpoint, {
             method: "POST",
             headers: { "content-type": "application/json" },
+            credentials: "same-origin",
             body: JSON.stringify({ image: dataUrl }),
           });
           const data = (await resp.json()) as AlprApiResponse;
