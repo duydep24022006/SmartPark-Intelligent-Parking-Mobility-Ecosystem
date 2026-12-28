@@ -1,4 +1,6 @@
 package com.smartpark.modules.identity.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.identity.service.ControlStaffService;
 
 import com.smartpark.modules.identity.dto.request.CreateControlStaffRequest;
@@ -33,14 +35,14 @@ public class ControlStaffController {
 
     @PostMapping
     public ResponseEntity<ControlStaffDto> createControlStaff(
-            @RequestBody CreateControlStaffRequest request) {
+            @Valid @RequestBody CreateControlStaffRequest request) {
         return ResponseEntity.ok(controlStaffService.createControlStaff(request));
     }
 
     @PatchMapping("/{roleGrantId}")
     public ResponseEntity<ControlStaffDto> updateControlStaff(
             @PathVariable UUID roleGrantId,
-            @RequestBody UpdateControlStaffRequest request) {
+            @Valid @RequestBody UpdateControlStaffRequest request) {
         return ResponseEntity.ok(controlStaffService.updateControlStaff(roleGrantId, request));
     }
 }

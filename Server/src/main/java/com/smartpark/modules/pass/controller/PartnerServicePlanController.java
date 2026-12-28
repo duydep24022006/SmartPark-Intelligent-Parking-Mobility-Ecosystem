@@ -1,4 +1,6 @@
 package com.smartpark.modules.pass.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.pass.service.PartnerServicePlanService;
 
 import com.smartpark.modules.pass.dto.request.CreateServicePlanRequest;
@@ -34,7 +36,7 @@ public class PartnerServicePlanController {
     @PostMapping
     public ResponseEntity<ServicePlanDto> createService(
             @PathVariable UUID lotId,
-            @RequestBody CreateServicePlanRequest request) {
+            @Valid @RequestBody CreateServicePlanRequest request) {
         return ResponseEntity.ok(servicePlanService.createService(lotId, request));
     }
 
@@ -42,7 +44,7 @@ public class PartnerServicePlanController {
     public ResponseEntity<ServicePlanDto> updateService(
             @PathVariable UUID lotId,
             @PathVariable UUID planId,
-            @RequestBody UpdateServicePlanRequest request) {
+            @Valid @RequestBody UpdateServicePlanRequest request) {
         return ResponseEntity.ok(servicePlanService.updateService(lotId, planId, request));
     }
 }

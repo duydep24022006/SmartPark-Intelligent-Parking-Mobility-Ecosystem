@@ -1,4 +1,6 @@
 package com.smartpark.modules.monitoring.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.monitoring.service.PartnerDeviceService;
 
 import com.smartpark.modules.monitoring.dto.request.PartnerDeviceActionRequest;
@@ -33,7 +35,7 @@ public class PartnerDeviceController {
     public ResponseEntity<PartnerDeviceDto> performDeviceAction(
             @PathVariable UUID lotId,
             @PathVariable UUID deviceId,
-            @RequestBody PartnerDeviceActionRequest request) {
+            @Valid @RequestBody PartnerDeviceActionRequest request) {
         return ResponseEntity.ok(deviceService.performDeviceAction(lotId, deviceId, request));
     }
 }

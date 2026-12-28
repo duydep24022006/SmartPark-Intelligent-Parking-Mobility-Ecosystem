@@ -1,4 +1,6 @@
 package com.smartpark.modules.lot.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.lot.service.PartnerManagementService;
 
 import com.smartpark.modules.lot.dto.request.CreatePartnerLotRequest;
@@ -21,7 +23,7 @@ public class ControlPartnerController {
 
     @PostMapping
     public ResponseEntity<CreatePartnerLotResponse> createPartnerLot(
-            @RequestBody CreatePartnerLotRequest request) {
+            @Valid @RequestBody CreatePartnerLotRequest request) {
         return ResponseEntity.ok(partnerManagementService.createPartnerLot(request));
     }
 }

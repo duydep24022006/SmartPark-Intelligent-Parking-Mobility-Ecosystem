@@ -54,12 +54,17 @@ management:
 springdoc:
   api-docs:
     path: /v3/api-docs
+    enabled: ${SMARTPARK_SWAGGER_ENABLED:false}
   swagger-ui:
     path: /swagger-ui.html
+    enabled: ${SMARTPARK_SWAGGER_ENABLED:false}
     operations-sorter: alpha
 
 smartpark:
   security:
+    sandbox:
+      enabled: false
+      swagger-enabled: false
     jwt:
       issuer: smartpark-server
       secret: ${SMARTPARK_JWT_SECRET:}

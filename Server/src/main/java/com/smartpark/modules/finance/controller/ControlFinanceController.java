@@ -1,4 +1,6 @@
 package com.smartpark.modules.finance.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.finance.service.FinanceSettlementService;
 
 import com.smartpark.modules.finance.dto.request.SettlePartnerRequest;
@@ -34,7 +36,7 @@ public class ControlFinanceController {
     public ResponseEntity<SettlementItemDto> settlePartnerLot(
             @PathVariable UUID lotId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @RequestBody(required = false) SettlePartnerRequest request) {
+            @Valid @RequestBody(required = false) SettlePartnerRequest request) {
         return ResponseEntity.ok(financeSettlementService.settlePartnerLot(lotId, request, idempotencyKey));
     }
 }

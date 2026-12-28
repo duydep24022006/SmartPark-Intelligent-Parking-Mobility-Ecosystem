@@ -1,5 +1,7 @@
 package com.smartpark.modules.lot.controller;
 
+import jakarta.validation.Valid;
+
 import com.smartpark.modules.lot.service.ControlOperationsService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -46,7 +48,7 @@ public class ControlOperationsController {
     @PatchMapping("/postpaid/{userId}")
     public ResponseEntity<ControlOperationsService.PostpaidAccountDto> updatePostpaid(
             @PathVariable UUID userId,
-            @RequestBody ControlOperationsService.UpdatePostpaidRequest request) {
+            @Valid @RequestBody ControlOperationsService.UpdatePostpaidRequest request) {
         return ResponseEntity.ok(operationsService.updatePostpaidAccount(userId, request));
     }
 
@@ -68,7 +70,7 @@ public class ControlOperationsController {
     @PatchMapping("/partners/{lotId}/status")
     public ResponseEntity<ControlOperationsService.PartnerSummaryDto> updatePartnerStatus(
             @PathVariable UUID lotId,
-            @RequestBody ControlOperationsService.UpdatePartnerStatusRequest request) {
+            @Valid @RequestBody ControlOperationsService.UpdatePartnerStatusRequest request) {
         return ResponseEntity.ok(operationsService.updatePartnerStatus(lotId, request));
     }
 
@@ -80,7 +82,7 @@ public class ControlOperationsController {
     @PatchMapping("/kyc-vehicles/{vehicleId}")
     public ResponseEntity<ControlOperationsService.KycVehicleItemDto> reviewKycVehicle(
             @PathVariable UUID vehicleId,
-            @RequestBody ControlOperationsService.ReviewKycRequest request) {
+            @Valid @RequestBody ControlOperationsService.ReviewKycRequest request) {
         return ResponseEntity.ok(operationsService.reviewKycVehicle(vehicleId, request));
     }
 
@@ -91,7 +93,7 @@ public class ControlOperationsController {
 
     @org.springframework.web.bind.annotation.PostMapping("/settings/maintenance")
     public ResponseEntity<ControlOperationsService.MaintenanceStateDto> toggleMaintenance(
-            @RequestBody ControlOperationsService.ToggleMaintenanceRequest request) {
+            @Valid @RequestBody ControlOperationsService.ToggleMaintenanceRequest request) {
         return ResponseEntity.ok(operationsService.toggleMaintenance(request));
     }
 }

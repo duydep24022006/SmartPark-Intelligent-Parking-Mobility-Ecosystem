@@ -6,6 +6,7 @@ import com.smartpark.common.domain.PortalType;
 import com.smartpark.common.security.JwtService;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TokenHasher;
+import com.smartpark.config.SandboxSecurityProperties;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.identity.dto.AuthDtos;
 import com.smartpark.modules.identity.entity.AuthSessionEntity;
@@ -14,6 +15,8 @@ import com.smartpark.modules.identity.entity.UserRoleEntity;
 import com.smartpark.modules.identity.repository.AuthSessionRepository;
 import com.smartpark.modules.identity.repository.UserRepository;
 import com.smartpark.modules.identity.repository.UserRoleRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +47,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final AuditService auditService;
     private final Clock clock;
+    private final boolean sandboxStaticTwoFaAllowed;
 
     public AuthService(UserRepository userRepository,
                        UserRoleRepository userRoleRepository,
@@ -52,6 +56,20 @@ public class AuthService {
                        JwtService jwtService,
                        AuditService auditService,
                        Clock clock) {
+        this(userRepository, userRoleRepository, authSessionRepository, passwordEncoder, jwtService, auditService, clock,
+                new SandboxSecurityProperties(true, false), null);
+    }
+
+    @Autowired
+    public AuthService(UserRepository userRepository,
+                       UserRoleRepository userRoleRepository,
+                       AuthSessionRepository authSessionRepository,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       AuditService auditService,
+                       Clock clock,
+                       SandboxSecurityProperties sandboxProperties,
+                       Environment environment) {
         this.userRepository = userRepository;
         this.userRoleRepository = userRoleRepository;
         this.authSessionRepository = authSessionRepository;
@@ -59,6 +77,7 @@ public class AuthService {
         this.jwtService = jwtService;
         this.auditService = auditService;
         this.clock = clock;
+        this.sandboxStaticTwoFaAllowed = sandboxProperties != null && sandboxProperties.isSandboxAllowed(environment);
     }
 
     public record LoginResult(AuthDtos.AuthTokenResponse response, String rawRefreshToken) {
@@ -96,7 +115,11 @@ public class AuthService {
         }
 
         // SRS FR-M1-06 / BE-03: Control portal requires 2FA; invalid TOTP attempts count toward 5-attempt lockout
+        // TODO(SEC-2FA-PROD): Replace sandbox static BCrypt 2FA check with RFC 6238 dynamic TOTP (AES-GCM secret + +-30s window + replay guard) for production.
         if (request.portal() == PortalType.CONTROL) {
+            if (!sandboxStaticTwoFaAllowed) {
+                throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Môi trường production yêu cầu xác thực TOTP động chuẩn RFC 6238");
+            }
             if (!user.isTwoFaEnabled() || user.getTwoFaSecretHash() == null) {
                 throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Tài khoản quản trị bắt buộc kích hoạt xác thực 2 bước (2FA)");
             }

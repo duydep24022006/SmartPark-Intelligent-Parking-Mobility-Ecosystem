@@ -2,8 +2,17 @@ spring:
   datasource:
     password: ${SPRING_DATASOURCE_PASSWORD:smartpark_dev_change_me}
 
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
 smartpark:
   security:
+    sandbox:
+      enabled: true
+      swagger-enabled: true
     jwt:
       secret: ${SMARTPARK_JWT_SECRET:smartpark-local-dev-only-jwt-secret-key-at-least-32-bytes}
       refresh-cookie-secure: false

@@ -1,4 +1,6 @@
 package com.smartpark.modules.marketing.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.marketing.service.MarketingLoyaltyService;
 
 import com.smartpark.modules.marketing.dto.request.CreateCampaignRequest;
@@ -32,14 +34,14 @@ public class ControlMarketingController {
     }
 
     @PostMapping("/campaigns")
-    public ResponseEntity<CampaignDto> createCampaign(@RequestBody CreateCampaignRequest request) {
+    public ResponseEntity<CampaignDto> createCampaign(@Valid @RequestBody CreateCampaignRequest request) {
         return ResponseEntity.ok(marketingLoyaltyService.createCampaign(request));
     }
 
     @PatchMapping("/campaigns/{promoId}")
     public ResponseEntity<CampaignDto> updateCampaign(
             @PathVariable UUID promoId,
-            @RequestBody UpdateCampaignRequest request) {
+            @Valid @RequestBody UpdateCampaignRequest request) {
         return ResponseEntity.ok(marketingLoyaltyService.updateCampaign(promoId, request));
     }
 }

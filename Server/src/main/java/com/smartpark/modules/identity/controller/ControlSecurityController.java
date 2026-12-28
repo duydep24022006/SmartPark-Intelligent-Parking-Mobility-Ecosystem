@@ -1,4 +1,6 @@
 package com.smartpark.modules.identity.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.identity.service.SecuritySessionService;
 
 import com.smartpark.modules.identity.dto.request.RevokeSessionRequest;
@@ -33,7 +35,7 @@ public class ControlSecurityController {
     @PostMapping("/sessions/{sessionId}/revoke")
     public ResponseEntity<RevokeSessionResponse> revokeAuthSession(
             @PathVariable UUID sessionId,
-            @RequestBody(required = false) RevokeSessionRequest request) {
+            @Valid @RequestBody(required = false) RevokeSessionRequest request) {
         return ResponseEntity.ok(securitySessionService.revokeAuthSession(sessionId, request));
     }
 }

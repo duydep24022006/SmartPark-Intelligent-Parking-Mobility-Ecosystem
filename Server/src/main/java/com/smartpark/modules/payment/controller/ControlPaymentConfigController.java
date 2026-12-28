@@ -1,4 +1,6 @@
 package com.smartpark.modules.payment.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.payment.service.PaymentConfigurationService;
 
 import com.smartpark.modules.payment.dto.request.UpdatePaymentConfigRequest;
@@ -31,7 +33,7 @@ public class ControlPaymentConfigController {
     @PutMapping("/config")
     public ResponseEntity<PaymentConfigDto> updatePaymentConfig(
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
-            @RequestBody UpdatePaymentConfigRequest request) {
+            @Valid @RequestBody UpdatePaymentConfigRequest request) {
         PaymentConfigDto cfg = paymentConfigurationService.updatePaymentConfig(
                 request,
                 ControlHttpHeaderSupport.parseOptionalVersion(ifMatch)

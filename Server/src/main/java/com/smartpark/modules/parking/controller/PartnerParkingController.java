@@ -1,5 +1,7 @@
 package com.smartpark.modules.parking.controller;
 
+import jakarta.validation.Valid;
+
 import com.smartpark.modules.parking.dto.request.GateExitRequest;
 import com.smartpark.modules.parking.dto.request.GatePayRequest;
 import com.smartpark.modules.parking.service.PartnerParkingService;
@@ -40,7 +42,7 @@ public class PartnerParkingController {
     @PostMapping("/{lotId}/sessions/entry")
     public ResponseEntity<PartnerParkingService.PartnerSessionDto> recordEntry(
             @PathVariable UUID lotId,
-            @RequestBody PartnerParkingService.RecordEntryRequest request) {
+            @Valid @RequestBody PartnerParkingService.RecordEntryRequest request) {
         return ResponseEntity.ok(partnerParkingService.recordEntry(lotId, request));
     }
 
@@ -48,7 +50,7 @@ public class PartnerParkingController {
     public ResponseEntity<PartnerParkingService.PartnerSessionDto> markPaid(
             @PathVariable UUID lotId,
             @PathVariable UUID sessionId,
-            @RequestBody(required = false) GatePayRequest request) {
+            @Valid @RequestBody(required = false) GatePayRequest request) {
         return ResponseEntity.ok(partnerParkingService.markSessionPaid(lotId, sessionId, request));
     }
 
@@ -56,7 +58,7 @@ public class PartnerParkingController {
     public ResponseEntity<PartnerParkingService.PartnerSessionDto> confirmExit(
             @PathVariable UUID lotId,
             @PathVariable UUID sessionId,
-            @RequestBody(required = false) GateExitRequest request) {
+            @Valid @RequestBody(required = false) GateExitRequest request) {
         return ResponseEntity.ok(partnerParkingService.confirmSessionExit(lotId, sessionId, request));
     }
 }

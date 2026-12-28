@@ -1,4 +1,6 @@
 package com.smartpark.modules.identity.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.identity.service.PartnerStaffService;
 
 import com.smartpark.modules.identity.dto.request.CreateStaffRequest;
@@ -34,7 +36,7 @@ public class PartnerStaffController {
     @PostMapping
     public ResponseEntity<StaffMemberDto> createStaff(
             @PathVariable UUID lotId,
-            @RequestBody CreateStaffRequest request) {
+            @Valid @RequestBody CreateStaffRequest request) {
         return ResponseEntity.ok(staffService.createStaff(lotId, request));
     }
 
@@ -42,7 +44,7 @@ public class PartnerStaffController {
     public ResponseEntity<StaffMemberDto> updateStaffStatus(
             @PathVariable UUID lotId,
             @PathVariable UUID roleGrantId,
-            @RequestBody UpdateStaffStatusRequest request) {
+            @Valid @RequestBody UpdateStaffStatusRequest request) {
         return ResponseEntity.ok(staffService.updateStaffStatus(lotId, roleGrantId, request));
     }
 }

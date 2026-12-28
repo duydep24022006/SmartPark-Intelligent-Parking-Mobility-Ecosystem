@@ -1,12 +1,19 @@
 package com.smartpark.modules.lot.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartpark.common.api.ApiException;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +42,7 @@ public class ControlOperationsService {
     private final TenantAuthorizationService tenantAuthorizationService;
     private final ParkingOccupancyQueryPort occupancyQueryPort;
     private final AuditService auditService;
+    private final ObjectMapper objectMapper;
     private final Clock clock;
 
     public ControlOperationsService(JdbcTemplate jdbcTemplate,
@@ -42,10 +50,21 @@ public class ControlOperationsService {
                                     ParkingOccupancyQueryPort occupancyQueryPort,
                                     AuditService auditService,
                                     Clock clock) {
+        this(jdbcTemplate, tenantAuthorizationService, occupancyQueryPort, auditService, new ObjectMapper(), clock);
+    }
+
+    @Autowired
+    public ControlOperationsService(JdbcTemplate jdbcTemplate,
+                                    TenantAuthorizationService tenantAuthorizationService,
+                                    ParkingOccupancyQueryPort occupancyQueryPort,
+                                    AuditService auditService,
+                                    ObjectMapper objectMapper,
+                                    Clock clock) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantAuthorizationService = tenantAuthorizationService;
         this.occupancyQueryPort = occupancyQueryPort;
         this.auditService = auditService;
+        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.clock = clock;
     }
 
@@ -101,8 +120,12 @@ public class ControlOperationsService {
     }
 
     public record UpdatePostpaidRequest(
+            @Min(value = 0, message = "Hạn mức ví trả sau không được âm")
+            @Max(value = 100_000_000, message = "Hạn mức ví trả sau tối đa 100.000.000đ")
             Long creditLimit,
+            @Size(max = 30, message = "Trạng thái ví trả sau tối đa 30 ký tự")
             String creditStatus,
+            @Size(max = 500, message = "Lý do điều chỉnh tối đa 500 ký tự")
             String reason
     ) {
     }
@@ -145,7 +168,13 @@ public class ControlOperationsService {
     ) {
     }
 
-    public record UpdatePartnerStatusRequest(String status, String reason) {
+    public record UpdatePartnerStatusRequest(
+            @NotBlank(message = "Trạng thái đối tác không được để trống")
+            @Size(max = 30, message = "Trạng thái đối tác tối đa 30 ký tự")
+            String status,
+            @Size(max = 500, message = "Lý do cập nhật tối đa 500 ký tự")
+            String reason
+    ) {
     }
 
     public record KycVehicleItemDto(
@@ -159,7 +188,13 @@ public class ControlOperationsService {
     ) {
     }
 
-    public record ReviewKycRequest(String decision, String reason) {
+    public record ReviewKycRequest(
+            @NotBlank(message = "Quyết định duyệt KYC không được để trống")
+            @Size(max = 30, message = "Quyết định duyệt KYC tối đa 30 ký tự")
+            String decision,
+            @Size(max = 500, message = "Ghi chú KYC tối đa 500 ký tự")
+            String reason
+    ) {
     }
 
     public record MaintenanceStateDto(
@@ -170,7 +205,11 @@ public class ControlOperationsService {
     ) {
     }
 
-    public record ToggleMaintenanceRequest(boolean enabled, String reason) {
+    public record ToggleMaintenanceRequest(
+            boolean enabled,
+            @Size(max = 500, message = "Lý do bảo trì tối đa 500 ký tự")
+            String reason
+    ) {
     }
 
     @Transactional(readOnly = true)
@@ -543,7 +582,12 @@ public class ControlOperationsService {
         String reason = (request.reason() == null || request.reason().isBlank())
                 ? (request.enabled() ? "Bật chế độ bảo trì toàn hệ thống" : "Tắt chế độ bảo trì toàn hệ thống")
                 : request.reason().trim();
-        String jsonValue = "{\"enabled\":" + request.enabled() + ",\"reason\":\"" + reason.replace("\"", "'") + "\"}";
+        String jsonValue;
+        try {
+            jsonValue = objectMapper.writeValueAsString(Map.of("enabled", request.enabled(), "reason", reason));
+        } catch (JsonProcessingException ex) {
+            throw new ApiException(ErrorCode.INTERNAL_ERROR, "Không thể mã hóa cấu hình bảo trì hệ thống");
+        }
 
         jdbcTemplate.update("""
                 INSERT INTO system_settings (key, version, value, effective_at, changed_by)

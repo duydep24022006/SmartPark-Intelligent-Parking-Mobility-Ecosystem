@@ -1,4 +1,6 @@
 package com.smartpark.modules.finance.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.finance.service.PartnerFinanceService;
 
 import com.smartpark.modules.finance.dto.request.AssistedTopupRequest;
@@ -34,7 +36,7 @@ public class PartnerFinanceController {
     public ResponseEntity<AssistedTopupResponse> assistedTopup(
             @PathVariable UUID lotId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @RequestBody AssistedTopupRequest request) {
+            @Valid @RequestBody AssistedTopupRequest request) {
         return ResponseEntity.ok(financeService.assistedTopup(lotId, request, idempotencyKey));
     }
 }

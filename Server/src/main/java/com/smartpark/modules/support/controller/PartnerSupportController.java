@@ -1,4 +1,6 @@
 package com.smartpark.modules.support.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.support.service.PartnerSupportService;
 
 import com.smartpark.modules.support.dto.request.CreatePartnerSupportTicketRequest;
@@ -32,7 +34,7 @@ public class PartnerSupportController {
     @PostMapping
     public ResponseEntity<PartnerSupportTicketDto> createTicket(
             @PathVariable UUID lotId,
-            @RequestBody CreatePartnerSupportTicketRequest request) {
+            @Valid @RequestBody CreatePartnerSupportTicketRequest request) {
         return ResponseEntity.ok(supportService.createTicket(lotId, request));
     }
 }

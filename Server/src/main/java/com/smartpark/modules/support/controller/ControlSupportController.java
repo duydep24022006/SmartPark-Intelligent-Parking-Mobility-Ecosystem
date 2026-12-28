@@ -1,4 +1,6 @@
 package com.smartpark.modules.support.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.support.service.SupportDisputeService;
 
 import com.smartpark.modules.support.dto.request.CreateDisputeRequest;
@@ -32,14 +34,14 @@ public class ControlSupportController {
     }
 
     @PostMapping
-    public ResponseEntity<DisputeTicketDto> createDispute(@RequestBody CreateDisputeRequest request) {
+    public ResponseEntity<DisputeTicketDto> createDispute(@Valid @RequestBody CreateDisputeRequest request) {
         return ResponseEntity.ok(supportDisputeService.createDispute(request));
     }
 
     @PatchMapping("/{ticketId}")
     public ResponseEntity<DisputeTicketDto> updateDispute(
             @PathVariable UUID ticketId,
-            @RequestBody UpdateDisputeRequest request) {
+            @Valid @RequestBody UpdateDisputeRequest request) {
         return ResponseEntity.ok(supportDisputeService.updateDispute(ticketId, request));
     }
 }

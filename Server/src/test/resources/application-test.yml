@@ -9,8 +9,17 @@ spring:
   flyway:
     enabled: true
 
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
 smartpark:
   security:
+    sandbox:
+      enabled: true
+      swagger-enabled: true
     jwt:
       secret: smartpark-automated-test-jwt-secret-key-256-bits-minimum-len
       access-ttl-seconds: 600

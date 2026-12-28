@@ -1,4 +1,6 @@
 package com.smartpark.modules.monitoring.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.monitoring.service.DeviceMonitoringService;
 
 import com.smartpark.modules.monitoring.dto.request.DeviceActionRequest;
@@ -33,14 +35,14 @@ public class ControlMonitoringController {
     @PostMapping("/devices/{deviceId}/action")
     public ResponseEntity<MonitoringDeviceDto> performDeviceAction(
             @PathVariable UUID deviceId,
-            @RequestBody DeviceActionRequest request) {
+            @Valid @RequestBody DeviceActionRequest request) {
         return ResponseEntity.ok(deviceMonitoringService.performDeviceAction(deviceId, request));
     }
 
     @PostMapping("/devices/{deviceId}/heartbeat")
     public ResponseEntity<MonitoringDeviceDto> recordDeviceHeartbeat(
             @PathVariable UUID deviceId,
-            @RequestBody DeviceHeartbeatRequest request) {
+            @Valid @RequestBody DeviceHeartbeatRequest request) {
         return ResponseEntity.ok(deviceMonitoringService.recordDeviceHeartbeat(deviceId, request));
     }
 }

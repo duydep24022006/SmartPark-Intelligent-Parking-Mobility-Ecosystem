@@ -36,6 +36,7 @@ public final class AuthDtos {
     }
 
     public record RefreshRequest(
+            @Size(max = 512, message = "Refresh token tối đa 512 ký tự")
             String refreshToken,
             @Size(max = 120, message = "Tên thiết bị tối đa 120 ký tự")
             String deviceLabel

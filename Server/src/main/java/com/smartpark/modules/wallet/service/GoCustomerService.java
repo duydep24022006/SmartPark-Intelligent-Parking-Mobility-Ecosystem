@@ -6,6 +6,7 @@ import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.common.security.TokenHasher;
+import com.smartpark.config.SandboxSecurityProperties;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
 import com.smartpark.modules.wallet.dto.request.AddVehicleRequest;
@@ -21,11 +22,12 @@ import com.smartpark.modules.wallet.dto.response.SmartPassQrResponse;
 import com.smartpark.modules.wallet.dto.response.VehicleItemDto;
 import com.smartpark.modules.wallet.dto.response.WalletSummaryDto;
 import com.smartpark.modules.wallet.dto.response.WalletTxnDto;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -42,7 +44,6 @@ import java.util.UUID;
 @Service
 public class GoCustomerService {
 
-    private static final SecureRandom QR_RANDOM = new SecureRandom();
     private static final int SMARTPASS_QR_TTL_SECONDS = 60;
 
     private final JdbcTemplate jdbcTemplate;
@@ -50,17 +51,31 @@ public class GoCustomerService {
     private final ParkingOccupancyQueryPort occupancyQueryPort;
     private final AuditService auditService;
     private final Clock clock;
+    private final boolean sandboxTopupAllowed;
 
     public GoCustomerService(JdbcTemplate jdbcTemplate,
                              TenantAuthorizationService tenantAuthorizationService,
                              ParkingOccupancyQueryPort occupancyQueryPort,
                              AuditService auditService,
                              Clock clock) {
+        this(jdbcTemplate, tenantAuthorizationService, occupancyQueryPort, auditService, clock,
+                new SandboxSecurityProperties(true, false), null);
+    }
+
+    @Autowired
+    public GoCustomerService(JdbcTemplate jdbcTemplate,
+                             TenantAuthorizationService tenantAuthorizationService,
+                             ParkingOccupancyQueryPort occupancyQueryPort,
+                             AuditService auditService,
+                             Clock clock,
+                             SandboxSecurityProperties sandboxProperties,
+                             Environment environment) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantAuthorizationService = tenantAuthorizationService;
         this.occupancyQueryPort = occupancyQueryPort;
         this.auditService = auditService;
         this.clock = clock;
+        this.sandboxTopupAllowed = sandboxProperties != null && sandboxProperties.isSandboxAllowed(environment);
     }
 
     @Transactional(readOnly = true)
@@ -177,6 +192,12 @@ public class GoCustomerService {
     @Transactional
     public GoDashboardResponse topupWallet(TopupWalletRequest request, String idempotencyKey) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
+        if (!sandboxTopupAllowed) {
+            throw new ApiException(
+                    ErrorCode.FORBIDDEN,
+                    "Nạp tiền trực tiếp không qua xác thực webhook cổng thanh toán chỉ khả dụng ở môi trường dev/test sandbox"
+            );
+        }
         if (request == null || request.amount() < 10_000L || request.amount() > 50_000_000L) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số tiền nạp ví phải từ 10.000đ đến 50.000.000đ");
         }
@@ -640,7 +661,7 @@ public class GoCustomerService {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         Instant now = clock.instant();
         Instant expiresAt = now.plusSeconds(SMARTPASS_QR_TTL_SECONDS);
-        String rawToken = "SP-QR-" + (10000000 + QR_RANDOM.nextInt(90000000));
+        String rawToken = "SP-QR-" + TokenHasher.generateOpaqueToken();
         String tokenHash = TokenHasher.sha256Hex(rawToken);
 
         jdbcTemplate.update("""

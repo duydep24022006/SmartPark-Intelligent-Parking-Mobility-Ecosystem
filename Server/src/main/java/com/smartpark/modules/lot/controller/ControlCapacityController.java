@@ -1,4 +1,6 @@
 package com.smartpark.modules.lot.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.lot.service.CapacityManagementService;
 
 import com.smartpark.modules.lot.dto.request.AdjustCapacityRequest;
@@ -33,7 +35,7 @@ public class ControlCapacityController {
     @PatchMapping("/{lotId}/capacity")
     public ResponseEntity<AdjustCapacityResponse> adjustLotCapacity(
             @PathVariable UUID lotId,
-            @RequestBody AdjustCapacityRequest request) {
+            @Valid @RequestBody AdjustCapacityRequest request) {
         return ResponseEntity.ok(capacityManagementService.adjustLotCapacity(lotId, request));
     }
 }

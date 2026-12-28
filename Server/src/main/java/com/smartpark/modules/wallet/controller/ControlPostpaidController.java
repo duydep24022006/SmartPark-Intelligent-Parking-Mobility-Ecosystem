@@ -1,4 +1,6 @@
 package com.smartpark.modules.wallet.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.wallet.service.PostpaidManagementService;
 
 import com.smartpark.modules.wallet.dto.request.PostpaidRemindRequest;
@@ -28,7 +30,7 @@ public class ControlPostpaidController {
     @PostMapping("/{userId}/remind")
     public ResponseEntity<PostpaidRemindResponse> sendPostpaidReminder(
             @PathVariable UUID userId,
-            @RequestBody(required = false) PostpaidRemindRequest request) {
+            @Valid @RequestBody(required = false) PostpaidRemindRequest request) {
         return ResponseEntity.ok(postpaidManagementService.sendPostpaidReminder(userId, request));
     }
 

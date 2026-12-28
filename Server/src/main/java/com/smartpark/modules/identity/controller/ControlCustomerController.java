@@ -1,4 +1,6 @@
 package com.smartpark.modules.identity.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.identity.service.CustomerManagementService;
 
 import com.smartpark.modules.identity.dto.request.UpdateCustomerStatusRequest;
@@ -25,7 +27,7 @@ public class ControlCustomerController {
     @PatchMapping("/{userId}/status")
     public ResponseEntity<UpdateCustomerStatusResponse> updateCustomerStatus(
             @PathVariable UUID userId,
-            @RequestBody UpdateCustomerStatusRequest request) {
+            @Valid @RequestBody UpdateCustomerStatusRequest request) {
         return ResponseEntity.ok(customerManagementService.updateCustomerStatus(userId, request));
     }
 }

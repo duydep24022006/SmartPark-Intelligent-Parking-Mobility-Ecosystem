@@ -1,4 +1,6 @@
 package com.smartpark.modules.residential.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.residential.service.PartnerResidentService;
 
 import com.smartpark.modules.residential.dto.request.CreateResidentRequest;
@@ -32,7 +34,7 @@ public class PartnerResidentController {
     @PostMapping
     public ResponseEntity<ResidentRoomDto> createResident(
             @PathVariable UUID lotId,
-            @RequestBody CreateResidentRequest request) {
+            @Valid @RequestBody CreateResidentRequest request) {
         return ResponseEntity.ok(residentService.createResident(lotId, request));
     }
 

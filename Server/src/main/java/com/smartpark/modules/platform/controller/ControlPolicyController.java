@@ -1,4 +1,6 @@
 package com.smartpark.modules.platform.controller;
+
+import jakarta.validation.Valid;
 import com.smartpark.modules.platform.service.PlatformPolicyService;
 
 import com.smartpark.modules.platform.dto.request.UpdatePlatformPoliciesRequest;
@@ -31,7 +33,7 @@ public class ControlPolicyController {
     @PutMapping("/policies")
     public ResponseEntity<PlatformPoliciesDto> updatePlatformPolicies(
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
-            @RequestBody UpdatePlatformPoliciesRequest request) {
+            @Valid @RequestBody UpdatePlatformPoliciesRequest request) {
         PlatformPoliciesDto dto = platformPolicyService.updatePlatformPolicies(
                 request,
                 ControlHttpHeaderSupport.parseOptionalVersion(ifMatch)
