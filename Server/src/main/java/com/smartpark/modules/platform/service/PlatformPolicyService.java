@@ -10,8 +10,11 @@ import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.platform.dto.response.PlatformPoliciesDto;
 import com.smartpark.modules.platform.dto.request.UpdatePlatformPoliciesRequest;
+import com.smartpark.config.CacheConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +66,7 @@ public class PlatformPolicyService {
         return loadCurrentPoliciesInternal();
     }
 
+    @Cacheable(cacheNames = CacheConfig.CACHE_PLATFORM_POLICIES, key = "'current'")
     @Transactional(readOnly = true)
     public PlatformPoliciesDto loadCurrentPoliciesInternal() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
@@ -107,6 +111,7 @@ public class PlatformPolicyService {
         }
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PLATFORM_POLICIES, allEntries = true)
     @Transactional
     public PlatformPoliciesDto updatePlatformPolicies(UpdatePlatformPoliciesRequest request, Integer ifMatchVersion) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN);

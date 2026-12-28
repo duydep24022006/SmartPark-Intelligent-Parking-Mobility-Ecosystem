@@ -280,6 +280,7 @@ public class ControlOperationsService {
                 FROM wallets w
                 JOIN users u ON u.id = w.user_id
                 ORDER BY w.credit_used DESC, u.smart_id ASC
+                LIMIT 200
                 """, (rs, rowNum) -> {
             Instant dueAt = toInstant(rs.getTimestamp("credit_due_at"));
             long creditUsed = rs.getLong("credit_used");
@@ -415,6 +416,7 @@ public class ControlOperationsService {
                 JOIN user_roles ur ON ur.user_id = u.id AND ur.role IN ('DRIVER', 'GUEST') AND ur.status = 'ACTIVE'
                 LEFT JOIN wallets w ON w.user_id = u.id
                 ORDER BY u.smart_id ASC
+                LIMIT 200
                 """, (rs, rowNum) -> new CustomerSummaryDto(
                 UUID.fromString(rs.getString("id")),
                 rs.getString("smart_id"),
@@ -498,6 +500,7 @@ public class ControlOperationsService {
                 JOIN users u ON u.id = v.owner_user_id
                 WHERE v.deleted_at IS NULL
                 ORDER BY v.is_verified ASC, v.created_at DESC
+                LIMIT 200
                 """, (rs, rowNum) -> {
             boolean verified = rs.getBoolean("is_verified");
             return new KycVehicleItemDto(
