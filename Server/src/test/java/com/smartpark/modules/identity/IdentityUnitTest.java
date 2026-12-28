@@ -12,7 +12,7 @@ import com.smartpark.common.security.TokenHasher;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.identity.controller.AuthController;
 import com.smartpark.modules.identity.dto.AuthDtos;
-import com.smartpark.modules.identity.api.ControlOverviewController;
+import com.smartpark.modules.platform.controller.ControlOverviewController;
 import com.smartpark.modules.identity.controller.GoProfileController;
 import com.smartpark.modules.identity.service.AuthService;
 import com.smartpark.modules.identity.service.AuthSessionVerifierImpl;

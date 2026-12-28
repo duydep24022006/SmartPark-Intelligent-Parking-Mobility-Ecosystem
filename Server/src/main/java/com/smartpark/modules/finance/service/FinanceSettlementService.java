@@ -1,6 +1,6 @@
 package com.smartpark.modules.finance.service;
 
-import com.smartpark.modules.control.policy.PlatformPolicyService;
+import com.smartpark.modules.platform.service.PlatformPolicyService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
