@@ -11,6 +11,8 @@ import com.smartpark.modules.lot.entity.LotCapabilityEntity;
 import com.smartpark.modules.lot.entity.LotEntity;
 import com.smartpark.modules.lot.repository.LotCapabilityRepository;
 import com.smartpark.modules.lot.repository.LotRepository;
+import com.smartpark.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -100,6 +102,7 @@ public class LotCapabilityGovernanceService {
         return loadCapabilitiesResponse(lotId);
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
     @Transactional
     public PartnerWorkspaceDtos.LotCapabilitiesResponse updatePartnerCapabilities(
             UUID lotId,
@@ -115,6 +118,7 @@ public class LotCapabilityGovernanceService {
         return loadCapabilitiesResponse(lotId);
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
     @Transactional
     public PartnerWorkspaceDtos.LotCapabilitiesResponse updatePlatformLotCapabilities(
             UUID lotId,

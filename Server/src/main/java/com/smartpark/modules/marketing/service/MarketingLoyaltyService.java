@@ -65,6 +65,7 @@ public class MarketingLoyaltyService {
                        (SELECT COUNT(*) FROM user_vouchers uv WHERE uv.promotion_id = p.id AND uv.status = 'REDEEMED') AS redeemed_cnt
                 FROM promotions p
                 ORDER BY p.active DESC, p.created_at DESC
+                LIMIT 50
                 """,
                 (rs, rowNum) -> new CampaignDto(
                         (UUID) rs.getObject("id"),
@@ -88,6 +89,7 @@ public class MarketingLoyaltyService {
                 FROM loyalty_accounts la
                 JOIN users u ON u.id = la.user_id
                 ORDER BY la.lifetime_points DESC
+                LIMIT 50
                 """,
                 (rs, rowNum) -> new LoyaltyMemberDto(
                         (UUID) rs.getObject("id"),
@@ -98,12 +100,23 @@ public class MarketingLoyaltyService {
                         rs.getInt("lifetime_points")
                 )
         );
-        long activeCount = campaigns.stream().filter(CampaignDto::active).count();
-        long goldPlus = members.stream().filter(m -> Set.of("GOLD", "PLATINUM", "DIAMOND").contains(m.tier())).count();
-        long totalPoints = members.stream().mapToLong(LoyaltyMemberDto::pointsBalance).sum();
-        Long vouchers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user_vouchers", Long.class);
 
-        return new MarketingOverviewDto(activeCount, goldPlus, totalPoints, vouchers == null ? 0 : vouchers, campaigns, members);
+        // Compute KPIs directly in PostgreSQL instead of loading all loyalty_accounts & promotions into JVM memory
+        Map<String, Object> kpiRow = jdbcTemplate.queryForMap(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM promotions WHERE active = TRUE) AS active_count,
+                    (SELECT COUNT(*) FROM loyalty_accounts WHERE tier IN ('GOLD', 'PLATINUM', 'DIAMOND')) AS gold_plus,
+                    (SELECT COALESCE(SUM(points_balance), 0) FROM loyalty_accounts) AS total_points,
+                    (SELECT COUNT(*) FROM user_vouchers) AS total_vouchers
+                """
+        );
+        long activeCount = ((Number) kpiRow.get("active_count")).longValue();
+        long goldPlus = ((Number) kpiRow.get("gold_plus")).longValue();
+        long totalPoints = ((Number) kpiRow.get("total_points")).longValue();
+        long vouchers = ((Number) kpiRow.get("total_vouchers")).longValue();
+
+        return new MarketingOverviewDto(activeCount, goldPlus, totalPoints, vouchers, campaigns, members);
     }
 
     @Transactional

@@ -11,6 +11,8 @@ import com.smartpark.modules.lot.dto.request.AdjustCapacityRequest;
 import com.smartpark.modules.lot.dto.response.AdjustCapacityResponse;
 import com.smartpark.modules.lot.dto.request.VehicleCapacityAdjustment;
 import com.smartpark.modules.lot.dto.response.VehicleCapacityItem;
+import com.smartpark.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,6 +59,7 @@ public class CapacityManagementService {
         return buildItems(lotId, rows);
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
     @Transactional
     public AdjustCapacityResponse adjustLotCapacity(UUID lotId, AdjustCapacityRequest request) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN);

@@ -12,8 +12,13 @@ import com.smartpark.modules.payment.dto.response.PaymentConfigDto;
 import com.smartpark.modules.payment.dto.common.PaymentGatewayConfig;
 import com.smartpark.modules.payment.dto.common.TopupDenominationConfig;
 import com.smartpark.modules.payment.dto.request.UpdatePaymentConfigRequest;
+import com.smartpark.config.CacheConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,6 +52,7 @@ public class PaymentConfigurationService {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private CacheManager cacheManager;
 
     public PaymentConfigurationService(JdbcTemplate jdbcTemplate,
                                        TenantAuthorizationService tenantAuthorizationService,
@@ -60,9 +66,29 @@ public class PaymentConfigurationService {
         this.clock = clock;
     }
 
+    @Autowired(required = false)
+    public void setCacheManager(CacheManager cacheManager) {
+        this.cacheManager = cacheManager;
+    }
+
     @Transactional(readOnly = true)
     public PaymentConfigDto getPaymentConfig() {
         tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN, RoleName.SYS_ACCOUNTANT, RoleName.SYS_SUPPORT);
+        Cache cache = cacheManager != null ? cacheManager.getCache(CacheConfig.CACHE_PAYMENT_CONFIG) : null;
+        if (cache != null) {
+            PaymentConfigDto cached = cache.get("current", PaymentConfigDto.class);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        PaymentConfigDto loaded = loadPaymentConfigFromDb();
+        if (cache != null) {
+            cache.put("current", loaded);
+        }
+        return loaded;
+    }
+
+    private PaymentConfigDto loadPaymentConfigFromDb() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT version, value::text AS val, effective_at FROM system_settings WHERE key = ? ORDER BY version DESC LIMIT 1",
                 SETTING_KEY
@@ -94,6 +120,7 @@ public class PaymentConfigurationService {
         }
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PAYMENT_CONFIG, allEntries = true)
     @Transactional
     public PaymentConfigDto updatePaymentConfig(UpdatePaymentConfigRequest request, Integer ifMatchVersion) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN);

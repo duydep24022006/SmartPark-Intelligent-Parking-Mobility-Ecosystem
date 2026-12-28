@@ -65,7 +65,7 @@ public class SupportDisputeService {
                 JOIN users u ON u.id = st.user_id
                 LEFT JOIN lots l ON l.id = st.lot_id
                 ORDER BY CASE st.status WHEN 'OPEN' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'RESOLVED' THEN 3 ELSE 4 END, st.created_at DESC
-                LIMIT 200
+                LIMIT 50
                 """,
                 (rs, rowNum) -> {
                     UUID id = (UUID) rs.getObject("id");

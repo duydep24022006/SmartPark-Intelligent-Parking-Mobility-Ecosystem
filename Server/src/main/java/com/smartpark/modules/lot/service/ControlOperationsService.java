@@ -13,7 +13,10 @@ import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
+import com.smartpark.config.CacheConfig;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -212,6 +215,7 @@ public class ControlOperationsService {
     ) {
     }
 
+    @Cacheable(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, key = "'all'")
     @Transactional(readOnly = true)
     public List<LotLiveSummaryDto> listPublicLots() {
         return loadLotsWithLiveOccupancy(true);
@@ -280,7 +284,7 @@ public class ControlOperationsService {
                 FROM wallets w
                 JOIN users u ON u.id = w.user_id
                 ORDER BY w.credit_used DESC, u.smart_id ASC
-                LIMIT 200
+                LIMIT 50
                 """, (rs, rowNum) -> {
             Instant dueAt = toInstant(rs.getTimestamp("credit_due_at"));
             long creditUsed = rs.getLong("credit_used");
@@ -449,7 +453,7 @@ public class ControlOperationsService {
                 JOIN user_roles ur ON ur.user_id = u.id AND ur.role IN ('DRIVER', 'GUEST') AND ur.status = 'ACTIVE'
                 LEFT JOIN wallets w ON w.user_id = u.id
                 ORDER BY u.smart_id ASC
-                LIMIT 200
+                LIMIT 50
                 """, (rs, rowNum) -> new CustomerSummaryDto(
                 UUID.fromString(rs.getString("id")),
                 rs.getString("smart_id"),
@@ -474,6 +478,7 @@ public class ControlOperationsService {
                        COALESCE((SELECT SUM(ps.total_fee) FROM parking_sessions ps WHERE ps.lot_id = l.id AND ps.status IN ('PAID', 'COMPLETED')), 0) AS revenue
                 FROM lots l
                 ORDER BY CASE WHEN l.status = 'PENDING' THEN 0 ELSE 1 END, l.created_at ASC
+                LIMIT 50
                 """, (rs, rowNum) -> {
             String rawStatus = rs.getString("status");
             String mappedStatus = "PENDING".equals(rawStatus) ? "PENDING_APPROVAL" : rawStatus;
@@ -490,6 +495,7 @@ public class ControlOperationsService {
         });
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
     @Transactional
     public PartnerSummaryDto updatePartnerStatus(UUID lotId, UpdatePartnerStatusRequest request) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN);
@@ -562,7 +568,7 @@ public class ControlOperationsService {
                 JOIN users u ON u.id = v.owner_user_id
                 WHERE v.deleted_at IS NULL
                 ORDER BY v.is_verified ASC, v.created_at DESC
-                LIMIT 200
+                LIMIT 50
                 """, (rs, rowNum) -> {
             boolean verified = rs.getBoolean("is_verified");
             return new KycVehicleItemDto(

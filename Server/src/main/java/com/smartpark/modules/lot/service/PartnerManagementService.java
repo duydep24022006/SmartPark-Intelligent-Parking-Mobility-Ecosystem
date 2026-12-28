@@ -9,6 +9,8 @@ import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.lot.dto.request.CreatePartnerLotRequest;
 import com.smartpark.modules.lot.dto.response.CreatePartnerLotResponse;
+import com.smartpark.config.CacheConfig;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -51,6 +53,7 @@ public class PartnerManagementService {
         this.passwordEncoder = passwordEncoder;
     }
 
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
     @Transactional
     public CreatePartnerLotResponse createPartnerLot(CreatePartnerLotRequest request) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireControlRole(RoleName.SYS_ADMIN);
