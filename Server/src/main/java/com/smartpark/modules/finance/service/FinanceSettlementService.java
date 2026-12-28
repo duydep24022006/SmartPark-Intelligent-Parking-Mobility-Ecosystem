@@ -479,20 +479,36 @@ public class FinanceSettlementService {
                     settlementId, lotId, Timestamp.from(periodStart), Timestamp.from(now),
                     gross, refund, commission, netPayout, transferRef, principal.userId(), Timestamp.from(now), idemKey
             );
-            for (Map<String, Object> p : unsettledPayments) {
-                long amt = ((Number) p.get("amount")).longValue();
-                long itemComm = Math.round(amt * currentRate);
-                jdbcTemplate.update(
+            if (!unsettledPayments.isEmpty()) {
+                jdbcTemplate.batchUpdate(
                         "INSERT INTO settlement_items (settlement_id, payment_id, gross_delta, commission_delta, net_delta) VALUES (?, ?, ?, ?, ?)",
-                        settlementId, p.get("id"), amt, itemComm, amt - itemComm
+                        unsettledPayments,
+                        unsettledPayments.size(),
+                        (ps, p) -> {
+                            long amt = ((Number) p.get("amount")).longValue();
+                            long itemComm = Math.round(amt * currentRate);
+                            ps.setObject(1, settlementId);
+                            ps.setObject(2, p.get("id"));
+                            ps.setLong(3, amt);
+                            ps.setLong(4, itemComm);
+                            ps.setLong(5, amt - itemComm);
+                        }
                 );
             }
-            for (Map<String, Object> r : unsettledRefunds) {
-                long amt = ((Number) r.get("amount")).longValue();
-                long itemComm = Math.round(amt * currentRate);
-                jdbcTemplate.update(
+            if (!unsettledRefunds.isEmpty()) {
+                jdbcTemplate.batchUpdate(
                         "INSERT INTO settlement_items (settlement_id, refund_id, gross_delta, commission_delta, net_delta) VALUES (?, ?, ?, ?, ?)",
-                        settlementId, r.get("id"), -amt, -itemComm, -(amt - itemComm)
+                        unsettledRefunds,
+                        unsettledRefunds.size(),
+                        (ps, r) -> {
+                            long amt = ((Number) r.get("amount")).longValue();
+                            long itemComm = Math.round(amt * currentRate);
+                            ps.setObject(1, settlementId);
+                            ps.setObject(2, r.get("id"));
+                            ps.setLong(3, -amt);
+                            ps.setLong(4, -itemComm);
+                            ps.setLong(5, -(amt - itemComm));
+                        }
                 );
             }
         } catch (DataIntegrityViolationException ex) {

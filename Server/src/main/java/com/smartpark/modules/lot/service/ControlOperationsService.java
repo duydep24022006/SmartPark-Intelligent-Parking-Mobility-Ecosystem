@@ -370,10 +370,43 @@ public class ControlOperationsService {
                 reason
         );
 
-        return listPostpaidAccounts().stream()
-                .filter(a -> a.userId().equals(userId))
-                .findFirst()
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy ví trả sau sau cập nhật"));
+        return findPostpaidAccountByUserId(userId);
+    }
+
+    private PostpaidAccountDto findPostpaidAccountByUserId(UUID userId) {
+        Instant now = clock.instant();
+        List<PostpaidAccountDto> found = jdbcTemplate.query("""
+                SELECT w.id AS wallet_id, u.id AS user_id, u.smart_id, u.full_name, u.email,
+                       w.main_balance, w.credit_enabled, w.credit_limit, w.credit_used, w.credit_status, w.credit_due_at
+                FROM wallets w
+                JOIN users u ON u.id = w.user_id
+                WHERE u.id = ?
+                LIMIT 1
+                """, (rs, rowNum) -> {
+            Instant dueAt = toInstant(rs.getTimestamp("credit_due_at"));
+            long creditUsed = rs.getLong("credit_used");
+            long overdueDays = 0L;
+            if (creditUsed > 0 && dueAt != null && dueAt.isBefore(now)) {
+                overdueDays = Math.max(1L, ChronoUnit.DAYS.between(dueAt, now));
+            }
+            return new PostpaidAccountDto(
+                    UUID.fromString(rs.getString("user_id")),
+                    UUID.fromString(rs.getString("wallet_id")),
+                    rs.getString("smart_id"),
+                    rs.getString("full_name"),
+                    rs.getString("email"),
+                    rs.getLong("main_balance"),
+                    rs.getBoolean("credit_enabled"),
+                    rs.getLong("credit_limit"),
+                    creditUsed,
+                    overdueDays,
+                    rs.getString("credit_status")
+            );
+        }, userId);
+        if (found.isEmpty()) {
+            throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy ví trả sau sau cập nhật");
+        }
+        return found.getFirst();
     }
 
     @Transactional(readOnly = true)
@@ -488,7 +521,36 @@ public class ControlOperationsService {
                 Map.of("status", targetStatus),
                 reason
         );
-        return listPartners().stream().filter(p -> p.lotId().equals(lotId)).findFirst().orElseThrow();
+        return findPartnerSummaryByLotId(lotId);
+    }
+
+    private PartnerSummaryDto findPartnerSummaryByLotId(UUID lotId) {
+        List<PartnerSummaryDto> found = jdbcTemplate.query("""
+                SELECT l.id, l.name, l.lot_type, l.operating_mode, l.status,
+                       COALESCE((SELECT u.full_name FROM user_roles ur JOIN users u ON u.id = ur.user_id
+                                 WHERE ur.lot_id = l.id AND ur.role = 'OWNER' AND ur.status = 'ACTIVE' LIMIT 1), 'Đối tác SmartPark') AS owner_name,
+                       COALESCE((SELECT SUM(ps.total_fee) FROM parking_sessions ps WHERE ps.lot_id = l.id AND ps.status IN ('PAID', 'COMPLETED')), 0) AS revenue
+                FROM lots l
+                WHERE l.id = ?
+                LIMIT 1
+                """, (rs, rowNum) -> {
+            String rawStatus = rs.getString("status");
+            String mappedStatus = "PENDING".equals(rawStatus) ? "PENDING_APPROVAL" : rawStatus;
+            return new PartnerSummaryDto(
+                    UUID.fromString(rs.getString("id")),
+                    rs.getString("name"),
+                    rs.getString("owner_name"),
+                    rs.getString("lot_type"),
+                    rs.getString("operating_mode"),
+                    mappedStatus,
+                    1,
+                    rs.getLong("revenue")
+            );
+        }, lotId);
+        if (found.isEmpty()) {
+            throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy bãi xe đối tác sau cập nhật");
+        }
+        return found.getFirst();
     }
 
     @Transactional(readOnly = true)
@@ -549,7 +611,32 @@ public class ControlOperationsService {
                 Map.of("isVerified", nextVerified),
                 reason
         );
-        return listKycVehicles().stream().filter(v -> v.vehicleId().equals(vehicleId)).findFirst().orElseThrow();
+        return findKycVehicleById(vehicleId);
+    }
+
+    private KycVehicleItemDto findKycVehicleById(UUID vehicleId) {
+        List<KycVehicleItemDto> found = jdbcTemplate.query("""
+                SELECT v.id, u.smart_id, u.full_name, v.plate_normalized, v.vehicle_type, v.is_verified
+                FROM vehicles v
+                JOIN users u ON u.id = v.owner_user_id
+                WHERE v.id = ? AND v.deleted_at IS NULL
+                LIMIT 1
+                """, (rs, rowNum) -> {
+            boolean verified = rs.getBoolean("is_verified");
+            return new KycVehicleItemDto(
+                    UUID.fromString(rs.getString("id")),
+                    rs.getString("smart_id"),
+                    rs.getString("full_name"),
+                    rs.getString("plate_normalized"),
+                    rs.getString("vehicle_type"),
+                    verified,
+                    verified ? "APPROVED" : "PENDING"
+            );
+        }, vehicleId);
+        if (found.isEmpty()) {
+            throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy hồ sơ phương tiện sau cập nhật");
+        }
+        return found.getFirst();
     }
 
     @Transactional(readOnly = true)
