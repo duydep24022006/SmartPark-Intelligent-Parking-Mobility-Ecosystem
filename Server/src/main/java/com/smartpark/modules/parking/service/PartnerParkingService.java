@@ -21,6 +21,8 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -111,19 +113,30 @@ public class PartnerParkingService {
         }
         tenantAuthorizationService.requirePartnerLotAccess(lotIds.getFirst());
 
-        List<PartnerLotItemDto> results = new ArrayList<>();
+        String placeholders = String.join(",", Collections.nCopies(lotIds.size(), "?"));
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+                SELECT l.id, l.name, l.address, l.lot_type, l.operating_mode, l.ui_preset, l.config_version,
+                       COALESCE((SELECT SUM(lc.capacity) FROM lot_capacities lc WHERE lc.lot_id = l.id), 0) AS total_capacity
+                FROM lots l
+                WHERE l.id IN (""" + placeholders + """
+                )
+                """, lotIds.toArray());
+
+        Map<UUID, Map<String, Object>> rowsById = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            rowsById.put((UUID) row.get("id"), row);
+        }
+        Map<UUID, Map<VehicleType, ParkingOccupancyQueryPort.OccupancyCounts>> occByLot =
+                occupancyQueryPort.findOccupancyByLots(lotIds);
+
+        List<PartnerLotItemDto> results = new ArrayList<>(rowsById.size());
         for (UUID lotId : lotIds) {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                    SELECT l.id, l.name, l.address, l.lot_type, l.operating_mode, l.ui_preset, l.config_version,
-                           COALESCE((SELECT SUM(lc.capacity) FROM lot_capacities lc WHERE lc.lot_id = l.id), 0) AS total_capacity
-                    FROM lots l WHERE l.id = ?
-                    """, lotId);
-            if (rows.isEmpty()) {
+            Map<String, Object> row = rowsById.get(lotId);
+            if (row == null) {
                 continue;
             }
-            Map<String, Object> row = rows.getFirst();
             int cap = ((Number) row.get("total_capacity")).intValue();
-            Map<VehicleType, ParkingOccupancyQueryPort.OccupancyCounts> occ = occupancyQueryPort.findOccupancyByLot(lotId);
+            Map<VehicleType, ParkingOccupancyQueryPort.OccupancyCounts> occ = occByLot.getOrDefault(lotId, Map.of());
             int present = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::present).sum();
             int held = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::held).sum();
             results.add(new PartnerLotItemDto(

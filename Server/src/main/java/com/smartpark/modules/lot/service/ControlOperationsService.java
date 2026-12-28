@@ -624,11 +624,15 @@ public class ControlOperationsService {
                     .put(rs.getString("capability"), rs.getBoolean("enabled"));
         });
 
+        List<UUID> lotIds = lotRows.stream().map(row -> (UUID) row.get("id")).toList();
+        Map<UUID, Map<com.smartpark.common.domain.VehicleType, ParkingOccupancyQueryPort.OccupancyCounts>> occByLot =
+                occupancyQueryPort.findOccupancyByLots(lotIds);
+
         List<LotLiveSummaryDto> results = new ArrayList<>(lotRows.size());
         for (Map<String, Object> row : lotRows) {
             UUID lotId = (UUID) row.get("id");
             int capacity = ((Number) row.get("total_capacity")).intValue();
-            Map<?, ParkingOccupancyQueryPort.OccupancyCounts> occ = occupancyQueryPort.findOccupancyByLot(lotId);
+            Map<?, ParkingOccupancyQueryPort.OccupancyCounts> occ = occByLot.getOrDefault(lotId, Map.of());
             int present = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::present).sum();
             int held = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::held).sum();
             int available = Math.max(0, capacity - present - held);

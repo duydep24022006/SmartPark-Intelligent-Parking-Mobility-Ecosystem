@@ -87,6 +87,53 @@ public class FinanceSettlementService {
                 """
         );
 
+        // Batch aggregate unsettled online payments & completed refunds by lot_id (eliminates N+1 queries)
+        Map<UUID, Long> unsettledGrossByLot = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT p.lot_id, COALESCE(SUM(p.amount), 0) AS gross
+                FROM payments p
+                WHERE p.status IN ('PAID', 'PARTIALLY_REFUNDED')
+                  AND p.provider <> 'CASH'
+                  AND NOT EXISTS (SELECT 1 FROM settlement_items si WHERE si.payment_id = p.id)
+                GROUP BY p.lot_id
+                """,
+                rs -> {
+                    unsettledGrossByLot.put((UUID) rs.getObject("lot_id"), rs.getLong("gross"));
+                }
+        );
+
+        Map<UUID, Long> unsettledRefundByLot = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                """
+                SELECT p.lot_id, COALESCE(SUM(r.amount), 0) AS refund
+                FROM refunds r
+                JOIN payments p ON p.id = r.payment_id
+                WHERE p.provider <> 'CASH'
+                  AND r.status = 'COMPLETED'
+                  AND NOT EXISTS (SELECT 1 FROM settlement_items si WHERE si.refund_id = r.id)
+                GROUP BY p.lot_id
+                """,
+                rs -> {
+                    unsettledRefundByLot.put((UUID) rs.getObject("lot_id"), rs.getLong("refund"));
+                }
+        );
+
+        Map<UUID, List<Map<String, Object>>> settlementsByLot = new LinkedHashMap<>();
+        List<Map<String, Object>> allSettlements = jdbcTemplate.queryForList(
+                """
+                SELECT id, lot_id, gross_online_amount, refund_amount, commission_amount, net_payout_amount,
+                       status, transfer_ref, paid_at
+                FROM settlements
+                WHERE status <> 'CANCELLED'
+                ORDER BY created_at DESC
+                """
+        );
+        for (Map<String, Object> row : allSettlements) {
+            UUID sLotId = (UUID) row.get("lot_id");
+            settlementsByLot.computeIfAbsent(sLotId, k -> new ArrayList<>()).add(row);
+        }
+
         List<SettlementItemDto> settlementList = new ArrayList<>();
         long totalGross = 0;
         long totalRefund = 0;
@@ -100,19 +147,14 @@ public class FinanceSettlementService {
             String lotName = (String) lot.get("name");
             String ownerName = (String) lot.get("owner_name");
 
-            UnsettledSummary unsettled = calculateUnsettledForLot(lotId, currentRate);
+            long uGross = unsettledGrossByLot.getOrDefault(lotId, 0L);
+            long uRefund = unsettledRefundByLot.getOrDefault(lotId, 0L);
+            long uBase = Math.max(0L, uGross - uRefund);
+            long uComm = Math.round(uBase * currentRate);
+            UnsettledSummary unsettled = new UnsettledSummary(uGross, uRefund, uComm, Math.max(0L, uBase - uComm));
 
             // Read existing settlements verbatim — NEVER recalculate historical commission or net payout
-            List<Map<String, Object>> existingSettlements = jdbcTemplate.queryForList(
-                    """
-                    SELECT id, gross_online_amount, refund_amount, commission_amount, net_payout_amount,
-                           status, transfer_ref, paid_at
-                    FROM settlements
-                    WHERE lot_id = ? AND status <> 'CANCELLED'
-                    ORDER BY created_at DESC
-                    """,
-                    lotId
-            );
+            List<Map<String, Object>> existingSettlements = settlementsByLot.getOrDefault(lotId, List.of());
 
             for (Map<String, Object> s : existingSettlements) {
                 long gross = ((Number) s.get("gross_online_amount")).longValue();

@@ -188,13 +188,17 @@ public class PartnerManagementService {
                 "INSERT INTO gates (lot_id, code, direction, status) VALUES (?, 'GATE-IN-01', 'ENTRY', 'ACTIVE'), (?, 'GATE-OUT-01', 'EXIT', 'ACTIVE')",
                 lotId, lotId
         );
-        for (String cap : ALL_CAPABILITIES) {
-            boolean enabled = (!cap.equals("ALPR") && !cap.equals("AUTO_BARRIER")) || opMode.equals("AUTOMATED");
-            jdbcTemplate.update(
-                    "INSERT INTO lot_capabilities (lot_id, capability, enabled) VALUES (?, ?, ?)",
-                    lotId, cap, enabled
-            );
-        }
+        jdbcTemplate.batchUpdate(
+                "INSERT INTO lot_capabilities (lot_id, capability, enabled) VALUES (?, ?, ?)",
+                ALL_CAPABILITIES,
+                ALL_CAPABILITIES.size(),
+                (ps, cap) -> {
+                    boolean enabled = (!cap.equals("ALPR") && !cap.equals("AUTO_BARRIER")) || opMode.equals("AUTOMATED");
+                    ps.setObject(1, lotId);
+                    ps.setString(2, cap);
+                    ps.setBoolean(3, enabled);
+                }
+        );
 
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("lotName", lotName);
