@@ -4,7 +4,7 @@ const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
 const REFRESH_COOKIE_NAME = "sp_refresh_partner";
 const REFRESH_COOKIE_PATH = "/api";
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
-const ALLOWED_PREFIXES = ["api/v1/auth/", "api/v1/partner/"] as const;
+const ALLOWED_PREFIXES = ["api/v1/auth/", "api/v1/partner/", "api/v1/public/"] as const;
 
 function hasUnsafeSegment(segments: string[]): boolean {
   if (segments.length === 0) return true;

@@ -19,6 +19,7 @@ import {
   type LiveMarketingOverview,
   type LiveMonitoringDevice,
   type LiveMonitoringOverview,
+  type LivePartnerKycProfile,
   type LivePartnerSummary,
   type LivePaymentConfig,
   type LivePaymentGatewayConfig,
@@ -79,6 +80,9 @@ interface RoleContextValue {
   createPartnerLotLive: (payload: {
     lotName: string;
     address: string;
+    latitude?: number;
+    longitude?: number;
+    locationSource?: "GPS" | "COORDINATE" | "GOOGLE_MAPS";
     ownerFullName: string;
     ownerEmail: string;
     ownerPhone: string;
@@ -87,7 +91,30 @@ interface RoleContextValue {
     environment: string;
     motorbikeCapacity: number;
     carCapacity: number;
+    nationalIdNumber?: string;
+    businessLicenseNo?: string;
+    sitePermitRef?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankAccountHolder?: string;
+    contractNumber?: string;
+    securityDepositVnd?: number;
+    liabilityPledgeSigned?: boolean;
+    evidenceNotes?: string;
   }) => Promise<ActionResult>;
+  fetchPartnerKycLive: (lotId: string) => Promise<LivePartnerKycProfile | null>;
+  reviewPartnerKycLive: (
+    lotId: string,
+    payload: {
+      decision: "APPROVED" | "REJECTED";
+      identityVerified: boolean;
+      sitePermitVerified: boolean;
+      fieldInspectionDone: boolean;
+      bankOwnerMatched: boolean;
+      liabilityContractSigned: boolean;
+      reviewNotes: string;
+    }
+  ) => Promise<ActionResult>;
   adjustLotCapacityLive: (lotId: string, newTotalCapacity: number, reason: string) => Promise<ActionResult>;
   updateLotCapabilitiesLive: (
     lotId: string,
@@ -611,6 +638,9 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   async function createPartnerLotLive(payload: {
     lotName: string;
     address: string;
+    latitude?: number;
+    longitude?: number;
+    locationSource?: "GPS" | "COORDINATE" | "GOOGLE_MAPS";
     ownerFullName: string;
     ownerEmail: string;
     ownerPhone: string;
@@ -619,6 +649,16 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     environment: string;
     motorbikeCapacity: number;
     carCapacity: number;
+    nationalIdNumber?: string;
+    businessLicenseNo?: string;
+    sitePermitRef?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankAccountHolder?: string;
+    contractNumber?: string;
+    securityDepositVnd?: number;
+    liabilityPledgeSigned?: boolean;
+    evidenceNotes?: string;
   }): Promise<ActionResult> {
     const res = await authedFetch("/api/v1/super-admin/partners", {
       method: "POST",
@@ -626,7 +666,42 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     });
     if (!res.ok) return { ok: false, message: res.errorMessage ?? "Tạo đối tác & bãi xe mới thất bại" };
     await refreshControlSlice("partners");
-    return { ok: true, message: `Đã tạo đối tác & bãi xe "${payload.lotName}" lên hệ thống và ghi audit log.` };
+    return {
+      ok: true,
+      message: `Đã lưu hồ sơ bãi xe "${payload.lotName}" ở trạng thái CHỜ THẨM ĐỊNH KYC (chưa mở nhận xe cho tới khi duyệt đủ 5 tiêu chí).`,
+    };
+  }
+
+  async function fetchPartnerKycLive(lotId: string): Promise<LivePartnerKycProfile | null> {
+    const res = await authedFetch<LivePartnerKycProfile>(`/api/v1/super-admin/partners/${lotId}/kyc`);
+    return res.ok && res.data ? res.data : null;
+  }
+
+  async function reviewPartnerKycLive(
+    lotId: string,
+    payload: {
+      decision: "APPROVED" | "REJECTED";
+      identityVerified: boolean;
+      sitePermitVerified: boolean;
+      fieldInspectionDone: boolean;
+      bankOwnerMatched: boolean;
+      liabilityContractSigned: boolean;
+      reviewNotes: string;
+    }
+  ): Promise<ActionResult> {
+    const res = await authedFetch<LivePartnerKycProfile>(`/api/v1/super-admin/partners/${lotId}/kyc/review`, {
+      method: "POST",
+      body: payload,
+    });
+    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thẩm định hồ sơ KYC bãi xe thất bại" };
+    await refreshControlSlice("partners");
+    return {
+      ok: true,
+      message:
+        payload.decision === "APPROVED"
+          ? "Đã phê duyệt đủ 5/5 tiêu chí KYC pháp lý & kích hoạt bãi xe vào hệ sinh thái xanh SmartPark."
+          : "Đã từ chối hồ sơ KYC và khóa vận hành bãi xe này (đã ghi nhật ký kiểm toán).",
+    };
   }
 
   async function adjustLotCapacityLive(
@@ -971,6 +1046,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       refreshControlData,
       loginWithCredentials,
       createPartnerLotLive,
+      fetchPartnerKycLive,
+      reviewPartnerKycLive,
       adjustLotCapacityLive,
       updateLotCapabilitiesLive,
       updatePostpaidLive,

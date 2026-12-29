@@ -1,7 +1,8 @@
 "use client";
 
 // SRS Traceability: S21-S24, S49, S50, V31-01, BE-04 (Parking Lots, Lot Capability Governance & System Sessions)
-import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertBanner,
   CapacityBar,
@@ -10,6 +11,7 @@ import {
   formatShortVnTime,
   formatVnd,
   type LotType,
+  type MapLotPoint,
   type OperatingMode,
   type SessionLifecycleState,
 } from "@smartpark/ui";
@@ -17,6 +19,11 @@ import { CheckCircle2, Info, ShieldAlert, Sliders } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
 import type { ParkingLotItem } from "@/lib/mock-data";
+
+const ParkingLotsMap = dynamic(
+  () => import("@smartpark/ui").then((mod) => mod.ParkingLotsMap),
+  { ssr: false }
+);
 
 type CapabilityKey =
   | "MANUAL_ENTRY"
@@ -313,11 +320,43 @@ export default function ControlLotsAndSessionsPage() {
 
   const enabledCount = CAPABILITY_ITEMS.filter((item) => draftCaps[item.key]).length;
 
+  const adminMapLots: MapLotPoint[] = useMemo(
+    () =>
+      liveLots
+        .filter((l) => typeof l.latitude === "number" && typeof l.longitude === "number")
+        .map((l) => ({
+          id: l.id,
+          name: l.name,
+          address: l.address,
+          latitude: l.latitude as number,
+          longitude: l.longitude as number,
+          available: l.available,
+          capacity: l.capacity,
+          motorbikeCapacity: l.motorbikeCapacity ?? 0,
+          motorbikeAvailable: l.motorbikeAvailable ?? 0,
+          carCapacity: l.carCapacity ?? 0,
+          carAvailable: l.carAvailable ?? 0,
+          lotType: l.lotType,
+          status: l.status,
+        })),
+    [liveLots]
+  );
+
   return (
     <ControlShell
       title="Mạng lưới bãi xe & Phiên gửi toàn hệ thống"
-      subtitle="Giám sát sức chứa từng bãi xe, quản trị khả năng vận hành và lịch sử phiên gửi xe theo thời gian thực"
+      subtitle="Giám sát sức chứa từng bãi xe, định vị bản đồ Google Maps và lịch sử phiên gửi xe theo thời gian thực"
     >
+      {adminMapLots.length > 0 ? (
+        <ParkingLotsMap
+          lots={adminMapLots}
+          selectedLotId={selectedLotId}
+          onSelectLot={(id) => handleSelectLot(id)}
+          roleView="ADMIN"
+          heightClass="h-[320px]"
+          title="Bản đồ kiểm soát toàn mạng lưới bãi xe SmartPark (Google Maps)"
+        />
+      ) : null}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {lots.map((lot) => {
           const cfg = governanceByLot[lot.id];

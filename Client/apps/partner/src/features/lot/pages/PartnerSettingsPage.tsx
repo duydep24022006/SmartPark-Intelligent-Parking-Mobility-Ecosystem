@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { AlertBanner, CapacityBar, StatusBadge } from "@smartpark/ui";
 import { CheckCircle2, History, Info, ShieldAlert, Sliders } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
+import { PartnerLocationMapSection } from "@/features/lot/components/PartnerLocationMapSection";
 import { usePartner, type PartnerLot } from "@/providers/PartnerContext";
 
 type CapabilityKey =
@@ -544,6 +545,8 @@ export default function PartnerSettingsPage() {
           </div>
         </div>
       </section>
+
+      <PartnerLocationMapSection />
 
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-6">
         <div className="flex items-center gap-2">

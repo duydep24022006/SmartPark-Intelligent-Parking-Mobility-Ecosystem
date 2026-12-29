@@ -12,6 +12,7 @@ import {
   type LivePartnerDevice,
   type LivePartnerDevicesOverview,
   type LivePartnerFinanceOverview,
+  type LiveLotSummary,
   type LivePartnerLot,
   type LivePartnerSession,
   type LivePartnerSupportTicket,
@@ -25,6 +26,9 @@ import {
 export interface PartnerLot {
   id: string;
   name: string;
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
   capacity: number;
   present: number;
   held: number;
@@ -102,6 +106,7 @@ interface PartnerStateValue {
   selectedLotId: string;
   setSelectedLotId: (id: string) => void;
   currentLot: PartnerLot;
+  publicLots: LiveLotSummary[];
   sessions: PartnerSession[];
   liveCapabilities: LiveCapabilitiesResponse | null;
   liveResidents: LiveResidentRoom[];
@@ -183,11 +188,21 @@ interface PartnerStateValue {
     subject: string;
     message?: string;
   }) => Promise<{ ok: boolean; message: string }>;
+  updateLotLocationLive: (payload: {
+    address: string;
+    latitude: number;
+    longitude: number;
+    locationSource?: "GPS" | "COORDINATE" | "GOOGLE_MAPS";
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
 }
 
 const EMPTY_LOT: PartnerLot = {
   id: "",
   name: "Đang tải danh sách bãi xe...",
+  address: "",
+  latitude: null,
+  longitude: null,
   capacity: 0,
   present: 0,
   held: 0,
@@ -207,6 +222,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const lastLoadedLotKeyRef = useRef<string>("");
 
   const [lots, setLots] = useState<PartnerLot[]>([]);
+  const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
   const [selectedLotId, setSelectedLotId] = useState<string>("");
   const [sessions, setSessions] = useState<PartnerSession[]>([]);
   const [liveCapabilities, setLiveCapabilities] = useState<LiveCapabilitiesResponse | null>(null);
@@ -354,11 +370,20 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
   const refreshLotsAndSessions = useCallback(
     async (token: string, preferredLotId: string | null, activeRole: PartnerRole) => {
-      const lotsRes = await smartParkFetch<LivePartnerLot[]>("/api/v1/partner/lots", { token });
+      const [lotsRes, pubRes] = await Promise.all([
+        smartParkFetch<LivePartnerLot[]>("/api/v1/partner/lots", { token }),
+        smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
+      ]);
+      if (pubRes.ok && pubRes.data) {
+        setPublicLots(pubRes.data);
+      }
       if (!lotsRes.ok || !lotsRes.data || lotsRes.data.length === 0) return;
       const mapped: PartnerLot[] = lotsRes.data.map((l) => ({
         id: l.id,
         name: l.name,
+        address: l.address,
+        latitude: typeof l.latitude === "number" ? l.latitude : null,
+        longitude: typeof l.longitude === "number" ? l.longitude : null,
         capacity: l.capacity,
         present: l.present,
         held: l.held,
@@ -922,6 +947,31 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     };
   }
 
+  async function updateLotLocationLive(payload: {
+    address: string;
+    latitude: number;
+    longitude: number;
+    locationSource?: "GPS" | "COORDINATE" | "GOOGLE_MAPS";
+    reason?: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
+    const res = await authedFetch<{ lotId: string; address: string; latitude: number; longitude: number }>(
+      `/api/v1/partner/lots/${currentLot.id}/location`,
+      {
+        method: "PATCH",
+        body: payload,
+      }
+    );
+    if (!res.ok || !res.data) {
+      return { ok: false, message: res.errorMessage ?? "Cập nhật vị trí & tọa độ bãi xe thất bại" };
+    }
+    await reloadCurrentLot();
+    return {
+      ok: true,
+      message: "Đã cập nhật địa chỉ và tọa độ định vị Google Maps của bãi xe thành công.",
+    };
+  }
+
   const contextValue = useMemo<PartnerStateValue>(
     () => ({
       role,
@@ -932,6 +982,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       selectedLotId,
       setSelectedLotId,
       currentLot,
+      publicLots,
       sessions,
       liveCapabilities,
       liveResidents,
@@ -963,6 +1014,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       assistedTopupLive,
       performDeviceActionLive,
       createSupportTicketLive,
+      updateLotLocationLive,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -973,6 +1025,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       lots,
       selectedLotId,
       currentLot,
+      publicLots,
       sessions,
       liveCapabilities,
       liveResidents,
