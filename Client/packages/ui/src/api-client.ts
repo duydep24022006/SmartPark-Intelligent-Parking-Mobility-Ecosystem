@@ -38,6 +38,8 @@ export interface LiveLotSummary {
   id: string;
   name: string;
   address: string;
+  latitude?: number;
+  longitude?: number;
   partnerName: string;
   lotType: "HOUSEHOLD" | "MINI_APARTMENT" | "RESIDENTIAL" | "OFFICE" | "COMMERCIAL" | "PUBLIC";
   environment: "INDOOR" | "OUTDOOR";
@@ -49,6 +51,10 @@ export interface LiveLotSummary {
   present: number;
   held: number;
   available: number;
+  motorbikeCapacity?: number;
+  motorbikeAvailable?: number;
+  carCapacity?: number;
+  carAvailable?: number;
   capabilities: Record<string, boolean>;
 }
 
@@ -115,6 +121,41 @@ export interface LivePartnerSummary {
   status: "ACTIVE" | "PENDING_APPROVAL" | "SUSPENDED";
   lotsCount: number;
   monthlyRevenue: number;
+}
+
+export interface LivePartnerKycProfile {
+  id: string;
+  lotId: string;
+  lotName: string;
+  lotStatus: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  locationSource: string;
+  ownerUserId: string;
+  ownerFullName: string;
+  ownerEmail: string;
+  ownerPhone: string;
+  nationalIdNumber: string;
+  businessLicenseNo: string | null;
+  sitePermitRef: string;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  contractNumber: string;
+  securityDepositVnd: number;
+  liabilityPledgeSigned: boolean;
+  evidenceNotes: string | null;
+  kycStatus: "PENDING" | "APPROVED" | "REJECTED";
+  checkIdentityVerified: boolean;
+  checkSitePermitVerified: boolean;
+  checkFieldInspectionDone: boolean;
+  checkBankOwnerMatched: boolean;
+  checkLiabilityContractSigned: boolean;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  reviewNotes: string | null;
+  createdAt: string;
 }
 
 export interface LiveKycVehicle {
@@ -438,6 +479,8 @@ export interface LivePartnerLot {
   id: string;
   name: string;
   address: string;
+  latitude?: number;
+  longitude?: number;
   lotType: string;
   operatingMode: "MANUAL" | "SEMI_AUTOMATED" | "AUTOMATED";
   uiPreset: "LITE" | "STANDARD" | "ADVANCED";
