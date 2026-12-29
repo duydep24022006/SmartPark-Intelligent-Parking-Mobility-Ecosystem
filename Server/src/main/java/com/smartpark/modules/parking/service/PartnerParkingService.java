@@ -1,8 +1,6 @@
 package com.smartpark.modules.parking.service;
 
 import com.smartpark.common.api.ApiException;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.domain.VehicleType;
@@ -12,6 +10,9 @@ import com.smartpark.common.security.TokenHasher;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.parking.dto.request.GateExitRequest;
 import com.smartpark.modules.parking.dto.request.GatePayRequest;
+import com.smartpark.modules.parking.dto.request.RecordEntryRequest;
+import com.smartpark.modules.parking.dto.response.PartnerLotItemDto;
+import com.smartpark.modules.parking.dto.response.PartnerSessionDto;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,52 +55,6 @@ public class PartnerParkingService {
         this.clock = clock;
     }
 
-    public record PartnerLotItemDto(
-            UUID id,
-            String name,
-            String address,
-            String lotType,
-            String operatingMode,
-            String uiPreset,
-            long configVersion,
-            int capacity,
-            int present,
-            int held,
-            int available
-    ) {
-    }
-
-    public record PartnerSessionDto(
-            UUID id,
-            UUID lotId,
-            String plate,
-            String vehicleType,
-            String customerName,
-            String smartId,
-            Instant entryAt,
-            Instant paidAt,
-            Instant exitAt,
-            long totalFee,
-            String status,
-            String parkingNote,
-            String ticketQrCode,
-            boolean theftLocked,
-            boolean requiresSmartPassQr,
-            boolean exitQrVerified
-    ) {
-    }
-
-    public record RecordEntryRequest(
-            @NotBlank(message = "Biển số xe vào không được để trống")
-            @Size(max = 30, message = "Biển số xe tối đa 30 ký tự")
-            String plate,
-            @Size(max = 30, message = "Loại phương tiện tối đa 30 ký tự")
-            String vehicleType,
-            @Size(max = 250, message = "Ghi chú vị trí đỗ tối đa 250 ký tự")
-            String parkingNote
-    ) {
-    }
-
     @Transactional(readOnly = true)
     public List<PartnerLotItemDto> listAccessibleLots() {
         SmartParkPrincipal principal = tenantAuthorizationService.requirePrincipal();
@@ -115,7 +70,7 @@ public class PartnerParkingService {
 
         String placeholders = String.join(",", Collections.nCopies(lotIds.size(), "?"));
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT l.id, l.name, l.address, l.lot_type, l.operating_mode, l.ui_preset, l.config_version,
+                SELECT l.id, l.name, l.address, l.latitude, l.longitude, l.lot_type, l.operating_mode, l.ui_preset, l.config_version,
                        COALESCE((SELECT SUM(lc.capacity) FROM lot_capacities lc WHERE lc.lot_id = l.id), 0) AS total_capacity
                 FROM lots l
                 WHERE l.id IN (""" + placeholders + """
@@ -143,6 +98,8 @@ public class PartnerParkingService {
                     lotId,
                     (String) row.get("name"),
                     (String) row.get("address"),
+                    ((Number) row.get("latitude")).doubleValue(),
+                    ((Number) row.get("longitude")).doubleValue(),
                     (String) row.get("lot_type"),
                     (String) row.get("operating_mode"),
                     (String) row.get("ui_preset"),

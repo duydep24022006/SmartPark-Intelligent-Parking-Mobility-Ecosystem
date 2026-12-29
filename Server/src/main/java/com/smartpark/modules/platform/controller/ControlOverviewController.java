@@ -2,6 +2,7 @@ package com.smartpark.modules.platform.controller;
 
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.TenantAuthorizationService;
+import com.smartpark.modules.platform.dto.response.SystemOverviewResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -9,7 +10,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Clock;
-import java.time.Instant;
 
 /**
  * SmartPark Control system-wide read-only overview endpoint (SRS S02 / BE-03).
@@ -28,15 +28,6 @@ public class ControlOverviewController {
         this.tenantAuthorizationService = tenantAuthorizationService;
         this.jdbcTemplate = jdbcTemplate;
         this.clock = clock;
-    }
-
-    public record SystemOverviewResponse(
-            long totalLots,
-            long activeLots,
-            long totalUsers,
-            long activeParkingSessions,
-            Instant generatedAtUtc
-    ) {
     }
 
     @GetMapping("/system-overview")

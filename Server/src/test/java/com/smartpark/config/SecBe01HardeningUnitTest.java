@@ -18,6 +18,7 @@ import com.smartpark.modules.identity.repository.AuthSessionRepository;
 import com.smartpark.modules.identity.repository.UserRepository;
 import com.smartpark.modules.identity.repository.UserRoleRepository;
 import com.smartpark.modules.identity.service.AuthService;
+import com.smartpark.modules.lot.dto.request.ToggleMaintenanceRequest;
 import com.smartpark.modules.lot.service.ControlOperationsService;
 import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
 import com.smartpark.modules.wallet.dto.request.TopupWalletRequest;
@@ -187,7 +188,7 @@ class SecBe01HardeningUnitTest {
 
         ControlOperationsService service = new ControlOperationsService(jdbc, authz, occ, audit, mapper, FIXED_CLOCK);
         String trickyReason = "Bảo trì đường dẫn C:\\temp\\\"test\"\nDòng 2\\";
-        service.toggleMaintenance(new ControlOperationsService.ToggleMaintenanceRequest(true, trickyReason));
+        service.toggleMaintenance(new ToggleMaintenanceRequest(true, trickyReason));
 
         ArgumentCaptor<Object> jsonCaptor = ArgumentCaptor.forClass(Object.class);
         verify(jdbc).update(anyString(), any(), jsonCaptor.capture(), any(), any());

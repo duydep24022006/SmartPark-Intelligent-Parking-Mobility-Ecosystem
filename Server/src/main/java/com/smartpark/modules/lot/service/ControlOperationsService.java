@@ -3,15 +3,23 @@ package com.smartpark.modules.lot.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartpark.common.api.ApiException;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
+import com.smartpark.modules.lot.dto.request.ReviewKycRequest;
+import com.smartpark.modules.lot.dto.request.ToggleMaintenanceRequest;
+import com.smartpark.modules.lot.dto.request.UpdatePartnerStatusRequest;
+import com.smartpark.modules.lot.dto.request.UpdatePostpaidRequest;
+import com.smartpark.modules.lot.dto.response.AuditLogItemDto;
+import com.smartpark.modules.lot.dto.response.CustomerSummaryDto;
+import com.smartpark.modules.lot.dto.response.KycVehicleItemDto;
+import com.smartpark.modules.lot.dto.response.LotLiveSummaryDto;
+import com.smartpark.modules.lot.dto.response.MaintenanceStateDto;
+import com.smartpark.modules.lot.dto.response.PartnerSummaryDto;
+import com.smartpark.modules.lot.dto.response.PostpaidAccountDto;
+import com.smartpark.modules.lot.dto.response.SystemSessionDto;
 import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
 import com.smartpark.config.CacheConfig;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -69,150 +77,6 @@ public class ControlOperationsService {
         this.auditService = auditService;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.clock = clock;
-    }
-
-    public record LotLiveSummaryDto(
-            UUID id,
-            String name,
-            String address,
-            String partnerName,
-            String lotType,
-            String environment,
-            String operatingMode,
-            String uiPreset,
-            String status,
-            long configVersion,
-            int capacity,
-            int present,
-            int held,
-            int available,
-            Map<String, Boolean> capabilities
-    ) {
-    }
-
-    public record SystemSessionDto(
-            UUID id,
-            UUID lotId,
-            String lotName,
-            String plate,
-            String vehicleType,
-            String customerName,
-            String smartId,
-            Instant entryAt,
-            Instant paidAt,
-            Instant exitAt,
-            long totalFee,
-            String status,
-            String parkingNote
-    ) {
-    }
-
-    public record PostpaidAccountDto(
-            UUID userId,
-            UUID walletId,
-            String smartId,
-            String customerName,
-            String email,
-            long mainBalance,
-            boolean creditEnabled,
-            long creditLimit,
-            long creditUsed,
-            long overdueDays,
-            String creditStatus
-    ) {
-    }
-
-    public record UpdatePostpaidRequest(
-            @Min(value = 0, message = "Hạn mức ví trả sau không được âm")
-            @Max(value = 100_000_000, message = "Hạn mức ví trả sau tối đa 100.000.000đ")
-            Long creditLimit,
-            @Size(max = 30, message = "Trạng thái ví trả sau tối đa 30 ký tự")
-            String creditStatus,
-            @Size(max = 500, message = "Lý do điều chỉnh tối đa 500 ký tự")
-            String reason
-    ) {
-    }
-
-    public record AuditLogItemDto(
-            UUID id,
-            Instant createdAt,
-            String actorName,
-            String actorRole,
-            String action,
-            String entityType,
-            UUID entityId,
-            String reason
-    ) {
-    }
-
-    public record CustomerSummaryDto(
-            UUID userId,
-            String smartId,
-            String fullName,
-            String email,
-            String phone,
-            String status,
-            int vehicleCount,
-            long mainBalance,
-            long creditUsed,
-            String creditStatus
-    ) {
-    }
-
-    public record PartnerSummaryDto(
-            UUID lotId,
-            String name,
-            String ownerName,
-            String lotType,
-            String operatingMode,
-            String status,
-            int lotsCount,
-            long monthlyRevenue
-    ) {
-    }
-
-    public record UpdatePartnerStatusRequest(
-            @NotBlank(message = "Trạng thái đối tác không được để trống")
-            @Size(max = 30, message = "Trạng thái đối tác tối đa 30 ký tự")
-            String status,
-            @Size(max = 500, message = "Lý do cập nhật tối đa 500 ký tự")
-            String reason
-    ) {
-    }
-
-    public record KycVehicleItemDto(
-            UUID vehicleId,
-            String smartId,
-            String ownerName,
-            String plate,
-            String vehicleType,
-            boolean verified,
-            String status
-    ) {
-    }
-
-    public record ReviewKycRequest(
-            @NotBlank(message = "Quyết định duyệt KYC không được để trống")
-            @Size(max = 30, message = "Quyết định duyệt KYC tối đa 30 ký tự")
-            String decision,
-            @Size(max = 500, message = "Ghi chú KYC tối đa 500 ký tự")
-            String reason
-    ) {
-    }
-
-    public record MaintenanceStateDto(
-            boolean enabled,
-            int version,
-            String reason,
-            Instant effectiveAt
-    ) {
-    }
-
-    public record ToggleMaintenanceRequest(
-            boolean enabled,
-            @Size(max = 500, message = "Lý do bảo trì tối đa 500 ký tự")
-            String reason
-    ) {
     }
 
     @Cacheable(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, key = "'all'")
@@ -512,6 +376,19 @@ public class ControlOperationsService {
         }
         String prevStatus = (String) rows.getFirst().get("status");
         String lotName = (String) rows.getFirst().get("name");
+        if ("ACTIVE".equals(targetStatus)) {
+            List<String> kycStatuses = jdbcTemplate.queryForList(
+                    "SELECT kyc_status FROM partner_kyc_profiles WHERE lot_id = ?",
+                    String.class,
+                    lotId
+            );
+            if (kycStatuses.isEmpty() || !"APPROVED".equals(kycStatuses.getFirst())) {
+                throw new ApiException(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Không thể kích hoạt bãi xe \"" + lotName + "\" vì chưa hoàn tất thẩm định 5 tiêu chí KYC pháp lý & thực địa. Vui lòng mở hồ sơ Thẩm định KYC."
+                );
+            }
+        }
         String reason = (request.reason() == null || request.reason().isBlank())
                 ? ("ACTIVE".equals(targetStatus) ? "Phê duyệt kích hoạt đối tác " + lotName : "Tạm ngưng đối tác " + lotName)
                 : request.reason().trim();
@@ -705,7 +582,7 @@ public class ControlOperationsService {
 
     private List<LotLiveSummaryDto> loadLotsWithLiveOccupancy(boolean activeOnly) {
         String sql = """
-                SELECT l.id, l.name, l.address, l.lot_type, l.environment, l.operating_mode, l.ui_preset, l.status, l.config_version,
+                SELECT l.id, l.name, l.address, l.latitude, l.longitude, l.lot_type, l.environment, l.operating_mode, l.ui_preset, l.status, l.config_version,
                        COALESCE((SELECT u.full_name FROM user_roles ur JOIN users u ON u.id = ur.user_id
                                  WHERE ur.lot_id = l.id AND ur.role = 'OWNER' AND ur.status = 'ACTIVE' LIMIT 1), 'Đối tác SmartPark') AS partner_name,
                        COALESCE((SELECT SUM(lc.capacity) FROM lot_capacities lc WHERE lc.lot_id = l.id), 0) AS total_capacity
@@ -720,6 +597,18 @@ public class ControlOperationsService {
                     .put(rs.getString("capability"), rs.getBoolean("enabled"));
         });
 
+        Map<UUID, Map<com.smartpark.common.domain.VehicleType, Integer>> capByLotAndType = new LinkedHashMap<>();
+        jdbcTemplate.query("SELECT lot_id, vehicle_type, capacity FROM lot_capacities", rs -> {
+            UUID lotId = (UUID) rs.getObject("lot_id");
+            try {
+                com.smartpark.common.domain.VehicleType vt =
+                        com.smartpark.common.domain.VehicleType.valueOf(rs.getString("vehicle_type"));
+                capByLotAndType.computeIfAbsent(lotId, k -> new LinkedHashMap<>()).put(vt, rs.getInt("capacity"));
+            } catch (IllegalArgumentException ignored) {
+                // Ignore unknown legacy vehicle types
+            }
+        });
+
         List<UUID> lotIds = lotRows.stream().map(row -> (UUID) row.get("id")).toList();
         Map<UUID, Map<com.smartpark.common.domain.VehicleType, ParkingOccupancyQueryPort.OccupancyCounts>> occByLot =
                 occupancyQueryPort.findOccupancyByLots(lotIds);
@@ -728,10 +617,20 @@ public class ControlOperationsService {
         for (Map<String, Object> row : lotRows) {
             UUID lotId = (UUID) row.get("id");
             int capacity = ((Number) row.get("total_capacity")).intValue();
-            Map<?, ParkingOccupancyQueryPort.OccupancyCounts> occ = occByLot.getOrDefault(lotId, Map.of());
+            Map<com.smartpark.common.domain.VehicleType, ParkingOccupancyQueryPort.OccupancyCounts> occ =
+                    occByLot.getOrDefault(lotId, Map.of());
             int present = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::present).sum();
             int held = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::held).sum();
             int available = Math.max(0, capacity - present - held);
+
+            Map<com.smartpark.common.domain.VehicleType, Integer> typeCaps = capByLotAndType.getOrDefault(lotId, Map.of());
+            int motoCap = typeCaps.getOrDefault(com.smartpark.common.domain.VehicleType.MOTORBIKE, 0);
+            ParkingOccupancyQueryPort.OccupancyCounts motoOcc = occ.get(com.smartpark.common.domain.VehicleType.MOTORBIKE);
+            int motoAvail = Math.max(0, motoCap - (motoOcc != null ? motoOcc.present() + motoOcc.held() : 0));
+
+            int carCap = typeCaps.getOrDefault(com.smartpark.common.domain.VehicleType.CAR, 0);
+            ParkingOccupancyQueryPort.OccupancyCounts carOcc = occ.get(com.smartpark.common.domain.VehicleType.CAR);
+            int carAvail = Math.max(0, carCap - (carOcc != null ? carOcc.present() + carOcc.held() : 0));
 
             Map<String, Boolean> capMap = new LinkedHashMap<>();
             Map<String, Boolean> stored = capsByLot.getOrDefault(lotId, Map.of());
@@ -743,6 +642,8 @@ public class ControlOperationsService {
                     lotId,
                     (String) row.get("name"),
                     (String) row.get("address"),
+                    ((Number) row.get("latitude")).doubleValue(),
+                    ((Number) row.get("longitude")).doubleValue(),
                     (String) row.get("partner_name"),
                     (String) row.get("lot_type"),
                     (String) row.get("environment"),
@@ -754,6 +655,10 @@ public class ControlOperationsService {
                     present,
                     held,
                     available,
+                    motoCap,
+                    motoAvail,
+                    carCap,
+                    carAvail,
                     capMap
             ));
         }

@@ -13,6 +13,7 @@ import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.identity.controller.AuthController;
 import com.smartpark.modules.identity.dto.AuthDtos;
 import com.smartpark.modules.platform.controller.ControlOverviewController;
+import com.smartpark.modules.platform.dto.response.SystemOverviewResponse;
 import com.smartpark.modules.identity.controller.GoProfileController;
 import com.smartpark.modules.identity.service.AuthService;
 import com.smartpark.modules.identity.service.AuthSessionVerifierImpl;
@@ -286,7 +287,7 @@ class IdentityUnitTest {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(null);
         ControlOverviewController overviewController = new ControlOverviewController(authz, jdbc, FIXED_CLOCK);
-        ControlOverviewController.SystemOverviewResponse overview = overviewController.getSystemOverview().getBody();
+        SystemOverviewResponse overview = overviewController.getSystemOverview().getBody();
         assertThat(overview).isNotNull();
         assertThat(overview.totalLots()).isZero();
         assertThat(overview.activeLots()).isZero();

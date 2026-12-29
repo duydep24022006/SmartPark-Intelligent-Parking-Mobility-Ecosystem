@@ -1,12 +1,24 @@
 package com.smartpark.modules.lot.controller;
 
-import jakarta.validation.Valid;
-
+import com.smartpark.modules.lot.dto.request.ReviewKycRequest;
+import com.smartpark.modules.lot.dto.request.ToggleMaintenanceRequest;
+import com.smartpark.modules.lot.dto.request.UpdatePartnerStatusRequest;
+import com.smartpark.modules.lot.dto.request.UpdatePostpaidRequest;
+import com.smartpark.modules.lot.dto.response.AuditLogItemDto;
+import com.smartpark.modules.lot.dto.response.CustomerSummaryDto;
+import com.smartpark.modules.lot.dto.response.KycVehicleItemDto;
+import com.smartpark.modules.lot.dto.response.LotLiveSummaryDto;
+import com.smartpark.modules.lot.dto.response.MaintenanceStateDto;
+import com.smartpark.modules.lot.dto.response.PartnerSummaryDto;
+import com.smartpark.modules.lot.dto.response.PostpaidAccountDto;
+import com.smartpark.modules.lot.dto.response.SystemSessionDto;
 import com.smartpark.modules.lot.service.ControlOperationsService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -29,71 +41,71 @@ public class ControlOperationsController {
     }
 
     @GetMapping("/lots")
-    public ResponseEntity<List<ControlOperationsService.LotLiveSummaryDto>> listLots() {
+    public ResponseEntity<List<LotLiveSummaryDto>> listLots() {
         return ResponseEntity.ok(operationsService.listControlLots());
     }
 
     @GetMapping("/sessions")
-    public ResponseEntity<List<ControlOperationsService.SystemSessionDto>> listSessions(
+    public ResponseEntity<List<SystemSessionDto>> listSessions(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String q) {
         return ResponseEntity.ok(operationsService.listControlSessions(status, q));
     }
 
     @GetMapping("/postpaid")
-    public ResponseEntity<List<ControlOperationsService.PostpaidAccountDto>> listPostpaid() {
+    public ResponseEntity<List<PostpaidAccountDto>> listPostpaid() {
         return ResponseEntity.ok(operationsService.listPostpaidAccounts());
     }
 
     @PatchMapping("/postpaid/{userId}")
-    public ResponseEntity<ControlOperationsService.PostpaidAccountDto> updatePostpaid(
+    public ResponseEntity<PostpaidAccountDto> updatePostpaid(
             @PathVariable UUID userId,
-            @Valid @RequestBody ControlOperationsService.UpdatePostpaidRequest request) {
+            @Valid @RequestBody UpdatePostpaidRequest request) {
         return ResponseEntity.ok(operationsService.updatePostpaidAccount(userId, request));
     }
 
     @GetMapping("/audit-logs")
-    public ResponseEntity<List<ControlOperationsService.AuditLogItemDto>> listAuditLogs() {
+    public ResponseEntity<List<AuditLogItemDto>> listAuditLogs() {
         return ResponseEntity.ok(operationsService.listAuditLogs());
     }
 
     @GetMapping("/customers")
-    public ResponseEntity<List<ControlOperationsService.CustomerSummaryDto>> listCustomers() {
+    public ResponseEntity<List<CustomerSummaryDto>> listCustomers() {
         return ResponseEntity.ok(operationsService.listCustomers());
     }
 
     @GetMapping("/partners")
-    public ResponseEntity<List<ControlOperationsService.PartnerSummaryDto>> listPartners() {
+    public ResponseEntity<List<PartnerSummaryDto>> listPartners() {
         return ResponseEntity.ok(operationsService.listPartners());
     }
 
     @PatchMapping("/partners/{lotId}/status")
-    public ResponseEntity<ControlOperationsService.PartnerSummaryDto> updatePartnerStatus(
+    public ResponseEntity<PartnerSummaryDto> updatePartnerStatus(
             @PathVariable UUID lotId,
-            @Valid @RequestBody ControlOperationsService.UpdatePartnerStatusRequest request) {
+            @Valid @RequestBody UpdatePartnerStatusRequest request) {
         return ResponseEntity.ok(operationsService.updatePartnerStatus(lotId, request));
     }
 
     @GetMapping("/kyc-vehicles")
-    public ResponseEntity<List<ControlOperationsService.KycVehicleItemDto>> listKycVehicles() {
+    public ResponseEntity<List<KycVehicleItemDto>> listKycVehicles() {
         return ResponseEntity.ok(operationsService.listKycVehicles());
     }
 
     @PatchMapping("/kyc-vehicles/{vehicleId}")
-    public ResponseEntity<ControlOperationsService.KycVehicleItemDto> reviewKycVehicle(
+    public ResponseEntity<KycVehicleItemDto> reviewKycVehicle(
             @PathVariable UUID vehicleId,
-            @Valid @RequestBody ControlOperationsService.ReviewKycRequest request) {
+            @Valid @RequestBody ReviewKycRequest request) {
         return ResponseEntity.ok(operationsService.reviewKycVehicle(vehicleId, request));
     }
 
     @GetMapping("/settings/maintenance")
-    public ResponseEntity<ControlOperationsService.MaintenanceStateDto> getMaintenance() {
+    public ResponseEntity<MaintenanceStateDto> getMaintenance() {
         return ResponseEntity.ok(operationsService.getMaintenanceState());
     }
 
-    @org.springframework.web.bind.annotation.PostMapping("/settings/maintenance")
-    public ResponseEntity<ControlOperationsService.MaintenanceStateDto> toggleMaintenance(
-            @Valid @RequestBody ControlOperationsService.ToggleMaintenanceRequest request) {
+    @PostMapping("/settings/maintenance")
+    public ResponseEntity<MaintenanceStateDto> toggleMaintenance(
+            @Valid @RequestBody ToggleMaintenanceRequest request) {
         return ResponseEntity.ok(operationsService.toggleMaintenance(request));
     }
 }

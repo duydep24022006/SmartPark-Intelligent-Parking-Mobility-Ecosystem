@@ -1,10 +1,12 @@
 package com.smartpark.modules.parking.controller;
 
-import jakarta.validation.Valid;
-
 import com.smartpark.modules.parking.dto.request.GateExitRequest;
 import com.smartpark.modules.parking.dto.request.GatePayRequest;
+import com.smartpark.modules.parking.dto.request.RecordEntryRequest;
+import com.smartpark.modules.parking.dto.response.PartnerLotItemDto;
+import com.smartpark.modules.parking.dto.response.PartnerSessionDto;
 import com.smartpark.modules.parking.service.PartnerParkingService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,24 +32,24 @@ public class PartnerParkingController {
     }
 
     @GetMapping
-    public ResponseEntity<List<PartnerParkingService.PartnerLotItemDto>> listMyLots() {
+    public ResponseEntity<List<PartnerLotItemDto>> listMyLots() {
         return ResponseEntity.ok(partnerParkingService.listAccessibleLots());
     }
 
     @GetMapping("/{lotId}/sessions")
-    public ResponseEntity<List<PartnerParkingService.PartnerSessionDto>> listSessions(@PathVariable UUID lotId) {
+    public ResponseEntity<List<PartnerSessionDto>> listSessions(@PathVariable UUID lotId) {
         return ResponseEntity.ok(partnerParkingService.listLotSessions(lotId));
     }
 
     @PostMapping("/{lotId}/sessions/entry")
-    public ResponseEntity<PartnerParkingService.PartnerSessionDto> recordEntry(
+    public ResponseEntity<PartnerSessionDto> recordEntry(
             @PathVariable UUID lotId,
-            @Valid @RequestBody PartnerParkingService.RecordEntryRequest request) {
+            @Valid @RequestBody RecordEntryRequest request) {
         return ResponseEntity.ok(partnerParkingService.recordEntry(lotId, request));
     }
 
     @PostMapping("/{lotId}/sessions/{sessionId}/pay")
-    public ResponseEntity<PartnerParkingService.PartnerSessionDto> markPaid(
+    public ResponseEntity<PartnerSessionDto> markPaid(
             @PathVariable UUID lotId,
             @PathVariable UUID sessionId,
             @Valid @RequestBody(required = false) GatePayRequest request) {
@@ -55,7 +57,7 @@ public class PartnerParkingController {
     }
 
     @PostMapping("/{lotId}/sessions/{sessionId}/exit")
-    public ResponseEntity<PartnerParkingService.PartnerSessionDto> confirmExit(
+    public ResponseEntity<PartnerSessionDto> confirmExit(
             @PathVariable UUID lotId,
             @PathVariable UUID sessionId,
             @Valid @RequestBody(required = false) GateExitRequest request) {

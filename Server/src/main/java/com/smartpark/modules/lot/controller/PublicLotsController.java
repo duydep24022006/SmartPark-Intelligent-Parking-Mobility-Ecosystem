@@ -1,5 +1,6 @@
 package com.smartpark.modules.lot.controller;
 
+import com.smartpark.modules.lot.dto.response.LotLiveSummaryDto;
 import com.smartpark.modules.lot.service.ControlOperationsService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,7 +23,7 @@ public class PublicLotsController {
     }
 
     @GetMapping("/lots")
-    public ResponseEntity<List<ControlOperationsService.LotLiveSummaryDto>> listPublicLots() {
+    public ResponseEntity<List<LotLiveSummaryDto>> listPublicLots() {
         return ResponseEntity.ok(operationsService.listPublicLots());
     }
 }
