@@ -1,9 +1,13 @@
 package com.smartpark.modules.lot.controller;
 import com.smartpark.modules.lot.dto.PartnerWorkspaceDtos;
+import com.smartpark.modules.lot.dto.request.UpdateLotLocationRequest;
+import com.smartpark.modules.lot.dto.response.LotLocationResponse;
 
 import com.smartpark.modules.lot.service.LotCapabilityGovernanceService;
+import com.smartpark.modules.lot.service.PartnerManagementService;
 import com.smartpark.modules.lot.service.PartnerWorkspaceService;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,11 +29,20 @@ public class PartnerWorkspaceController {
 
     private final PartnerWorkspaceService partnerWorkspaceService;
     private final LotCapabilityGovernanceService capabilityGovernanceService;
+    private final PartnerManagementService partnerManagementService;
 
     public PartnerWorkspaceController(PartnerWorkspaceService partnerWorkspaceService,
                                       LotCapabilityGovernanceService capabilityGovernanceService) {
+        this(partnerWorkspaceService, capabilityGovernanceService, null);
+    }
+
+    @Autowired
+    public PartnerWorkspaceController(PartnerWorkspaceService partnerWorkspaceService,
+                                      LotCapabilityGovernanceService capabilityGovernanceService,
+                                      PartnerManagementService partnerManagementService) {
         this.partnerWorkspaceService = partnerWorkspaceService;
         this.capabilityGovernanceService = capabilityGovernanceService;
+        this.partnerManagementService = partnerManagementService;
     }
 
     @GetMapping("/workspace")
@@ -60,5 +73,12 @@ public class PartnerWorkspaceController {
         return ResponseEntity.ok()
                 .eTag(String.valueOf(response.configVersion()))
                 .body(response);
+    }
+
+    @PatchMapping("/location")
+    public ResponseEntity<LotLocationResponse> updateLocation(
+            @PathVariable UUID lotId,
+            @Valid @RequestBody UpdateLotLocationRequest request) {
+        return ResponseEntity.ok(partnerManagementService.updatePartnerLotLocation(lotId, request));
     }
 }

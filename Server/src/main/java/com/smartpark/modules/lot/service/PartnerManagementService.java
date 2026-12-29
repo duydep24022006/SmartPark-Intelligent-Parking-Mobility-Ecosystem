@@ -8,7 +8,9 @@ import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.lot.dto.request.CreatePartnerLotRequest;
+import com.smartpark.modules.lot.dto.request.UpdateLotLocationRequest;
 import com.smartpark.modules.lot.dto.response.CreatePartnerLotResponse;
+import com.smartpark.modules.lot.dto.response.LotLocationResponse;
 import com.smartpark.config.CacheConfig;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -85,8 +87,16 @@ public class PartnerManagementService {
                 "OUTDOOR",
                 "Môi trường bãi"
         );
+        double lat = request.latitude() != null ? request.latitude() : 21.028500;
+        double lng = request.longitude() != null ? request.longitude() : 105.854200;
+        String locationSource = ControlCredentialSupport.normalizeOptionalEnum(
+                request.locationSource(),
+                Set.of("GPS", "COORDINATE", "GOOGLE_MAPS"),
+                "COORDINATE",
+                "Nguồn định vị bãi xe"
+        );
         String address = (request.address() == null || request.address().isBlank())
-                ? "Chưa cập nhật địa chỉ"
+                ? String.format(java.util.Locale.US, "Tọa độ Google Maps (%.6f, %.6f)", lat, lng)
                 : request.address().trim();
         String ownerName = (request.ownerFullName() == null || request.ownerFullName().isBlank())
                 ? "Chủ bãi " + lotName
@@ -138,7 +148,52 @@ public class PartnerManagementService {
             if (isPlatformStaff) {
                 throw new ApiException(ErrorCode.FORBIDDEN, "Không thể gán quyền Chủ bãi cho tài khoản nhân sự quản trị nền tảng Control");
             }
+            Integer suspendedOwned = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM lots l
+                    JOIN user_roles ur ON ur.lot_id = l.id AND ur.role = 'OWNER' AND ur.status = 'ACTIVE'
+                    WHERE ur.user_id = ? AND l.status = 'SUSPENDED'
+                    """,
+                    Integer.class,
+                    ownerId
+            );
+            if (suspendedOwned != null && suspendedOwned > 0) {
+                throw new ApiException(ErrorCode.FORBIDDEN, "Chủ bãi này đang có bãi xe bị tạm ngưng vi phạm — không được phép đăng ký thêm bãi mới");
+            }
+            if (request.nationalIdNumber() != null && !request.nationalIdNumber().isBlank()) {
+                List<String> existingCccds = jdbcTemplate.queryForList(
+                        "SELECT DISTINCT national_id_number FROM partner_kyc_profiles WHERE owner_user_id = ? AND national_id_number ~ '^[0-9]{12}$'",
+                        String.class,
+                        ownerId
+                );
+                if (!existingCccds.isEmpty() && !existingCccds.contains(request.nationalIdNumber().trim())) {
+                    throw new ApiException(ErrorCode.VERSION_CONFLICT, "Số CCCD cung cấp không khớp với số CCCD đã định danh trước đó của chủ bãi này");
+                }
+            }
             ownerName = (String) existing.get("full_name");
+        }
+
+        String nationalId = (request.nationalIdNumber() != null && !request.nationalIdNumber().isBlank())
+                ? request.nationalIdNumber().trim()
+                : "CHUA_BO_SUNG";
+        if (!"CHUA_BO_SUNG".equals(nationalId)) {
+            if (!nationalId.matches("^\\d{12}$")) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số CCCD chủ bãi phải gồm đúng 12 chữ số");
+            }
+            Integer suspendedByCccd = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM partner_kyc_profiles pk
+                    JOIN lots l ON l.id = pk.lot_id
+                    WHERE pk.national_id_number = ? AND l.status = 'SUSPENDED'
+                    """,
+                    Integer.class,
+                    nationalId
+            );
+            if (suspendedByCccd != null && suspendedByCccd > 0) {
+                throw new ApiException(ErrorCode.FORBIDDEN, "Số CCCD này đang liên kết với một bãi xe bị tạm ngưng vi phạm — từ chối mở hồ sơ mới");
+            }
         }
 
         Integer dupLot = jdbcTemplate.queryForObject(
@@ -160,10 +215,10 @@ public class PartnerManagementService {
         try {
             jdbcTemplate.update(
                     """
-                    INSERT INTO lots (id, name, address, latitude, longitude, lot_type, environment, operating_mode, ui_preset, status, config_version)
-                    VALUES (?, ?, ?, 21.028500, 105.854200, ?, ?, ?, 'STANDARD', 'ACTIVE', 1)
+                    INSERT INTO lots (id, name, address, latitude, longitude, location_source, location_updated_at, lot_type, environment, operating_mode, ui_preset, status, config_version)
+                    VALUES (?, ?, ?, ?, ?, ?, now(), ?, ?, ?, 'STANDARD', 'PENDING', 1)
                     """,
-                    lotId, lotName, address, lotType, env, opMode
+                    lotId, lotName, address, lat, lng, locationSource, lotType, env, opMode
             );
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(ErrorCode.VERSION_CONFLICT, "Bãi xe trùng tên và địa chỉ này đang được tạo đồng thời");
@@ -203,14 +258,62 @@ public class PartnerManagementService {
                 }
         );
 
+        String businessLicenseNo = (request.businessLicenseNo() != null && !request.businessLicenseNo().isBlank())
+                ? request.businessLicenseNo().trim() : null;
+        String sitePermitRef = (request.sitePermitRef() != null && !request.sitePermitRef().isBlank())
+                ? request.sitePermitRef().trim() : "CHUA_BO_SUNG";
+        String bankName = (request.bankName() != null && !request.bankName().isBlank())
+                ? request.bankName().trim() : "CHUA_BO_SUNG";
+        String bankAccountNumber = (request.bankAccountNumber() != null && !request.bankAccountNumber().isBlank())
+                ? request.bankAccountNumber().trim() : "CHUA_BO_SUNG";
+        String bankAccountHolder = (request.bankAccountHolder() != null && !request.bankAccountHolder().isBlank())
+                ? request.bankAccountHolder().trim() : ownerName;
+        String contractNumber = (request.contractNumber() != null && !request.contractNumber().isBlank())
+                ? request.contractNumber().trim() : "CHUA_BO_SUNG";
+        long securityDepositVnd = request.securityDepositVnd() != null ? request.securityDepositVnd() : 0L;
+        boolean liabilityPledgeSigned = Boolean.TRUE.equals(request.liabilityPledgeSigned());
+        String evidenceNotes = (request.evidenceNotes() != null && !request.evidenceNotes().isBlank())
+                ? request.evidenceNotes().trim() : null;
+
+        jdbcTemplate.update(
+                """
+                INSERT INTO partner_kyc_profiles (
+                    lot_id, owner_user_id, national_id_number, business_license_no, site_permit_ref,
+                    bank_name, bank_account_number, bank_account_holder, contract_number,
+                    security_deposit_vnd, liability_pledge_signed, evidence_notes, kyc_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+                """,
+                lotId, ownerId, nationalId, businessLicenseNo, sitePermitRef,
+                bankName, bankAccountNumber, bankAccountHolder, contractNumber,
+                securityDepositVnd, liabilityPledgeSigned, evidenceNotes
+        );
+
+        if (liabilityPledgeSigned && !"CHUA_BO_SUNG".equals(contractNumber)) {
+            Integer nextContractVer = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(MAX(version), 0) + 1 FROM partner_contract_versions WHERE owner_user_id = ?",
+                    Integer.class,
+                    ownerId
+            );
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO partner_contract_versions (owner_user_id, version, status, document_ref)
+                    VALUES (?, ?, 'ACTIVE', ?)
+                    """,
+                    ownerId, nextContractVer != null ? nextContractVer : 1, contractNumber
+            );
+        }
+
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("lotName", lotName);
         after.put("lotType", lotType);
         after.put("operatingMode", opMode);
+        after.put("status", "PENDING");
         after.put("motorbikeCapacity", request.motorbikeCapacity());
         after.put("carCapacity", request.carCapacity());
         after.put("ownerUserId", ownerId.toString());
         after.put("newOwnerAccountCreated", createdNewAccount);
+        after.put("liabilityPledgeSigned", liabilityPledgeSigned);
+        after.put("securityDepositVnd", securityDepositVnd);
         auditService.record(
                 principal.userId(),
                 lotId,
@@ -219,9 +322,65 @@ public class PartnerManagementService {
                 lotId,
                 null,
                 after,
-                "Khởi tạo đối tác & bãi xe mới từ SmartPark Control"
+                "Khởi tạo hồ sơ đối tác & bãi xe ở trạng thái PENDING chờ thẩm định 5 tiêu chí KYC"
         );
 
-        return new CreatePartnerLotResponse(lotId, lotName, ownerId, ownerName, "ACTIVE", createdNewAccount, createdNewAccount);
+        return new CreatePartnerLotResponse(lotId, lotName, ownerId, ownerName, "PENDING", createdNewAccount, createdNewAccount);
+    }
+
+    @CacheEvict(cacheNames = CacheConfig.CACHE_PUBLIC_LOTS, allEntries = true)
+    @Transactional
+    public LotLocationResponse updatePartnerLotLocation(UUID lotId, UpdateLotLocationRequest request) {
+        SmartParkPrincipal principal = tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER);
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT address, latitude, longitude, location_source FROM lots WHERE id = ?",
+                lotId
+        );
+        if (rows.isEmpty()) {
+            throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy bãi xe");
+        }
+        Map<String, Object> before = rows.getFirst();
+        double nextLat = request.latitude();
+        double nextLng = request.longitude();
+        String nextSource = ControlCredentialSupport.normalizeOptionalEnum(
+                request.locationSource(),
+                Set.of("GPS", "COORDINATE", "GOOGLE_MAPS"),
+                "COORDINATE",
+                "Nguồn định vị bãi xe"
+        );
+        String nextAddress = (request.address() == null || request.address().isBlank())
+                ? String.format(java.util.Locale.US, "Tọa độ Google Maps (%.6f, %.6f)", nextLat, nextLng)
+                : request.address().trim();
+        String reason = (request.reason() == null || request.reason().isBlank())
+                ? "Cập nhật địa chỉ và tọa độ định vị Google Maps của bãi xe"
+                : request.reason().trim();
+
+        java.time.Instant updatedAt = java.time.Instant.now();
+        jdbcTemplate.update(
+                "UPDATE lots SET address = ?, latitude = ?, longitude = ?, location_source = ?, location_updated_at = ? WHERE id = ?",
+                nextAddress, nextLat, nextLng, nextSource, java.sql.Timestamp.from(updatedAt), lotId
+        );
+
+        auditService.record(
+                principal.userId(),
+                lotId,
+                "LOT_LOCATION_UPDATED",
+                "LOT",
+                lotId,
+                Map.of(
+                        "address", String.valueOf(before.get("address")),
+                        "latitude", ((Number) before.get("latitude")).doubleValue(),
+                        "longitude", ((Number) before.get("longitude")).doubleValue(),
+                        "locationSource", String.valueOf(before.get("location_source"))
+                ),
+                Map.of(
+                        "address", nextAddress,
+                        "latitude", nextLat,
+                        "longitude", nextLng,
+                        "locationSource", nextSource
+                ),
+                reason
+        );
+        return new LotLocationResponse(lotId, nextAddress, nextLat, nextLng, nextSource, updatedAt);
     }
 }
