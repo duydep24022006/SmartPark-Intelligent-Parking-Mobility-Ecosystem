@@ -75,10 +75,10 @@ public class GoSupportService {
         }
         if (request.sessionId() != null) {
             Integer sessOwned = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM parking_sessions WHERE id = ? AND user_id = ?",
-                    Integer.class, request.sessionId(), principal.userId());
+                    "SELECT COUNT(*) FROM parking_sessions WHERE id = ? AND user_id = ? AND lot_id = COALESCE(CAST(? AS uuid), lot_id)",
+                    Integer.class, request.sessionId(), principal.userId(), request.lotId());
             if (sessOwned == null || sessOwned == 0) {
-                throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe thuộc tài khoản của bạn");
+                throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe thuộc tài khoản của bạn tại bãi đã chọn");
             }
         }
 

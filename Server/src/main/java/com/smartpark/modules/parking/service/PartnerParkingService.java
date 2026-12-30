@@ -2,6 +2,7 @@ package com.smartpark.modules.parking.service;
 
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
+import com.smartpark.common.domain.CapacitySnapshot;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
@@ -107,7 +108,7 @@ public class PartnerParkingService {
                     cap,
                     present,
                     held,
-                    Math.max(0, cap - present - held)
+                    CapacitySnapshot.remaining(cap, present, held)
             ));
         }
         return results;
@@ -205,7 +206,7 @@ public class PartnerParkingService {
         ParkingOccupancyQueryPort.OccupancyCounts typeOcc = occ.getOrDefault(
                 vehicleType, new ParkingOccupancyQueryPort.OccupancyCounts(0, 0)
         );
-        if (cap - typeOcc.present() - typeOcc.held() <= 0) {
+        if (CapacitySnapshot.remaining(cap, typeOcc.present(), typeOcc.held()) == 0) {
             throw new ApiException(ErrorCode.CAPACITY_FULL, "Bãi xe đã hết chỗ trống khả dụng cho loại xe " + vehicleType.name());
         }
 

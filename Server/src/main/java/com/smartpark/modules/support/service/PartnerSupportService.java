@@ -39,7 +39,11 @@ public class PartnerSupportService {
 
     @Transactional(readOnly = true)
     public List<PartnerSupportTicketDto> listLotTickets(UUID lotId) {
-        tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD);
+        tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER);
+        return queryLotTickets(lotId, null);
+    }
+
+    private List<PartnerSupportTicketDto> queryLotTickets(UUID lotId, UUID ticketId) {
         return jdbcTemplate.query("""
                 SELECT st.id, st.created_at, u.full_name AS requester_name,
                        st.subject, st.status, st.closed_at,
@@ -47,7 +51,7 @@ public class PartnerSupportService {
                        (SELECT tm.body FROM ticket_messages tm WHERE tm.ticket_id = st.id ORDER BY tm.created_at DESC LIMIT 1) AS latest_msg
                 FROM support_tickets st
                 JOIN users u ON u.id = st.user_id
-                WHERE st.lot_id = ?
+                WHERE st.lot_id = ? AND (CAST(? AS uuid) IS NULL OR st.id = ?)
                 ORDER BY CASE st.status WHEN 'OPEN' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'RESOLVED' THEN 3 ELSE 4 END, st.created_at DESC
                 LIMIT 30
                 """, (rs, rowNum) -> {
@@ -64,7 +68,7 @@ public class PartnerSupportService {
                     rs.getInt("msg_count"),
                     closedTs != null ? closedTs.toInstant() : null
             );
-        }, lotId);
+        }, lotId, ticketId, ticketId);
     }
 
     @Transactional
@@ -102,8 +106,9 @@ public class PartnerSupportService {
                 "Đối tác gửi yêu cầu hỗ trợ tới SmartPark Control"
         );
 
-        return listLotTickets(lotId).stream()
-                .filter(t -> t.id().equals(ticketId))
+        // Return only the newly created support request; GUARD may report an incident
+        // but may not list other customers' complaints or read the lot-wide queue.
+        return queryLotTickets(lotId, ticketId).stream()
                 .findFirst()
                 .orElseThrow();
     }

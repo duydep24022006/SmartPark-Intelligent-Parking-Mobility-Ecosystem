@@ -4,6 +4,7 @@ import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
+import com.smartpark.common.security.TokenHasher;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.residential.dto.response.GoResidentBillDto;
 import com.smartpark.modules.residential.dto.response.GoResidentUnitDto;
@@ -99,15 +100,20 @@ public class GoResidentService {
         UUID lotId = (UUID) bill.get("lot_id");
         long amount = ((Number) bill.get("amount_vnd")).longValue();
 
-        String normalizedKey = normalizeKey(idempotencyKey);
-        String entryKey = normalizedKey != null
-                ? "go-resbill-" + billId + "-" + normalizedKey
-                : "go-resbill-" + billId + "-" + UUID.randomUUID();
-        if (normalizedKey != null && entryKeyExists(entryKey)) {
-            return getOverview();
+        if (idempotencyKey != null && idempotencyKey.length() > 64) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Idempotency-Key tối đa 64 ký tự");
         }
-
+        // Preserve all nonblank characters. The bill and whole key are hashed together
+        // so both MAIN and BONUS keys fit VARCHAR(100), without collisions from truncation.
+        String rawKey = idempotencyKey != null && !idempotencyKey.isBlank() ? idempotencyKey : null;
+        String entryKey = rawKey != null
+                ? "go-resbill2-" + TokenHasher.sha256Hex(billId + ":" + rawKey)
+                : "go-resbill2-auto-" + UUID.randomUUID();
         if (!"OPEN".equals(status)) {
+            if ("PAID".equals(status) && rawKey != null
+                    && hasMatchingDebit(entryKey, principal.userId(), amount)) {
+                return getOverview();
+            }
             throw new ApiException(ErrorCode.VERSION_CONFLICT, "Hóa đơn cư dân này không ở trạng thái chờ thanh toán");
         }
 
@@ -160,18 +166,19 @@ public class GoResidentService {
         return getOverview();
     }
 
-    private String normalizeKey(String key) {
-        if (key == null || key.isBlank()) return null;
-        String clean = key.trim().replaceAll("[^A-Za-z0-9._:-]", "");
-        if (clean.isEmpty()) return null;
-        return clean.length() > 36 ? clean.substring(0, 36) : clean;
-    }
-
-    private boolean entryKeyExists(String entryKey) {
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM wallet_transactions WHERE entry_key = ?",
-                Integer.class, entryKey
-        );
-        return count != null && count > 0;
+    // Legacy entry keys lost raw identity through normalization; never infer exact replay from them.
+    private boolean hasMatchingDebit(String entryKey, UUID userId, long amount) {
+        // A matching key is not sufficient on its own: require the original user's
+        // ledger debit for the full bill amount, including a possible bonus-only payment.
+        Boolean matches = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) > 0 AND COALESCE(SUM(wt.delta), 0) = ?
+                       AND COALESCE(BOOL_AND(wt.delta < 0), FALSE)
+                FROM wallet_transactions wt
+                JOIN wallets w ON w.id = wt.wallet_id
+                WHERE w.user_id = ? AND wt.type = 'RESIDENT_BILL_PAY'
+                  AND ((wt.entry_key = ? AND wt.balance_type = 'MAIN')
+                    OR (wt.entry_key = ? AND wt.balance_type = 'BONUS'))
+                """, Boolean.class, -amount, userId, entryKey, entryKey + "-bonus");
+        return Boolean.TRUE.equals(matches);
     }
 }

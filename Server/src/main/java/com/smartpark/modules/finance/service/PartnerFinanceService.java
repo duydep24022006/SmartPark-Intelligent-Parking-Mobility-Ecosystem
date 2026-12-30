@@ -5,6 +5,7 @@ import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
+import com.smartpark.common.security.TokenHasher;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.finance.dto.request.AssistedTopupRequest;
 import com.smartpark.modules.finance.dto.response.AssistedTopupHistoryItemDto;
@@ -56,7 +57,7 @@ public class PartnerFinanceService {
 
     @Transactional(readOnly = true)
     public PartnerFinanceOverviewDto getLotFinanceOverview(UUID lotId) {
-        tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD);
+        tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER);
 
         long parkingRev = queryLong(
                 "SELECT COALESCE(SUM(total_fee), 0) FROM parking_sessions WHERE lot_id = ? AND status IN ('PAID', 'COMPLETED')",
@@ -162,22 +163,32 @@ public class PartnerFinanceService {
         if (rawIdem.length() > 80) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Idempotency-Key tối đa 80 ký tự");
         }
-        String scopedIdemKey = "ASSISTED:" + lotId.toString().substring(0, 8) + ":" + rawIdem;
+        // Use the full lot ID, without truncating the client key, within both VARCHAR(100) limits.
+        String scopedIdemKey = "ASSISTED2:" + TokenHasher.sha256Hex(lotId + ":" + rawIdem);
+        // Preserve replay of transactions written by the previous format, but only in their original lot.
+        String legacyIdemKey = "ASSISTED:" + lotId.toString().substring(0, 8) + ":" + rawIdem;
 
         // Serialize concurrent replays with the same idempotency key
         jdbcTemplate.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, scopedIdemKey);
 
         List<Map<String, Object>> existingPayment = jdbcTemplate.queryForList("""
                 SELECT p.id AS payment_id, p.topup_order_id, t.code AS order_code,
-                       u.smart_id, u.full_name, p.amount, w.main_balance
+                       u.smart_id, u.full_name, p.amount,
+                       COALESCE(wt.balance_after, w.main_balance) AS receipt_balance
                 FROM payments p
                 JOIN topup_orders t ON t.id = p.topup_order_id
                 JOIN users u ON u.id = t.target_user_id
                 JOIN wallets w ON w.user_id = u.id
-                WHERE p.idempotency_key = ? AND p.lot_id = ?
-                """, scopedIdemKey, lotId);
+                LEFT JOIN wallet_transactions wt ON wt.payment_id = p.id AND wt.entry_key = 'LEDGER:' || p.idempotency_key
+                WHERE p.idempotency_key IN (?, ?) AND p.lot_id = ? AND p.purpose = 'ASSISTED_TOPUP'
+                ORDER BY (p.idempotency_key = ?) DESC
+                """, scopedIdemKey, legacyIdemKey, lotId, scopedIdemKey);
         if (!existingPayment.isEmpty()) {
             Map<String, Object> row = existingPayment.getFirst();
+            if (!recipientSmartId.equalsIgnoreCase((String) row.get("smart_id"))
+                    || ((Number) row.get("amount")).longValue() != request.amount()) {
+                throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT);
+            }
             return new AssistedTopupResponse(
                     (UUID) row.get("payment_id"),
                     (UUID) row.get("topup_order_id"),
@@ -185,7 +196,7 @@ public class PartnerFinanceService {
                     (String) row.get("smart_id"),
                     (String) row.get("full_name"),
                     ((Number) row.get("amount")).longValue(),
-                    ((Number) row.get("main_balance")).longValue(),
+                    ((Number) row.get("receipt_balance")).longValue(),
                     true
             );
         }

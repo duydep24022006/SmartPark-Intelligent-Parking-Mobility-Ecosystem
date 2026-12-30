@@ -1,14 +1,13 @@
-import base64
 import re
 import time
 from typing import Any
 
 import cv2
-import numpy as np
 from fast_alpr import ALPR
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from image_codec import clip_bbox, decode_base64_image, encode_jpeg_data_url
+from schemas import RecognizeRequest
 
 app = FastAPI(title="SmartPark Local AI ALPR Service", version="1.0.0")
 app.add_middleware(
@@ -24,10 +23,6 @@ alpr = ALPR(
     ocr_model="cct-xs-v1-global-model",
     detector_conf_thresh=0.15,
 )
-
-
-class RecognizeRequest(BaseModel):
-    image: str
 
 
 def format_vietnam_plate(raw: str) -> str:
@@ -49,28 +44,6 @@ def format_vietnam_plate(raw: str) -> str:
     return clean
 
 
-def decode_base64_image(data_url: str) -> np.ndarray:
-    payload = data_url.strip()
-    if "," in payload:
-        payload = payload.split(",", 1)[1]
-    try:
-        raw_bytes = base64.b64decode(payload)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Ảnh base64 không hợp lệ: {exc}") from exc
-    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is None:
-        raise HTTPException(status_code=400, detail="Không thể giải mã dữ liệu ảnh")
-    return img
-
-
-def encode_jpeg_data_url(img: np.ndarray) -> str:
-    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-    if not ok:
-        return ""
-    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
-
-
 def extract_confidence(conf: Any) -> float:
     if conf is None:
         return 0.0
@@ -78,6 +51,27 @@ def extract_confidence(conf: Any) -> float:
         vals = [float(x) for x in conf if x is not None]
         return float(sum(vals) / len(vals)) if vals else 0.0
     return float(conf)
+
+
+def predict_or_unavailable(image):
+    try:
+        return alpr.predict(image)
+    except Exception as exc:
+        # Never expose model internals or image contents in the HTTP error.
+        raise HTTPException(status_code=503, detail="Dịch vụ nhận diện biển số tạm thời chưa phản hồi") from exc
+
+
+def no_detection_result(elapsed_ms: float):
+    return {
+        "detected": False,
+        "plate": None,
+        "rawPlate": "",
+        "confidence": 0.0,
+        "bbox": None,
+        "annotatedImage": None,
+        "elapsedMs": elapsed_ms,
+        "candidates": [],
+    }
 
 
 @app.get("/health")
@@ -96,32 +90,21 @@ def recognize(req: RecognizeRequest):
     img = decode_base64_image(req.image)
     h, w = img.shape[:2]
 
-    results = alpr.predict(img)
+    results = predict_or_unavailable(img)
 
     # Nếu ảnh cắt quá sát biển số nên detector không thấy khung biên -> thêm viền đệm trắng rồi thử lại
     padded_offset = (0, 0)
-    working_img = img
     if not results:
         pad_y, pad_x = max(40, h // 4), max(40, w // 4)
         padded = cv2.copyMakeBorder(img, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT, value=(235, 235, 235))
-        results = alpr.predict(padded)
+        results = predict_or_unavailable(padded)
         if results:
-            working_img = padded
             padded_offset = (pad_x, pad_y)
 
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
 
     if not results:
-        return {
-            "detected": False,
-            "plate": None,
-            "rawPlate": "",
-            "confidence": 0.0,
-            "bbox": None,
-            "annotatedImage": None,
-            "elapsedMs": elapsed_ms,
-            "candidates": [],
-        }
+        return no_detection_result(elapsed_ms)
 
     candidates = []
     for r in results:
@@ -131,17 +114,10 @@ def recognize(req: RecognizeRequest):
         det_conf = float(r.detection.confidence) if r.detection else 0.0
         combined_conf = round(((ocr_conf if ocr_conf > 0 else det_conf) * 100.0), 1)
         box = r.detection.bounding_box if r.detection else None
-        px, py = padded_offset
-        bbox_dict = (
-            {
-                "x1": max(0, int(box.x1) - px),
-                "y1": max(0, int(box.y1) - py),
-                "x2": min(w, int(box.x2) - px),
-                "y2": min(h, int(box.y2) - py),
-            }
-            if box is not None
-            else None
-        )
+        bbox_dict = clip_bbox(box, w, h, padded_offset)
+        if box is not None and bbox_dict is None:
+            # A box entirely outside the original photograph (padding only) is not evidence.
+            continue
         formatted = format_vietnam_plate(raw_text)
         candidates.append(
             {
@@ -152,6 +128,9 @@ def recognize(req: RecognizeRequest):
                 "bbox": bbox_dict,
             }
         )
+
+    if not candidates:
+        return no_detection_result(elapsed_ms)
 
     # Chọn kết quả có biển số hợp lệ + độ tin cậy cao nhất
     candidates.sort(key=lambda c: (len(c["rawPlate"]) >= 7, c["confidence"]), reverse=True)

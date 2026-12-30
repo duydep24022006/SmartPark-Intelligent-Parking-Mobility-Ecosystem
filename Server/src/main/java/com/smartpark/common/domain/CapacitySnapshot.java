@@ -22,8 +22,12 @@ public record CapacitySnapshot(
         if (capacity < 0 || present < 0 || held < 0 || reservationQuota < 0) {
             throw new IllegalArgumentException("Capacity counters must be non-negative");
         }
-        int available = Math.max(0, capacity - present - held);
+        int available = remaining(capacity, present, held);
         return new CapacitySnapshot(vehicleType, capacity, present, held, available, reservationQuota, version);
+    }
+
+    public static int remaining(int capacity, int present, int held) {
+        return (int) Math.max(0L, (long) capacity - present - held);
     }
 
     public boolean canAcceptNewEntry() {
@@ -31,6 +35,6 @@ public record CapacitySnapshot(
     }
 
     public boolean canReduceCapacityTo(int newCapacity) {
-        return newCapacity >= 0 && newCapacity >= (present + held);
+        return newCapacity >= 0 && newCapacity >= ((long) present + held);
     }
 }

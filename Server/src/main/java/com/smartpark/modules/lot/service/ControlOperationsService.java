@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
+import com.smartpark.common.domain.CapacitySnapshot;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
@@ -621,16 +622,16 @@ public class ControlOperationsService {
                     occByLot.getOrDefault(lotId, Map.of());
             int present = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::present).sum();
             int held = occ.values().stream().mapToInt(ParkingOccupancyQueryPort.OccupancyCounts::held).sum();
-            int available = Math.max(0, capacity - present - held);
+            int available = CapacitySnapshot.remaining(capacity, present, held);
 
             Map<com.smartpark.common.domain.VehicleType, Integer> typeCaps = capByLotAndType.getOrDefault(lotId, Map.of());
             int motoCap = typeCaps.getOrDefault(com.smartpark.common.domain.VehicleType.MOTORBIKE, 0);
             ParkingOccupancyQueryPort.OccupancyCounts motoOcc = occ.get(com.smartpark.common.domain.VehicleType.MOTORBIKE);
-            int motoAvail = Math.max(0, motoCap - (motoOcc != null ? motoOcc.present() + motoOcc.held() : 0));
+            int motoAvail = motoOcc == null ? motoCap : CapacitySnapshot.remaining(motoCap, motoOcc.present(), motoOcc.held());
 
             int carCap = typeCaps.getOrDefault(com.smartpark.common.domain.VehicleType.CAR, 0);
             ParkingOccupancyQueryPort.OccupancyCounts carOcc = occ.get(com.smartpark.common.domain.VehicleType.CAR);
-            int carAvail = Math.max(0, carCap - (carOcc != null ? carOcc.present() + carOcc.held() : 0));
+            int carAvail = carOcc == null ? carCap : CapacitySnapshot.remaining(carCap, carOcc.present(), carOcc.held());
 
             Map<String, Boolean> capMap = new LinkedHashMap<>();
             Map<String, Boolean> stored = capsByLot.getOrDefault(lotId, Map.of());

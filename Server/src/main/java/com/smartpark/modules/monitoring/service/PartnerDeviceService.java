@@ -56,7 +56,7 @@ public class PartnerDeviceService {
                        d.connection_type, d.status, d.last_latency_ms, d.telemetry_mode,
                        d.pending_command, d.last_heartbeat_at, d.last_seen_at
                 FROM devices d
-                LEFT JOIN gates g ON g.id = d.gate_id
+                LEFT JOIN gates g ON g.id = d.gate_id AND g.lot_id = d.lot_id
                 WHERE d.lot_id = ?
                 ORDER BY CASE d.status WHEN 'DEGRADED' THEN 1 WHEN 'OFFLINE' THEN 2 WHEN 'MAINTENANCE' THEN 3 ELSE 4 END, d.name ASC
                 """, (rs, rowNum) -> {

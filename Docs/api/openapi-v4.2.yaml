@@ -50,6 +50,20 @@ components:
         maxLength: 64
 
   schemas:
+    VnpayOrder:
+      type: object
+      required: [orderId, status, amount, bonusAmount, expiresAt]
+      properties:
+        orderId: {type: string, format: uuid}
+        status: {type: string, enum: [PENDING, SUCCESS, CANCELLED, FAILED, EXPIRED, DISPUTED]}
+        amount: {type: integer, format: int64}
+        bonusAmount: {type: integer, format: int64}
+        expiresAt: {type: string, format: date-time}
+        checkoutUrl:
+          type: string
+          format: uri
+          nullable: true
+          description: Chỉ có giá trị khi tạo hoặc thử lại đơn PENDING. Không ghi log.
     ErrorResponse:
       type: object
       required: [code, message, requestId, timestamp]
@@ -201,6 +215,136 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
 paths:
+  /api/v1/me/wallet/topups/catalog:
+    get:
+      summary: Kênh VNPAY Sandbox và gói VND đang mở, tối đa 100 gói không kèm điểm
+      security: [{BearerAuth: []}]
+      responses:
+        '200':
+          description: Hai mảng rỗng khi kênh tắt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channels, packages]
+                properties:
+                  channels:
+                    type: array
+                    items:
+                      type: object
+                      required: [provider, displayName]
+                      properties:
+                        provider: {type: string, enum: [VNPAY]}
+                        displayName: {type: string}
+                  packages:
+                    type: array
+                    items:
+                      type: object
+                      required: [packageId, amount, bonusAmount]
+                      properties:
+                        packageId: {type: string, format: uuid}
+                        amount: {type: integer, format: int64}
+                        bonusAmount: {type: integer, format: int64}
+        '401': {description: Chưa đăng nhập}
+        '403': {description: Không phải người dùng Go}
+  /api/v1/me/wallet/topups/orders:
+    post:
+      summary: Tạo đơn nạp ví của chính người dùng Go, hiệu lực 15 phút
+      security: [{BearerAuth: []}]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, packageId]
+              properties:
+                provider: {type: string, enum: [VNPAY]}
+                packageId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Đơn mới hoặc đơn đã tạo với cùng khóa và gói
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VnpayOrder'}
+        '401': {description: Chưa đăng nhập}
+        '403': {description: Không phải người dùng Go}
+        '409': {description: Khóa đã dùng cho gói khác}
+        '422': {description: Gói hoặc khóa không hợp lệ}
+        '503': {description: VNPAY Sandbox chưa bật}
+  /api/v1/me/wallet/topups/orders/{id}:
+    get:
+      summary: Tra cứu trạng thái đơn của chính người dùng Go
+      security: [{BearerAuth: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Chỉ SUCCESS xác nhận ví đã được cộng
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VnpayOrder'}
+        '401': {description: Chưa đăng nhập}
+        '403': {description: Không phải người dùng Go}
+        '404': {description: Không tìm thấy đơn thuộc tài khoản}
+  /api/v1/public/vnpay/ipn:
+    get:
+      summary: Xác minh IPN và ghi sổ một lần khi thanh toán thành công đúng hạn
+      description: Tham số truy vấn vnp_* theo VNPAY 2.1.0, HMAC-SHA512. Không ghi log chuỗi truy vấn.
+      security: []
+      parameters:
+        - {in: query, name: vnp_SecureHash, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TmnCode, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TxnRef, required: true, schema: {type: string}}
+        - {in: query, name: vnp_Amount, required: true, schema: {type: string}}
+        - {in: query, name: vnp_CurrCode, schema: {type: string, enum: [VND]}}
+        - {in: query, name: vnp_ResponseCode, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TransactionStatus, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TransactionNo, schema: {type: string}}
+      responses:
+        '200':
+          description: Phản hồi giao thức, không dùng làm trạng thái ví
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [RspCode, Message]
+                properties:
+                  RspCode: {type: string}
+                  Message: {type: string}
+  /api/v1/public/vnpay/return:
+    get:
+      summary: Chỉ kiểm tra chữ ký Return, không ghi sổ
+      description: Tham số truy vấn vnp_* theo VNPAY 2.1.0, HMAC-SHA512. Không ghi log chuỗi truy vấn.
+      security: []
+      parameters:
+        - {in: query, name: vnp_SecureHash, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TmnCode, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TxnRef, required: true, schema: {type: string}}
+        - {in: query, name: vnp_Amount, required: true, schema: {type: string}}
+        - {in: query, name: vnp_CurrCode, schema: {type: string, enum: [VND]}}
+        - {in: query, name: vnp_ResponseCode, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TransactionStatus, required: true, schema: {type: string}}
+        - {in: query, name: vnp_TransactionNo, schema: {type: string}}
+      responses:
+        '200':
+          description: Phản hồi giao thức, không dùng làm trạng thái ví
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [RspCode, Message]
+                properties:
+                  RspCode: {type: string}
+                  Message: {type: string}
   /actuator/health:
     get:
       tags: [Health]

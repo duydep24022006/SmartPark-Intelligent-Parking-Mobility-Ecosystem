@@ -49,6 +49,22 @@ class DomainEdgeCasesUnitTest {
     }
 
     @Test
+    void extremeOccupancyCannotReopenEntry() {
+        CapacitySnapshot full = CapacitySnapshot.compute(VehicleType.CAR, 10, Integer.MAX_VALUE, Integer.MAX_VALUE, 0, 1L);
+        assertThat(full.available()).isZero();
+        assertThat(full.canAcceptNewEntry()).isFalse();
+    }
+
+    @Test
+    void reductionUsesExactOccupancyAcrossIntBoundary() {
+        CapacitySnapshot atLimit = CapacitySnapshot.compute(VehicleType.CAR, Integer.MAX_VALUE, Integer.MAX_VALUE - 1, 1, 0, 1L);
+        assertThat(atLimit.canReduceCapacityTo(Integer.MAX_VALUE)).isTrue();
+        CapacitySnapshot beyond = CapacitySnapshot.compute(VehicleType.CAR, Integer.MAX_VALUE, Integer.MAX_VALUE, 1, 0, 1L);
+        assertThat(beyond.canReduceCapacityTo(Integer.MAX_VALUE)).isFalse();
+        assertThat(beyond.canReduceCapacityTo(0)).isFalse();
+    }
+
+    @Test
     void capacitySnapshotClampsOverflowOccupancyAndRejectsNegativeInputs() {
         CapacitySnapshot overbooked = CapacitySnapshot.compute(VehicleType.MOTORBIKE, 10, 8, 4, 2, 3L);
         assertThat(overbooked.available()).isZero();

@@ -56,10 +56,10 @@ public class PartnerResidentService {
                        rp.display_name, rvl.plate_normalized, rvl.vehicle_type,
                        rbi.amount_vnd, rbi.status
                 FROM resident_billing_items rbi
-                JOIN monthly_passes mp ON mp.id = rbi.monthly_pass_id
-                JOIN resident_vehicle_links rvl ON rvl.id = mp.resident_vehicle_link_id
-                JOIN residential_units ru ON ru.id = rvl.unit_id
-                JOIN resident_profiles rp ON rp.id = rvl.resident_id
+                JOIN monthly_passes mp ON mp.id = rbi.monthly_pass_id AND mp.lot_id = rbi.lot_id
+                JOIN resident_vehicle_links rvl ON rvl.id = mp.resident_vehicle_link_id AND rvl.lot_id = rbi.lot_id
+                JOIN residential_units ru ON ru.id = rvl.unit_id AND ru.lot_id = rbi.lot_id
+                JOIN resident_profiles rp ON rp.id = rvl.resident_id AND rp.lot_id = rbi.lot_id
                 WHERE rbi.lot_id = ?
                 ORDER BY ru.code ASC, rbi.created_at DESC
                 """, (rs, rowNum) -> {
@@ -193,7 +193,17 @@ public class PartnerResidentService {
     public ResidentRoomDto collectResidentFee(UUID lotId, UUID billingItemId) {
         SmartParkPrincipal principal = tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD);
         int updated = jdbcTemplate.update(
-                "UPDATE resident_billing_items SET status = 'PAID' WHERE id = ? AND lot_id = ? AND status = 'OPEN'",
+                """
+                UPDATE resident_billing_items rbi SET status = 'PAID'
+                WHERE rbi.id = ? AND rbi.lot_id = ? AND rbi.status = 'OPEN'
+                  AND EXISTS (
+                      SELECT 1 FROM monthly_passes mp
+                      JOIN resident_vehicle_links rvl ON rvl.id = mp.resident_vehicle_link_id AND rvl.lot_id = rbi.lot_id
+                      JOIN residential_units ru ON ru.id = rvl.unit_id AND ru.lot_id = rbi.lot_id
+                      JOIN resident_profiles rp ON rp.id = rvl.resident_id AND rp.lot_id = rbi.lot_id
+                      WHERE mp.id = rbi.monthly_pass_id AND mp.lot_id = rbi.lot_id
+                  )
+                """,
                 billingItemId, lotId
         );
         if (updated == 0) {

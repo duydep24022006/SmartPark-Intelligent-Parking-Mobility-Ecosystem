@@ -1,5 +1,12 @@
 package com.smartpark;
 
+import com.smartpark.common.domain.CapacitySnapshot;
+import com.smartpark.common.domain.VehicleType;
+import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -320,6 +327,105 @@ class PartnerModuleIntegrationTest {
     }
 
     @Test
+    void concurrentEntriesClaimLastCarSlotOnce() throws Exception {
+        String token = login("owner.a@smartpark.local", "PARTNER", null);
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = List.of("30K11122", "30K33344").stream().map(plate -> pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(post("/api/v1/partner/lots/{lotId}/sessions/entry", lotAlphaId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"plate\":\"" + plate + "\",\"vehicleType\":\"CAR\"}"))
+                        .andReturn().getResponse().getStatus();
+            })).toList();
+            assertThat(List.of(results.getFirst().get(), results.getLast().get()))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM parking_sessions WHERE lot_id = ?",
+                Integer.class, lotAlphaId)).isOne();
+    }
+
+    @Autowired
+    private ParkingOccupancyQueryPort occupancy;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void entryWinsLastSlotAgainstSameVehicleReservation(boolean explicitVehicle) throws Exception {
+        String owner = login("owner.a@smartpark.local", "PARTNER", null);
+        String driver = login("driver.p@smartpark.local", "GO", null);
+        UUID vehicle = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO vehicles (id, owner_user_id, plate_normalized, vehicle_type, is_verified, theft_locked)
+                VALUES (?, ?, '30K11122', 'CAR', TRUE, FALSE)
+                """, vehicle, driverId);
+        String body = objectMapper.writeValueAsString(explicitVehicle
+                ? java.util.Map.of("lotId", lotAlphaId, "vehicleId", vehicle)
+                : java.util.Map.of("lotId", lotAlphaId));
+
+        // Queue entry first on the last slot. Reservation must reach capacity with its vehicle locked.
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var lock = connection.prepareStatement("""
+                     SELECT capacity FROM lot_capacities WHERE lot_id = ? AND vehicle_type = 'CAR' FOR UPDATE
+                     """)) {
+            connection.setAutoCommit(false);
+            lock.setObject(1, lotAlphaId);
+            lock.execute();
+            try {
+                var entry = pool.submit(() -> mockMvc.perform(
+                        post("/api/v1/partner/lots/{lotId}/sessions/entry", lotAlphaId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"plate\":\"30K-111.22\",\"vehicleType\":\"CAR\"}")));
+                awaitCapacityWaiters(1);
+                var reservation = pool.submit(() -> mockMvc.perform(post("/api/v1/me/reservations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver)
+                        .contentType(MediaType.APPLICATION_JSON).content(body)));
+                awaitCapacityWaiters(2);
+                connection.commit();
+                entry.get(10, TimeUnit.SECONDS).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.status").value("ACTIVE"));
+                reservation.get(10, TimeUnit.SECONDS).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("CAPACITY_FULL"));
+            } finally {
+                connection.rollback();
+            }
+        }
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM parking_sessions WHERE lot_id = ? AND vehicle_id = ?
+                AND vehicle_type = 'CAR' AND status = 'ACTIVE'
+                """, Integer.class, lotAlphaId, vehicle)).isOne();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM reservations WHERE vehicle_id = ?",
+                Integer.class, vehicle)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM capacity_holds WHERE lot_id = ?",
+                Integer.class, lotAlphaId)).isZero();
+        var cars = occupancy.findOccupancyByLot(lotAlphaId).get(VehicleType.CAR);
+        assertThat(cars.present()).isOne();
+        assertThat(cars.held()).isZero();
+        assertThat(CapacitySnapshot.remaining(1, cars.present(), cars.held())).isZero();
+    }
+
+    private void awaitCapacityWaiters(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            int waiting = jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                    AND wait_event_type = 'Lock' AND query ILIKE '%FROM lot_capacities%FOR UPDATE%'
+                    """, Integer.class);
+            if (waiting == expected) return;
+            Thread.sleep(20);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Expected " + expected + " blocked capacity queries");
+    }
+
+    private void assertCars(int expected) {
+        var cars = occupancy.findOccupancyByLot(lotAlphaId).get(VehicleType.CAR);
+        assertThat(cars == null ? 0 : cars.present()).isEqualTo(expected);
+    }
+
+    @Test
     void partnerParkingEnforcesActiveLotPerVehicleTypeCapacityAndTwoStepExit() throws Exception {
         String ownerAlphaToken = login("owner.a@smartpark.local", "PARTNER", null);
 
@@ -372,6 +478,12 @@ class PartnerModuleIntegrationTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("PAYMENT_REQUIRED"));
 
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM parking_sessions WHERE id = ? AND status = 'ACTIVE'
+                AND exit_qr_verified_at IS NULL
+                """, Integer.class, UUID.fromString(sessionId))).isOne();
+        assertCars(1);
+
         // Step 1 pay with matching plate + guest ticket QR -> PAID
         mockMvc.perform(post("/api/v1/partner/lots/{lotId}/sessions/{sessionId}/pay", lotAlphaId, sessionId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerAlphaToken)
@@ -381,6 +493,14 @@ class PartnerModuleIntegrationTest {
                 .andExpect(jsonPath("$.status").value("PAID"))
                 .andExpect(jsonPath("$.exitQrVerified").value(true));
 
+        assertCars(1);
+        mockMvc.perform(post("/api/v1/partner/lots/{lotId}/sessions/entry", lotAlphaId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerAlphaToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"plate\":\"30K11122\",\"vehicleType\":\"CAR\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
+
         // Step 2 exit with matching plate -> COMPLETED
         mockMvc.perform(post("/api/v1/partner/lots/{lotId}/sessions/{sessionId}/exit", lotAlphaId, sessionId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerAlphaToken)
@@ -388,6 +508,7 @@ class PartnerModuleIntegrationTest {
                         .content("{\"exitPlate\":\"30K-111.22\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
+        assertCars(0);
     }
 
     @Test

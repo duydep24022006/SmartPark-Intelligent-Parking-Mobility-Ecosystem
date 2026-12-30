@@ -1,5 +1,10 @@
 package com.smartpark;
 
+import com.smartpark.common.domain.CapacitySnapshot;
+import com.smartpark.common.domain.VehicleType;
+import com.smartpark.modules.parking.service.ParkingOccupancyQueryPort;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.List;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -18,11 +23,16 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -155,6 +165,120 @@ class GoModuleIntegrationTest {
     }
 
     @Test
+    void topupSerializesConcurrentRetries() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        CyclicBarrier start = new CyclicBarrier(2);
+        Callable<Integer> retry = () -> {
+            start.await(10, TimeUnit.SECONDS);
+            return submitTopup(token, "parallel", 100_000).andReturn().getResponse().getStatus();
+        };
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(retry);
+            var second = executor.submit(retry);
+            assertThat(first.get()).isEqualTo(200);
+            assertThat(second.get()).isEqualTo(200);
+        }
+        assertThat(jdbcTemplate.queryForList("SELECT delta FROM wallet_transactions", Long.class))
+                .containsExactlyInAnyOrder(100_000L, 2_000L);
+    }
+
+    @Test
+    void topupProtectsLegacyEntries() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        String prefix = "z".repeat(48);
+        jdbcTemplate.update("""
+                INSERT INTO wallet_transactions (wallet_id, balance_type, type, delta, balance_after, entry_key)
+                SELECT id, 'MAIN', 'TOPUP', 10000, 50000, legacy.key
+                FROM wallets CROSS JOIN (VALUES (?), (?)) AS legacy(key) WHERE user_id = ?
+                """, "go-topup-" + driverAId + "-" + prefix, "go-topup-" + driverAId + "-short", driverAId);
+        submitTopup(token, "short", 10_000).andExpect(status().isConflict());
+        submitTopup(token, prefix, 10_000).andExpect(status().isConflict());
+        submitTopup(token, "sh/ort", 10_000).andExpect(status().isConflict());
+        submitTopup(token, prefix + "old", 10_000).andExpect(status().isConflict());
+        submitTopup(token, prefix + "old", 20_000).andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wallet_transactions", Integer.class))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void topupValidatesKeyAndScopesItToDriver() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        String key = "a".repeat(64);
+        submitTopup(token, key + "b", 100_000).andExpect(status().isUnprocessableEntity());
+        submitTopup(token, key, 100_000).andExpect(status().isOk());
+        submitTopup(token, key, 100_000).andExpect(status().isOk());
+        submitTopup(loginGo("driver.b@smartpark.local"), key, 10_000).andExpect(status().isOk())
+                .andExpect(jsonPath("$.wallet.mainBalance").value(60_000));
+        mockMvc.perform(post("/api/v1/me/wallet/topup")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("amount", 100_000, "channel", "OTHER"))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void topupPreservesOpaqueKeysAndChecksLegacyRandomEntries() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        String key = "a".repeat(48) + "/ +%=?" + "x".repeat(10);
+        submitTopup(token, key, 10_000).andExpect(status().isOk());
+        submitTopup(token, key, 10_000).andExpect(status().isOk());
+        submitTopup(token, key, 20_000).andExpect(status().isConflict());
+        submitTopup(token, key.replace("/", "!"), 10_000).andExpect(status().isOk())
+                .andExpect(jsonPath("$.wallet.mainBalance").value(70_000));
+        submitTopup(token, "///", 10_000).andExpect(status().isOk());
+        submitTopup(token, "///", 10_000).andExpect(status().isOk());
+        jdbcTemplate.update("""
+                INSERT INTO wallet_transactions (wallet_id, balance_type, type, delta, balance_after, entry_key)
+                SELECT id, 'MAIN', 'TOPUP', 10000, 80000, ? FROM wallets WHERE user_id = ?
+                """, "topup-" + UUID.randomUUID(), driverAId);
+        submitTopup(token, "???", 10_000).andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wallet_transactions", Integer.class))
+                .isEqualTo(4);
+    }
+
+    @Test
+    void topupAllowsMissingAndBlankKeys() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        mockMvc.perform(post("/api/v1/me/wallet/topup")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("amount", 10_000))))
+                .andExpect(status().isOk());
+        submitTopup(token, "   ", 10_000).andExpect(status().isOk())
+                .andExpect(jsonPath("$.wallet.mainBalance").value(70_000));
+    }
+
+    @Test
+    void topupRejectsChangedAmount() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        submitTopup(token, "same", 100_000).andExpect(status().isOk());
+        submitTopup(token, "same", 200_000).andExpect(status().isConflict());
+    }
+
+    @Test
+    void topupUsesEntireKey() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        String prefix = "x".repeat(48);
+        submitTopup(token, prefix + "a", 100_000).andExpect(status().isOk());
+        submitTopup(token, prefix + "b", 100_000).andExpect(status().isOk())
+                .andExpect(jsonPath("$.wallet.mainBalance").value(250_000))
+                .andExpect(jsonPath("$.wallet.bonusBalance").value(4_000));
+        submitTopup(token, prefix + "a", 100_000).andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wallet_transactions", Integer.class))
+                .isEqualTo(4);
+    }
+
+    private ResultActions submitTopup(String token, String key, int amount)
+            throws Exception {
+        return mockMvc.perform(post("/api/v1/me/wallet/topup")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("amount", amount))));
+    }
+
+    @Test
     void idempotentTopupAndAutoPayPersistToDatabase() throws Exception {
         String tokenA = loginGo("driver.a@smartpark.local");
 
@@ -181,6 +305,108 @@ class GoModuleIntegrationTest {
         Boolean dbFlag = jdbcTemplate.queryForObject(
                 "SELECT one_tap_enabled FROM wallets WHERE user_id = ?", Boolean.class, driverAId);
         assertThat(dbFlag).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void concurrentReservationsKeepOneLiveHoldPerVehicle(boolean explicitVehicle) throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        String body = objectMapper.writeValueAsString(explicitVehicle
+                ? Map.of("lotId", lotId, "vehicleId", vehicleAId) : Map.of("lotId", lotId));
+        Callable<Integer> reserve = () -> mockMvc.perform(post("/api/v1/me/reservations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andReturn().getResponse().getStatus();
+
+        // Hold capacity until both requests are blocked in PostgreSQL, even on fast machines.
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var lock = connection.prepareStatement(
+                     "SELECT capacity FROM lot_capacities WHERE lot_id = ? FOR UPDATE")) {
+            connection.setAutoCommit(false);
+            lock.setObject(1, lotId);
+            lock.execute();
+            var first = pool.submit(reserve);
+            var second = pool.submit(reserve);
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                int waiting;
+                do {
+                    waiting = jdbcTemplate.queryForObject("""
+                            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                            AND (query ILIKE '%FROM lot_capacities%' OR query ILIKE '%FROM vehicles%')
+                            """, Integer.class);
+                    if (waiting == 2) break;
+                    Thread.sleep(20);
+                } while (System.nanoTime() < deadline);
+                assertThat(waiting).isEqualTo(2);
+            } finally {
+                connection.rollback();
+            }
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertReservationRows(1);
+    }
+
+    @Test
+    void rollbackRestoresBothReservationAndHold(@Autowired TransactionTemplate tx)
+            throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        var request = post("/api/v1/me/reservations")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("lotId", lotId, "vehicleId", vehicleAId)));
+        tx.executeWithoutResult(transaction -> {
+            try {
+                mockMvc.perform(request).andExpect(status().isOk());
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+            assertReservationRows(1);
+            transaction.setRollbackOnly();
+        });
+        assertReservationRows(0);
+    }
+
+    private void assertReservationRows(int expected) {
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM reservations WHERE vehicle_id = ?",
+                Integer.class, vehicleAId)).isEqualTo(expected);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM capacity_holds WHERE lot_id = ?",
+                Integer.class, lotId)).isEqualTo(expected);
+    }
+
+    @Test
+    void expiredHoldReleasesLastSlotAndAllowsRebooking() throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        jdbcTemplate.update("UPDATE lot_capacities SET capacity = 2, reservation_quota = 1 WHERE lot_id = ? AND vehicle_type = 'MOTORBIKE'", lotId);
+        String body = objectMapper.writeValueAsString(Map.of("lotId", lotId, "vehicleId", vehicleAId));
+        for (int i = 0; i < 2; i++) {
+            checkCapacity(0, 1);
+            mockMvc.perform(post("/api/v1/me/reservations")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk());
+            checkCapacity(1, 0);
+            if (i == 0) {
+                jdbcTemplate.update("""
+                        UPDATE reservations SET arrival_at = now() - interval '31 minutes',
+                        hold_until = now() - interval '1 minute' WHERE vehicle_id = ?
+                        """, vehicleAId);
+                jdbcTemplate.update("UPDATE capacity_holds SET expires_at = now() - interval '1 minute' WHERE lot_id = ?", lotId);
+            }
+        }
+    }
+
+    @Autowired
+    private ParkingOccupancyQueryPort occupancy;
+
+    private void checkCapacity(int held, int available) {
+        var counts = occupancy.findOccupancyByLot(lotId).get(VehicleType.MOTORBIKE);
+        assertThat(counts.present()).isOne();
+        assertThat(counts.held()).isEqualTo(held);
+        assertThat(CapacitySnapshot.remaining(2, counts.present(), counts.held()))
+                .isEqualTo(available);
     }
 
     @Test

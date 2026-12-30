@@ -3,6 +3,7 @@ package com.smartpark.modules.lot.service;
 import com.smartpark.common.util.ControlCredentialSupport;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
+import com.smartpark.common.domain.CapacitySnapshot;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
@@ -105,7 +106,7 @@ public class CapacityManagementService {
             if (existing == null) {
                 throw new ApiException(ErrorCode.NOT_FOUND, "Bãi xe chưa có cấu hình sức chứa cho loại phương tiện " + vt);
             }
-            int occupied = countPresentForType(lotId, vt) + countActiveHoldsForType(lotId, vt);
+            long occupied = (long) countPresentForType(lotId, vt) + countActiveHoldsForType(lotId, vt);
             if (adj.newCapacity() < occupied) {
                 throw new ApiException(
                         ErrorCode.CAPACITY_FULL,
@@ -191,7 +192,7 @@ public class CapacityManagementService {
             long version = ((Number) r.get("version")).longValue();
             int present = countPresentForType(lotId, vt);
             int held = countActiveHoldsForType(lotId, vt);
-            items.add(new VehicleCapacityItem(vt, cap, quota, present, held, Math.max(0, cap - present - held), version));
+            items.add(new VehicleCapacityItem(vt, cap, quota, present, held, CapacitySnapshot.remaining(cap, present, held), version));
         }
         return items;
     }

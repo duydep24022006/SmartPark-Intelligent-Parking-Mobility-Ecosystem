@@ -2,6 +2,7 @@ package com.smartpark.modules.wallet.service;
 
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
+import com.smartpark.common.domain.CapacitySnapshot;
 import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
@@ -32,6 +33,8 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -211,12 +214,34 @@ public class GoCustomerService {
         }
 
         UUID walletId = (UUID) rows.getFirst().get("id");
-        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
-        String mainEntryKey = normalizedKey != null
-                ? "go-topup-" + principal.userId() + "-" + normalizedKey
-                : "topup-" + UUID.randomUUID();
-        if (normalizedKey != null && entryKeyExists(mainEntryKey)) {
-            return getDashboard();
+        String channel = request.channel() == null || request.channel().isBlank() ? "VIETQR" : request.channel().trim();
+        boolean keyed = idempotencyKey != null && !idempotencyKey.isBlank();
+        String mainEntryKey = "go-tu2-unkeyed-" + UUID.randomUUID();
+        if (keyed) {
+            if (idempotencyKey.codePointCount(0, idempotencyKey.length()) > 64) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Idempotency-Key không hợp lệ");
+            }
+            // Old keys stripped to empty received random topup-UUID entries, indistinguishable from unkeyed requests.
+            String legacySuffix = normalizeIdempotencyKey(idempotencyKey);
+            String legacyKey = legacySuffix == null ? null : "go-topup-" + principal.userId() + "-" + legacySuffix;
+            // Two unpadded SHA-256 digests fit entry_key VARCHAR(100), including the bonus prefix.
+            String prefix = "go-tu2-" + topupDigest(principal.userId() + ":" + idempotencyKey) + "-";
+            mainEntryKey = prefix + topupDigest(request.amount() + ":" + channel);
+            List<Map<String, Object>> previous = jdbcTemplate.queryForList("""
+                    SELECT entry_key, delta FROM wallet_transactions
+                    WHERE wallet_id = ? AND balance_type = 'MAIN' AND type = 'TOPUP'
+                      AND (entry_key = ? OR entry_key LIKE ? OR (? AND entry_key LIKE 'topup-%'))
+                    LIMIT 2
+                    """, walletId, legacyKey, prefix + "%", legacySuffix == null);
+            if (!previous.isEmpty()) {
+                Map<String, Object> entry = previous.getFirst();
+                // Legacy entries cannot prove the original channel or recover stripped/truncated keys.
+                if (previous.size() != 1 || !mainEntryKey.equals(entry.get("entry_key"))
+                        || ((Number) entry.get("delta")).longValue() != request.amount()) {
+                    throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT);
+                }
+                return getDashboard();
+            }
         }
 
         long currentBalance = ((Number) rows.getFirst().get("main_balance")).longValue();
@@ -241,8 +266,8 @@ public class GoCustomerService {
                 Timestamp.from(now)
         );
         if (bonusAmount > 0) {
-            String bonusEntryKey = normalizedKey != null
-                    ? "go-topup-bonus-" + principal.userId() + "-" + normalizedKey
+            String bonusEntryKey = keyed
+                    ? "b-" + mainEntryKey
                     : "topup-bonus-" + UUID.randomUUID();
             jdbcTemplate.update("""
                     INSERT INTO wallet_transactions (wallet_id, balance_type, type, delta, balance_after, entry_key, created_at)
@@ -267,7 +292,7 @@ public class GoCustomerService {
                         "mainBalance", newBalance,
                         "bonusBalance", newBonus,
                         "bonusAwarded", bonusAmount,
-                        "channel", request.channel() == null || request.channel().isBlank() ? "VIETQR" : request.channel().trim()
+                        "channel", channel
                 ),
                 "Nạp tiền vào ví SmartPark +" + request.amount() + "đ"
                         + (bonusAmount > 0 ? " (thưởng +" + bonusAmount + "đ)" : "")
@@ -454,10 +479,10 @@ public class GoCustomerService {
 
         List<Map<String, Object>> vehicleRows = request.vehicleId() != null
                 ? jdbcTemplate.queryForList(
-                        "SELECT id, vehicle_type FROM vehicles WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL",
+                        "SELECT id, vehicle_type FROM vehicles WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL FOR NO KEY UPDATE",
                         request.vehicleId(), principal.userId())
                 : jdbcTemplate.queryForList(
-                        "SELECT id, vehicle_type FROM vehicles WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1",
+                        "SELECT id, vehicle_type FROM vehicles WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1 FOR NO KEY UPDATE",
                         principal.userId());
         if (vehicleRows.isEmpty()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tài khoản chưa có phương tiện để đặt chỗ");
@@ -484,7 +509,7 @@ public class GoCustomerService {
                 vehicleType,
                 new ParkingOccupancyQueryPort.OccupancyCounts(0, 0)
         );
-        if (typeCap - typeOcc.present() - typeOcc.held() <= 0) {
+        if (CapacitySnapshot.remaining(typeCap, typeOcc.present(), typeOcc.held()) == 0) {
             throw new ApiException(ErrorCode.CAPACITY_FULL, "Bãi xe đã hết suất đặt chỗ khả dụng cho loại phương tiện này");
         }
 
@@ -683,6 +708,11 @@ public class GoCustomerService {
         if (amount >= 200_000L) return 5_000L;
         if (amount >= 100_000L) return 2_000L;
         return 0L;
+    }
+
+    private String topupDigest(String value) {
+        // Standard Base64 has no SQL LIKE wildcards.
+        return Base64.getEncoder().withoutPadding().encodeToString(HexFormat.of().parseHex(TokenHasher.sha256Hex(value)));
     }
 
     private String normalizeIdempotencyKey(String key) {
