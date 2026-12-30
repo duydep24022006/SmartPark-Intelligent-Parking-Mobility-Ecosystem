@@ -176,7 +176,7 @@ class IdentityUnitTest {
                 userId, NOW, "drv@test.local", "0912345678", "SP-DRV-10",
                 "Tai Xe", "pwHash", "ACTIVE", true, false, null
         );
-        when(userRepository.findByIdentifier("drv@test.local")).thenReturn(Optional.of(driver));
+        when(userRepository.findGoByIdentifierForUpdate("drv@test.local")).thenReturn(Optional.of(driver));
         when(passwordEncoder.matches("Secret@2026", "pwHash")).thenReturn(true);
         when(userRoleRepository.findByUserIdAndStatus(userId, "ACTIVE")).thenReturn(List.of(
                 new UserRoleEntity(UUID.randomUUID(), NOW, userId, null, RoleName.DRIVER, "ACTIVE"),
@@ -205,6 +205,8 @@ class IdentityUnitTest {
                 UUID.randomUUID(), NOW.minusSeconds(100), userId, familyId, PortalType.GO,
                 TokenHasher.sha256Hex(rawExpired), "GO-Web", NOW.minusSeconds(1)
         );
+        when(authSessionRepository.findUserIdForPortalToken(TokenHasher.sha256Hex(rawExpired), PortalType.GO)).thenReturn(Optional.of(userId));
+        when(userRepository.findGoByIdForUpdate(userId)).thenReturn(Optional.of(driver));
         when(authSessionRepository.findByRefreshTokenHash(TokenHasher.sha256Hex(rawExpired)))
                 .thenReturn(Optional.of(expiredSession));
         assertThatThrownBy(() -> authService.refresh(rawExpired, null))
@@ -219,6 +221,7 @@ class IdentityUnitTest {
                 UUID.randomUUID(), NOW, userId, familyId, PortalType.GO,
                 TokenHasher.sha256Hex(rawNoRoles), "GO-Web", NOW.plusSeconds(300)
         );
+        when(authSessionRepository.findUserIdForPortalToken(TokenHasher.sha256Hex(rawNoRoles), PortalType.GO)).thenReturn(Optional.of(userId));
         when(authSessionRepository.findByRefreshTokenHash(TokenHasher.sha256Hex(rawNoRoles)))
                 .thenReturn(Optional.of(activeSession));
         when(userRepository.findById(userId)).thenReturn(Optional.of(driver));

@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 public class GoAccountService {
@@ -73,10 +74,22 @@ public class GoAccountService {
     public Map<String, Object> changePassword(ChangePasswordRequest request) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT password_hash FROM users WHERE id = ?", principal.userId()
+                "SELECT password_hash, status FROM users WHERE id = ? FOR UPDATE", principal.userId()
         );
         if (rows.isEmpty()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy tài khoản người dùng");
+        }
+        // Match GO reset/login/refresh account-before-session lock order. A request
+        // authenticated before reset may not reuse its old credential or revoked session.
+        Instant now = clock.instant();
+        if (!"ACTIVE".equals(rows.getFirst().get("status")) ||
+                jdbcTemplate.queryForList("""
+                        SELECT id FROM auth_sessions
+                        WHERE id = ? AND user_id = ? AND portal = 'GO'
+                          AND revoked_at IS NULL AND rotated_at IS NULL AND expires_at > ?
+                        FOR UPDATE
+                        """, UUID.class, principal.authSessionId(), principal.userId(), Timestamp.from(now)).isEmpty()) {
+            throw new ApiException(ErrorCode.AUTH_REQUIRED);
         }
         String currentHash = (String) rows.getFirst().get("password_hash");
         if (!passwordEncoder.matches(request.currentPassword(), currentHash)) {
@@ -86,7 +99,6 @@ public class GoAccountService {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Mật khẩu mới phải khác mật khẩu hiện tại");
         }
 
-        Instant now = clock.instant();
         String nextHash = passwordEncoder.encode(request.newPassword());
         jdbcTemplate.update(
                 "UPDATE users SET password_hash = ?, must_change_password = FALSE WHERE id = ?",

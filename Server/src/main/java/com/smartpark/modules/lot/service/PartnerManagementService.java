@@ -135,6 +135,13 @@ public class PartnerManagementService {
         } else {
             Map<String, Object> existing = existingUsers.getFirst();
             ownerId = (UUID) existing.get("id");
+            // Email-only Go accounts may not be promoted to OWNER by merely supplying
+            // an unverified phone in an onboarding form. Existing phone-bearing accounts
+            // retain their previous onboarding behavior; do not overwrite their phone.
+            if (!(existing.get("phone") instanceof String storedPhone) || storedPhone.isBlank()) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR,
+                        "Tài khoản chưa có số điện thoại; cần bổ sung qua quy trình xác minh trước khi gán quyền chủ bãi.");
+            }
             String status = (String) existing.get("status");
             if (!"ACTIVE".equals(status)) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tài khoản chủ bãi hiện hữu đang ở trạng thái " + status + ", không thể gán bãi mới");

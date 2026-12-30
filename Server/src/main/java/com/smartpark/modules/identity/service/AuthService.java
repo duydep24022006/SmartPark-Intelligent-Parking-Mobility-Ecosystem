@@ -103,7 +103,9 @@ public class AuthService {
     @Transactional(noRollbackFor = ApiException.class)
     public LoginResult login(AuthDtos.LoginRequest request) {
         Instant now = clock.instant();
-        UserEntity user = userRepository.findByIdentifier(request.identifier().trim())
+        UserEntity user = (request.portal() == PortalType.GO
+                ? userRepository.findGoByIdentifierForUpdate(request.identifier().trim())
+                : userRepository.findByIdentifier(request.identifier().trim()))
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Thông tin đăng nhập không chính xác"));
 
         if (user.isTemporarilyLocked(now)) {
@@ -180,8 +182,19 @@ public class AuthService {
         }
         Instant now = clock.instant();
         String hash = TokenHasher.sha256Hex(rawRefreshToken.trim());
+        // GO password reset revokes every session under the account lock. Acquire the
+        // same lock before a GO refresh can lock/rotate its session and mint a successor.
+        // Partner and Control retain their existing refresh session locking.
+        UUID goUserId = authSessionRepository.findUserIdForPortalToken(hash, PortalType.GO).orElse(null);
+        if (goUserId != null && userRepository.findGoByIdForUpdate(goUserId).isEmpty()) {
+            throw new ApiException(ErrorCode.AUTH_REQUIRED);
+        }
         AuthSessionEntity session = authSessionRepository.findByRefreshTokenHash(hash)
                 .orElseThrow(() -> new ApiException(ErrorCode.AUTH_REQUIRED, "Phiên đăng nhập không hợp lệ"));
+
+        if (session.getPortal() == PortalType.GO && !session.getUserId().equals(goUserId)) {
+            throw new ApiException(ErrorCode.AUTH_REQUIRED);
+        }
 
         // SRS BE-03: Refresh token reuse detection -> revoke entire session family immediately
         if (session.getRotatedAt() != null || session.getRevokedAt() != null) {
@@ -253,6 +266,27 @@ public class AuthService {
         );
     }
 
+    // Only the package-local, unforgeable result of a successful Go email challenge
+    // can reach this path. The caller holds the account and grant locks in the same
+    // transaction as challenge consumption; no password/TOTP flow is replaced.
+    LoginResult issueGoEmailSession(GoEmailOtpAccountService.VerifiedDriver proof, String deviceLabel) {
+        if (proof == null || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        Instant now = clock.instant();
+        UserEntity user = userRepository.findById(proof.userId())
+                .filter(u -> "ACTIVE".equals(u.getStatus()) && !u.isTemporarilyLocked(now) && !u.isTwoFaEnabled())
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS));
+        var grants = loadPortalGrants(user.getId(), PortalType.GO);
+        if (grants.size() != 1 || grants.getFirst().role() != com.smartpark.common.domain.RoleName.DRIVER) {
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        user.resetFailedLogins();
+        userRepository.save(user);
+        return createSessionAndIssueTokens(user, PortalType.GO, grants, UUID.randomUUID(),
+                deviceLabel == null || deviceLabel.isBlank() ? "GO-Web" : deviceLabel.trim(), now);
+    }
+
     private LoginResult createSessionAndIssueTokens(UserEntity user,
                                                     PortalType portal,
                                                     List<SmartParkPrincipal.RoleGrant> grants,
@@ -305,7 +339,8 @@ public class AuthService {
     }
 
     private String maskPhone(String phone) {
-        if (phone == null || phone.length() < 6) {
+        if (phone == null || phone.isBlank()) return null;
+        if (phone.length() < 6) {
             return "***";
         }
         return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 3);

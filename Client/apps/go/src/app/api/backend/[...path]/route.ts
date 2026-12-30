@@ -27,6 +27,48 @@ function isAllowedPath(relPath: string): boolean {
   );
 }
 
+function isEmailOtpPath(path: string): boolean {
+  return ["api/v1/auth/go/email-otp", "api/v1/me/email-otp"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+// Explicit server-only origin list; never infer a trusted origin from arbitrary
+// X-Forwarded-Host/Proto, wildcard Vercel domains, or a browser-supplied Origin.
+function configuredOtpOrigins(): URL[] | null {
+  const raw = process.env.SMARTPARK_GO_OTP_ALLOWED_ORIGINS;
+  if (!raw?.trim()) return null;
+  try {
+    const origins = raw.split(",").map(value => {
+      const input = value.trim();
+      const parsed = new URL(input);
+      const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+      if (parsed.hostname.includes("*") || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash ||
+          (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) ||
+          (input !== parsed.origin && input !== `${parsed.origin}/`)) throw new Error("Invalid OTP origin");
+      return parsed;
+    });
+    // One unambiguous scheme/origin per authority. Fail closed on conflicts.
+    const unique = [...new Map(origins.map(origin => [origin.origin, origin])).values()];
+    if (new Set(unique.map(origin => origin.host)).size !== unique.length) return null;
+    return unique;
+  } catch { return null; }
+}
+
+function verifiedOtpOrigin(request: NextRequest, origins: URL[]): { origin: string | null; site: string | null } | null {
+  const host = request.headers.get("host");
+  const configured = origins.find(origin => origin.host.toLowerCase() === host?.toLowerCase());
+  if (!configured) return null;
+  const origin = request.headers.get("origin");
+  const site = request.headers.get("sec-fetch-site");
+  // A sibling domain is not the same origin. Even a configured second alias
+  // cannot initiate a mutation against this Host. Older browsers may omit
+  // Fetch Metadata, but must still supply the exact Origin on mutations.
+  if (site !== null && site !== "same-origin") return null;
+  if (origin !== null && origin !== configured.origin) return null;
+  const safeRead = request.method === "GET" || request.method === "HEAD";
+  if (origin === null && (!safeRead || site !== "same-origin")) return null;
+  return { origin, site };
+}
+
 function rewriteSetCookie(rawCookie: string): string {
   let rewritten = rawCookie
     .replace(/sp_refresh_token=/gi, `${REFRESH_COOKIE_NAME}=`)
@@ -45,19 +87,33 @@ async function proxyRequest(
   context: { params: Promise<{ path: string[] }> }
 ): Promise<NextResponse> {
   const { path } = await context.params;
+  const cleanRelPath = path.join("/");
+  const emailOtp = isEmailOtpPath(cleanRelPath);
+  const json = (body: unknown, init: ResponseInit) => {
+    const headers = new Headers(init.headers);
+    headers.set("Cache-Control", "no-store");
+    return NextResponse.json(body, { ...init, headers });
+  };
   if (hasUnsafeSegment(path)) {
-    return NextResponse.json(
+    return json(
       { code: "VALIDATION_ERROR", message: "Đường dẫn yêu cầu không hợp lệ" },
       { status: 400 }
     );
   }
 
-  const cleanRelPath = path.join("/");
   if (!isAllowedPath(cleanRelPath)) {
-    return NextResponse.json(
+    return json(
       { code: "FORBIDDEN", message: "Đường dẫn API không thuộc phạm vi ứng dụng tài xế" },
       { status: 403 }
     );
+  }
+
+  let otpHeaders: { origin: string | null; site: string | null } | null = null;
+  if (emailOtp) {
+    const origins = configuredOtpOrigins();
+    if (!origins) return json({ code: "OTP_UNAVAILABLE" }, { status: 503 });
+    otpHeaders = verifiedOtpOrigin(request, origins);
+    if (!otpHeaders) return json({ code: "FORBIDDEN" }, { status: 403 });
   }
 
   let baseUrl: URL;
@@ -66,14 +122,14 @@ async function proxyRequest(
     baseUrl = new URL(BACKEND_BASE);
     targetUrl = new URL(`/${cleanRelPath}${request.nextUrl.search}`, baseUrl);
   } catch {
-    return NextResponse.json(
+    return json(
       { code: "VALIDATION_ERROR", message: "Không thể phân giải đường dẫn đích" },
       { status: 400 }
     );
   }
 
   if (targetUrl.origin !== baseUrl.origin || targetUrl.pathname !== `/${cleanRelPath}`) {
-    return NextResponse.json(
+    return json(
       { code: "FORBIDDEN", message: "Phát hiện đường dẫn vượt phạm vi cho phép" },
       { status: 403 }
     );
@@ -81,7 +137,7 @@ async function proxyRequest(
 
   const contentLengthHeader = request.headers.get("content-length");
   if (contentLengthHeader && Number(contentLengthHeader) > MAX_BODY_BYTES) {
-    return NextResponse.json(
+    return json(
       { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
       { status: 413 }
     );
@@ -92,9 +148,11 @@ async function proxyRequest(
   const stagingKey = process.env.SMARTPARK_STAGING_ACCESS_TOKEN;
   if (stagingEnabled && (!stagingKey || !/^[a-f0-9]{64}$/.test(stagingKey) ||
       targetUrl.protocol !== "https:" || baseUrl.username || baseUrl.password)) {
-    return NextResponse.json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
+    return json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
   }
   const forwardHeaders = new Headers();
+  if (otpHeaders?.origin) forwardHeaders.set("Origin", otpHeaders.origin);
+  if (otpHeaders?.site) forwardHeaders.set("Sec-Fetch-Site", otpHeaders.site);
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
   for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
     const val = request.headers.get(name);
@@ -113,7 +171,7 @@ async function proxyRequest(
     if (request.method !== "GET" && request.method !== "HEAD") {
       body = await request.text();
       if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
-        return NextResponse.json(
+        return json(
           { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
           { status: 413 }
         );
@@ -125,11 +183,16 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || emailOtp ? { redirect: "error" as const } : {}),
     });
 
     const respText = await upstream.text();
     const resHeaders = new Headers();
+    if (emailOtp) {
+      const cacheControl = upstream.headers.get("cache-control");
+      // Preserve authoritative upstream no-store; fail safe even on upstream errors.
+      resHeaders.set("Cache-Control", cacheControl && /(^|,)\s*no-store(?:\s*,|$)/i.test(cacheControl) ? cacheControl : "no-store");
+    }
     const ct = upstream.headers.get("content-type");
     if (ct) resHeaders.set("content-type", ct);
     const etag = upstream.headers.get("etag");
@@ -144,7 +207,7 @@ async function proxyRequest(
 
     return new NextResponse(respText, { status: upstream.status, headers: resHeaders });
   } catch {
-    return NextResponse.json(
+    return json(
       { offline: true, message: "Dịch vụ hệ thống tạm thời chưa phản hồi" },
       { status: 503, headers: { "X-SmartPark-Backend": "offline" } }
     );

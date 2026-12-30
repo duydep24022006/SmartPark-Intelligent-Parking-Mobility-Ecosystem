@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { KeyRound, Lock, ShieldAlert, Trash2, Unlock } from "lucide-react";
 import { StatusBadge, formatVnd } from "@smartpark/ui";
 import { useGo } from "@/providers/GoContext";
+import { GoEmailVerificationCard } from "./GoEmailVerificationCard";
 
 export function GoAccountTab({
   onNotice,
@@ -96,6 +97,7 @@ export function GoAccountTab({
 
   return (
     <>
+      <GoEmailVerificationCard />
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-card-title">Phương tiện đã đăng ký ({vehicles.length})</h2>
         <div className="flex flex-col gap-2.5">
@@ -196,7 +198,7 @@ export function GoAccountTab({
         </div>
         <div className="flex items-center justify-between">
           <span className="text-text-secondary">Số điện thoại</span>
-          <span className="font-mono text-xs">{userPhone || "—"}</span>
+          <span className="font-mono text-xs">{userPhone || "Chưa thêm số điện thoại"}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-text-secondary">Đặt chỗ đang giữ suất</span>

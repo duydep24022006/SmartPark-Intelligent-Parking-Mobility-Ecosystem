@@ -22,7 +22,7 @@ public class UserEntity {
     @Column(name = "email", length = 254, unique = true)
     private String email;
 
-    @Column(name = "phone", nullable = false, length = 20, unique = true)
+    @Column(name = "phone", length = 20, unique = true)
     private String phone;
 
     @Column(name = "smart_id", nullable = false, length = 15, unique = true)

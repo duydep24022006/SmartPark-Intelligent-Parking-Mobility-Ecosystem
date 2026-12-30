@@ -106,7 +106,7 @@ export interface LiveCustomerSummary {
   smartId: string;
   fullName: string;
   email: string;
-  phone: string;
+  phone: string | null;
   status: string;
   vehicleCount: number;
   mainBalance: number;
@@ -538,7 +538,7 @@ export interface LiveGoDashboard {
   smartId: string;
   fullName: string;
   email: string;
-  phone: string;
+  phone: string | null;
   wallet: {
     walletId: string | null;
     mainBalance: number;

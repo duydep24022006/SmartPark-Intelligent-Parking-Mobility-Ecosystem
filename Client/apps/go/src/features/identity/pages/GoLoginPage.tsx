@@ -1,6 +1,7 @@
 "use client";
 
 // SRS Traceability: U01-U04 (Go Mobile Auth)
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertBanner } from "@smartpark/ui";
@@ -114,6 +115,13 @@ export default function GoLoginPage() {
             {submitting ? "Đang xác thực..." : "Đăng nhập SmartPark Go"}
           </button>
         </form>
+        <div className="flex flex-col gap-2 border-t border-border-default pt-3">
+          <Link href="/login/otp" className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border-strong px-3 font-label text-label-sm text-primary-navy">Đăng nhập bằng mã email</Link>
+          <div className="flex flex-wrap justify-between gap-2">
+            <Link href="/register" className="inline-flex min-h-[44px] items-center font-label text-label-sm text-action-blue">Đăng ký tài khoản</Link>
+            <Link href="/forgot-password" className="inline-flex min-h-[44px] items-center font-label text-label-sm text-action-blue">Quên mật khẩu?</Link>
+          </div>
+        </div>
       </main>
     </div>
   );

@@ -17,6 +17,7 @@ import {
   type LiveSmartPassQrResponse,
   type LiveWalletLimits,
 } from "@smartpark/ui";
+import { PUBLIC_GO_AUTH_ROUTES, type OtpChallenge, type EmailOtpStatus } from "@/features/identity/api/email-otp";
 import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/lib/topup-order";
 import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
 
@@ -108,6 +109,9 @@ interface GoStateValue {
     newPassword: string
   ) => Promise<{ ok: boolean; message: string }>;
   refreshExtrasLive: () => Promise<void>;
+  getEmailOtpStatusLive: (expectedSmartId: string) => Promise<ApiResult<EmailOtpStatus>>;
+  requestEmailEnrollmentLive: (expectedSmartId: string, currentPassword: string) => Promise<ApiResult<OtpChallenge>>;
+  completeEmailEnrollmentLive: (expectedSmartId: string, challengeId: string, code: string, currentPassword: string) => Promise<ApiResult<{status: "EMAIL_VERIFIED"}>>;
   createReservationLive: (
     lotId: string,
     arrivalInMinutes?: number,
@@ -133,6 +137,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
+  const emailOtpScopeRef = useRef<string | null>(null);
   const sessionEpoch = useRef(0);
   const authTransition = useRef(false);
   const refreshGeneration = useRef(0);
@@ -194,6 +199,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applyDashboard = useCallback((data: LiveGoDashboard) => {
+    emailOtpScopeRef.current = data.smartId;
     setUserFullName(data.fullName);
     ensureTopupStorageOwner(data.smartId);
     setUserSmartId(data.smartId);
@@ -303,6 +309,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
         method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
         idempotencyKey?: string | null;
         body?: unknown;
+        retryUnauthorized?: boolean;
       } = {}
     ): Promise<ApiResult<T>> => {
       const epoch = sessionEpoch.current;
@@ -323,7 +330,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       }
       let res = await smartParkFetch<T>(path, { ...options, token });
       if (!current()) return stale();
-      if (!res.ok && res.status === 401) {
+      if (!res.ok && res.status === 401 && options.retryUnauthorized !== false) {
         const fresh = await refreshOrReauthenticate();
         if (!current()) return stale();
         if (fresh) {
@@ -445,7 +452,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       if (process.env.NODE_ENV !== "development") {
         setBackendConnected(false);
         saveToken(null);
-        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+        if (typeof window !== "undefined" && !PUBLIC_GO_AUTH_ROUTES.has(window.location.pathname)) {
           window.location.replace("/login");
         }
         return;
@@ -486,6 +493,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
   }, [accessToken, refreshOrReauthenticate]);
 
   const clearPrivateSession = useCallback(() => {
+    emailOtpScopeRef.current = null;
     loggedOutRef.current = true;
     refreshGeneration.current++;
     clearTopupRecovery();
@@ -741,6 +749,23 @@ export function GoProvider({ children }: { children: ReactNode }) {
     };
   }
 
+  // OTP verification errors use 401 as well; do not refresh and replay a mutation.
+  const emailOtpScopeCurrent = useCallback((expectedSmartId: string) => Boolean(
+    tokenRef.current && !authTransition.current && !loggedOutRef.current && emailOtpScopeRef.current === expectedSmartId
+  ), []);
+  const getEmailOtpStatusLive = useCallback(async (expectedSmartId: string): Promise<ApiResult<EmailOtpStatus>> => {
+    if (!emailOtpScopeCurrent(expectedSmartId)) return { ok: false, status: 401 };
+    return authedFetch<EmailOtpStatus>("/api/v1/me/email-otp/status");
+  }, [authedFetch,emailOtpScopeCurrent]);
+  const requestEmailEnrollmentLive = useCallback(async (expectedSmartId: string,currentPassword: string): Promise<ApiResult<OtpChallenge>> => {
+    if (!emailOtpScopeCurrent(expectedSmartId)) return { ok: false, status: 401 };
+    return authedFetch<OtpChallenge>("/api/v1/me/email-otp/enroll/request",{method:"POST",body:{currentPassword},retryUnauthorized:false});
+  }, [authedFetch,emailOtpScopeCurrent]);
+  const completeEmailEnrollmentLive = useCallback(async (expectedSmartId: string,challengeId: string,code: string,currentPassword: string): Promise<ApiResult<{status:"EMAIL_VERIFIED"}>> => {
+    if (!emailOtpScopeCurrent(expectedSmartId)) return { ok: false, status: 401 };
+    return authedFetch<{status:"EMAIL_VERIFIED"}>("/api/v1/me/email-otp/enroll/complete",{method:"POST",body:{challengeId,code,currentPassword},retryUnauthorized:false});
+  }, [authedFetch,emailOtpScopeCurrent]);
+
   const refreshExtrasLive = useCallback(async () => {
     await refreshGoLive(tokenRef.current);
   }, [refreshGoLive]);
@@ -880,6 +905,9 @@ export function GoProvider({ children }: { children: ReactNode }) {
       updateProfileNameLive,
       changePasswordLive,
       refreshExtrasLive,
+      getEmailOtpStatusLive,
+      requestEmailEnrollmentLive,
+      completeEmailEnrollmentLive,
       createReservationLive,
       cancelReservationLive,
       addVehicleLive,
@@ -924,6 +952,9 @@ export function GoProvider({ children }: { children: ReactNode }) {
       tickets,
       notifications,
       refreshExtrasLive,
+      getEmailOtpStatusLive,
+      requestEmailEnrollmentLive,
+      completeEmailEnrollmentLive,
     ]
   );
 

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { OtpFlowProvider } from "@/features/identity/components/OtpFlowProvider";
 import { GoProvider } from "@/providers/GoContext";
 import "./globals.css";
 
@@ -20,7 +21,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body className="bg-surface-subtle">
-        <GoProvider>{children}</GoProvider>
+        <GoProvider><OtpFlowProvider>{children}</OtpFlowProvider></GoProvider>
       </body>
     </html>
   );

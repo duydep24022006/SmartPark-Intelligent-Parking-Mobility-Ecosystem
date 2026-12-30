@@ -490,4 +490,20 @@ class BackendSecurityAndContractIntegrationTest {
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString()).get("accessToken").asText();
     }
+
+    @Test
+    void emailOtpDisabledByDefaultAndCrossSiteRejected() throws Exception {
+        mockMvc.perform(get("/api/v1/auth/go/email-otp/registration-policy"))
+                .andExpect(status().isServiceUnavailable());
+        mockMvc.perform(post("/api/v1/auth/go/email-otp/request")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"synthetic@example.invalid\",\"purpose\":\"LOGIN\"}"))
+                .andExpect(status().isServiceUnavailable());
+        mockMvc.perform(post("/api/v1/auth/go/email-otp/request")
+                        .header(HttpHeaders.ORIGIN,"https://untrusted.example.invalid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"synthetic@example.invalid\",\"purpose\":\"LOGIN\"}"))
+                .andExpect(status().isForbidden());
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM otp_codes",Integer.class)).isZero();
+    }
 }

@@ -94,6 +94,13 @@ public class SecurityConfig {
                             "/actuator/health",
                             "/actuator/health/**"
                     ).permitAll();
+                    auth.requestMatchers(org.springframework.http.HttpMethod.POST,
+                            "/api/v1/auth/go/email-otp/request",
+                            "/api/v1/auth/go/email-otp/register",
+                            "/api/v1/auth/go/email-otp/reset-password",
+                            "/api/v1/auth/go/email-otp/login").permitAll();
+                    auth.requestMatchers(org.springframework.http.HttpMethod.GET,
+                            "/api/v1/auth/go/email-otp/registration-policy").permitAll();
                     if (swaggerAllowed) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll();
                     } else {
