@@ -8,7 +8,10 @@ import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
 import type { PostpaidAccountItem } from "@/lib/mock-data";
 
-type FilterStatus = "ALL" | "ACTIVE" | "OVERDUE" | "LOCKED";
+type FilterStatus = "ALL" | "ACTIVE" | "OVERDUE" | "LOCKED" | "DISABLED";
+
+// Keep the legacy action status separate from the confirmed, loaded credit-enabled flag.
+type DisplayPostpaidAccount = PostpaidAccountItem & { creditDisabled: boolean };
 
 interface HistoryEntry {
   id: string;
@@ -22,12 +25,13 @@ export default function ControlPostpaidPage() {
     role,
     backendConnected,
     livePostpaid,
+    refreshControlData,
     appendAuditLog,
     updatePostpaidLive,
     sendPostpaidReminderLive,
     fetchPostpaidHistoryLive,
   } = useControlRole();
-  const [accounts, setAccounts] = useState<PostpaidAccountItem[]>([]);
+  const [accounts, setAccounts] = useState<DisplayPostpaidAccount[]>([]);
   const [historyMap, setHistoryMap] = useState<Record<string, HistoryEntry[]>>({});
   const [query, setQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState<FilterStatus>("ALL");
@@ -35,16 +39,38 @@ export default function ControlPostpaidPage() {
   const [customLimit, setCustomLimit] = useState<string>("500000");
   const [reason, setReason] = useState<string>("");
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    setRefreshFailed(false);
+    try {
+      await refreshControlData();
+    } catch {
+      setRefreshFailed(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
-    if (!backendConnected || livePostpaid.length === 0) return;
-    const mapped: PostpaidAccountItem[] = livePostpaid.map((p) => ({
+    if (!backendConnected || livePostpaid.length === 0) {
+      setAccounts([]);
+      setSelectedId(null);
+      setHistoryMap({});
+      setReason("");
+      setFeedback(null);
+      return;
+    }
+    const mapped: DisplayPostpaidAccount[] = livePostpaid.map((p) => ({
       smartId: p.smartId,
       customerName: p.customerName,
-      tier: p.creditLimit >= 1000000 ? "Hạng Vàng" : "Tiêu chuẩn",
+      tier: p.creditLimit >= 1000000 ? "Hạn mức từ 1 triệu" : "Hạn mức dưới 1 triệu",
       limit: p.creditLimit,
       currentDebt: p.creditUsed,
       overdueDays: p.overdueDays,
+      creditDisabled: !p.creditEnabled || p.creditStatus === "INACTIVE",
       status:
         p.creditStatus === "SUSPENDED"
           ? "ACCOUNT_SUSPENDED"
@@ -53,7 +79,7 @@ export default function ControlPostpaidPage() {
             : "ACTIVE",
     }));
     setAccounts(mapped);
-    setSelectedId((prev) => (prev && mapped.some((m) => m.smartId === prev) ? prev : mapped[0]!.smartId));
+    setSelectedId((prev) => (prev && mapped.some((m) => m.smartId === prev) ? prev : null));
   }, [backendConnected, livePostpaid]);
 
   function findLiveUserId(smartId: string): string | null {
@@ -82,13 +108,15 @@ export default function ControlPostpaidPage() {
     };
   }, [backendConnected, selectedId, livePostpaid, fetchPostpaidHistoryLive]);
 
-  const selectedAccount = accounts.find((a) => a.smartId === selectedId) ?? null;
+  const hasLoadedAccounts = backendConnected && livePostpaid.length > 0 && accounts.length > 0;
+  const selectedAccount = hasLoadedAccounts ? accounts.find((a) => a.smartId === selectedId) ?? null : null;
 
   const totalDebt = accounts.reduce((acc, a) => acc + a.currentDebt, 0);
   const overdueAny = accounts.filter((a) => a.overdueDays > 7).length;
   const overdue30 = accounts.filter((a) => a.overdueDays > 30).length;
 
   const filteredAccounts = useMemo(() => {
+    if (!hasLoadedAccounts) return [];
     const q = query.trim().toLowerCase();
     return accounts.filter((acc) => {
       const matchQuery =
@@ -97,14 +125,15 @@ export default function ControlPostpaidPage() {
         acc.smartId.toLowerCase().includes(q) ||
         acc.tier.toLowerCase().includes(q);
       if (!matchQuery) return false;
-      if (filterStatus === "ACTIVE") return acc.status === "ACTIVE" && acc.overdueDays === 0;
+      if (filterStatus === "ACTIVE") return !acc.creditDisabled && acc.status === "ACTIVE" && acc.overdueDays === 0;
+      if (filterStatus === "DISABLED") return acc.creditDisabled;
       if (filterStatus === "OVERDUE") return acc.overdueDays > 0;
       if (filterStatus === "LOCKED") {
-        return acc.status === "POSTPAID_LOCKED" || acc.status === "ACCOUNT_SUSPENDED";
+        return !acc.creditDisabled && (acc.status === "POSTPAID_LOCKED" || acc.status === "ACCOUNT_SUSPENDED");
       }
       return true;
     });
-  }, [accounts, query, filterStatus]);
+  }, [accounts, query, filterStatus, hasLoadedAccounts]);
 
   function pushHistory(smartId: string, detail: string) {
     const entry: HistoryEntry = {
@@ -123,6 +152,7 @@ export default function ControlPostpaidPage() {
     setSelectedId(acc.smartId);
     setCustomLimit(String(acc.limit));
     setReason("");
+    requestAnimationFrame(() => document.getElementById("postpaid-detail")?.focus());
   }
 
   function adjustLimit(smartId: string, delta: number) {
@@ -322,28 +352,16 @@ export default function ControlPostpaidPage() {
         </button>
       }
     >
-      <AlertBanner tone="warning" title="Chính sách mặc định môi trường thử nghiệm">
-        Hạn mức chuẩn 500.000 ₫ • 7 ngày không lãi • Khóa tài khoản khi quá hạn trên 30 ngày. Chủ
-        bãi luôn được đối soát doanh thu đầy đủ; nền tảng chịu rủi ro công nợ.
-      </AlertBanner>
-
       {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
-
-      <section aria-label="Tổng quan công nợ" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard label="Tổng dư nợ toàn nền tảng" value={formatVnd(totalDebt)} tone="default" />
-        <KpiCard label="Tài khoản quá hạn (> 7 ngày)" value={String(overdueAny)} hint="Tỷ lệ nợ quá hạn 4,2%" tone="warning" />
-        <KpiCard label="Quá hạn nghiêm trọng (> 30 ngày)" value={String(overdue30)} tone="error" />
-        <KpiCard label="Chủ bãi đã đối soát đủ" value="100%" tone="success" />
-      </section>
-
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface p-4">
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Lọc trạng thái ví trả sau">
           {(
             [
-              ["ALL", `Tất cả (${accounts.length})`],
+              ["ALL", hasLoadedAccounts ? `Tất cả (${accounts.length})` : "Tất cả"],
               ["ACTIVE", "Trong hạn"],
               ["OVERDUE", "Quá hạn"],
               ["LOCKED", "Đã khóa"],
+              ["DISABLED", "Chưa kích hoạt / đã tắt"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -352,7 +370,7 @@ export default function ControlPostpaidPage() {
               role="tab"
               aria-selected={filterStatus === key}
               onClick={() => setFilterStatus(key)}
-              className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              className={`min-h-[44px] rounded-lg px-3.5 text-xs font-semibold transition-colors ${
                 filterStatus === key
                   ? "bg-primary-navy text-white"
                   : "border border-border-default bg-surface-bg text-text-secondary hover:text-text-main"
@@ -363,7 +381,7 @@ export default function ControlPostpaidPage() {
           ))}
         </div>
 
-        <label className="relative flex min-w-[240px] flex-1 items-center sm:max-w-xs">
+        <label className="relative flex min-w-0 w-full items-center sm:w-72">
           <span className="sr-only">Tìm khách hàng hoặc SmartID</span>
           <Search className="pointer-events-none absolute left-3 h-4 w-4 text-text-secondary" aria-hidden="true" />
           <input
@@ -371,15 +389,31 @@ export default function ControlPostpaidPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Tìm tên khách hàng, SmartID..."
-            className="min-h-[40px] w-full rounded-lg border border-border-strong bg-surface-bg pl-9 pr-3 text-sm"
+            className="min-h-[44px] w-full rounded-lg border border-border-strong bg-surface-bg pl-9 pr-3 text-sm"
           />
         </label>
+        <button type="button" onClick={() => void handleRefresh()} disabled={refreshing}
+          className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 text-xs font-semibold text-primary-navy disabled:opacity-50">
+          {refreshing ? "Đang tải lại…" : "Tải lại dữ liệu"}
+        </button>
+        {query ? <button type="button" onClick={() => setQuery("")} className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 text-xs font-semibold">Xóa tìm kiếm</button> : null}
+        <p role="status" className="w-full text-xs text-text-secondary">Dữ liệu đã tải gần nhất, tối đa 50 tài khoản; chưa xác nhận cập nhật trực tiếp.
+          {" "}{hasLoadedAccounts ? `Hiển thị ${filteredAccounts.length}/${accounts.length} tài khoản.` : "Chưa xác nhận danh sách công nợ."}</p>
+        {refreshFailed ? <AlertBanner tone="warning">Không thể tải lại, hãy thử lại.</AlertBanner> : null}
       </section>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <section className="overflow-x-auto rounded-xl border border-border-default bg-surface xl:col-span-2">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
+      <div className={`grid grid-cols-1 gap-6 ${selectedAccount ? "xl:grid-cols-3" : ""}`}>
+        <section className={`min-w-0 overflow-x-auto rounded-xl border border-border-default bg-surface ${selectedAccount ? "xl:col-span-2" : ""}`}>
+          {!hasLoadedAccounts ? (
+            <div className="p-5 text-center text-sm text-text-secondary" role="status">
+              <p className="font-semibold">Chưa xác nhận danh sách công nợ</p>
+              <p>Danh sách có thể trống hoặc chưa tải được. Hãy tải lại dữ liệu.</p>
+            </div>
+          ) : filteredAccounts.length === 0 ? (
+            <p className="p-5 text-center text-sm text-text-secondary" role="status">Không tìm thấy tài khoản ví trả sau phù hợp với bộ lọc hiện tại.</p>
+          ) : (
+          <table className="block w-full border-collapse text-left text-sm sm:table" role="table" aria-label="Danh sách công nợ">
+            <thead className="hidden sm:table-header-group">
               <tr className="border-b border-border-default bg-surface-subtle text-xs font-semibold text-on-surface-subtle">
                 <th scope="col" className="px-4 py-3">Khách hàng / SmartID</th>
                 <th scope="col" className="px-4 py-3 text-right">Hạn mức</th>
@@ -388,28 +422,23 @@ export default function ControlPostpaidPage() {
                 <th scope="col" className="px-4 py-3 text-right">Thao tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border-default">
-              {filteredAccounts.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-sm text-text-secondary">
-                    Không tìm thấy tài khoản ví trả sau phù hợp với bộ lọc hiện tại.
-                  </td>
-                </tr>
-              ) : (
-                filteredAccounts.map((acc) => {
+            <tbody className="block divide-y divide-border-default sm:table-row-group" role="rowgroup">
+                {filteredAccounts.map((acc) => {
                   const exceedsLimit = acc.currentDebt > acc.limit;
-                  const ratio = acc.limit > 0 ? Math.min(100, Math.round((acc.currentDebt / acc.limit) * 100)) : 100;
+                  const ratio = acc.limit > 0 ? Math.max(0, Math.min(100, Math.round((acc.currentDebt / acc.limit) * 100))) : null;
                   const isSelected = selectedId === acc.smartId;
                   return (
                     <tr
                       key={acc.smartId}
-                      className={isSelected ? "bg-action-tint/40" : "hover:bg-surface-bg"}
+                      data-account-row
+                      role="row"
+                      className={`block p-2 sm:table-row sm:p-0 ${isSelected ? "bg-action-tint/40" : "hover:bg-surface-bg"}`}
                     >
-                      <td className="px-4 py-3">
+                      <td role="cell" className="block px-3 py-2 sm:table-cell sm:px-4 sm:py-3">
                         <button
                           type="button"
                           onClick={() => openDetail(acc)}
-                          className="text-left hover:underline"
+                          className="min-h-[44px] text-left hover:underline"
                         >
                           <div className="font-semibold text-text-main">{acc.customerName}</div>
                           <div className="font-mono text-xs text-text-secondary">
@@ -419,14 +448,19 @@ export default function ControlPostpaidPage() {
                         </button>
                       </td>
                       <td
-                        className="px-4 py-3 text-right font-mono tabular-nums"
+                        role="cell"
+                        className="block px-3 py-2 font-mono tabular-nums sm:table-cell sm:px-4 sm:py-3 sm:text-right"
                         data-testid={`limit-${acc.smartId}`}
                       >
-                        {formatVnd(acc.limit)}
+                        <span className="mr-2 text-xs text-text-secondary sm:hidden">Hạn mức:</span>{formatVnd(acc.limit)}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td role="cell" className="block px-3 py-2 sm:table-cell sm:px-4 sm:py-3 sm:text-right">
+                        <span className="text-xs text-text-secondary sm:hidden">Dư nợ hiện tại:</span>
                         <div className="font-mono font-semibold tabular-nums">{formatVnd(acc.currentDebt)}</div>
-                        <div className="mt-1 h-1.5 w-24 ml-auto overflow-hidden rounded-full bg-surface-subtle">
+                        {ratio === null ? (
+                          <div className="mt-1 text-[11px] text-text-secondary">Tỷ lệ sử dụng: Không áp dụng</div>
+                        ) : (
+                        <div className="mt-1 h-1.5 w-24 sm:ml-auto overflow-hidden rounded-full bg-surface-subtle">
                           <div
                             className={`h-full rounded-full ${
                               exceedsLimit || acc.overdueDays > 30
@@ -438,15 +472,18 @@ export default function ControlPostpaidPage() {
                             style={{ width: `${ratio}%` }}
                           />
                         </div>
+                        )}
                         {exceedsLimit ? (
                           <div className="mt-0.5 text-[11px] font-medium text-error">Vượt hạn mức mới</div>
                         ) : null}
                       </td>
-                      <td className="px-4 py-3">
+                      <td role="cell" className="block px-3 py-2 sm:table-cell sm:px-4 sm:py-3">
                         <StatusBadge
                           tone={
-                            acc.status === "ACCOUNT_SUSPENDED"
-                              ? "error"
+                            acc.creditDisabled
+                              ? "neutral"
+                              : acc.status === "ACCOUNT_SUSPENDED"
+                                ? "error"
                               : acc.status === "POSTPAID_LOCKED"
                                 ? "warning"
                                 : acc.overdueDays > 30
@@ -456,8 +493,10 @@ export default function ControlPostpaidPage() {
                                     : "success"
                           }
                         >
-                          {acc.status === "ACCOUNT_SUSPENDED"
-                            ? "Tạm khóa (Nợ > 30 ngày)"
+                          {acc.creditDisabled
+                            ? "Chưa kích hoạt / đã tắt"
+                            : acc.status === "ACCOUNT_SUSPENDED"
+                              ? "Tạm khóa"
                             : acc.status === "POSTPAID_LOCKED"
                               ? "Đã khóa trả sau"
                               : acc.overdueDays > 30
@@ -467,8 +506,8 @@ export default function ControlPostpaidPage() {
                                   : "Trong hạn"}
                         </StatusBadge>
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-2">
+                      <td role="cell" className="block px-3 py-2 sm:table-cell sm:px-4 sm:py-3 sm:text-right">
+                        <div className="flex flex-wrap gap-2 sm:inline-flex sm:justify-end">
                           <button
                             type="button"
                             onClick={() => adjustLimit(acc.smartId, 100000)}
@@ -512,13 +551,15 @@ export default function ControlPostpaidPage() {
                       </td>
                     </tr>
                   );
-                })
-              )}
+                })}
             </tbody>
           </table>
+          )}
         </section>
 
-        <aside
+        {selectedAccount ? <aside
+          id="postpaid-detail"
+          tabIndex={-1}
           aria-label="Chi tiết điều chỉnh hạn mức và lịch sử công nợ"
           className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface p-5"
         >
@@ -543,6 +584,11 @@ export default function ControlPostpaidPage() {
                 </button>
               </div>
 
+              {!filteredAccounts.some((acc) => acc.smartId === selectedAccount.smartId) ? (
+                <p role="status" className="rounded-lg bg-surface-subtle p-2 text-xs text-text-secondary">
+                  Tài khoản đang xem không nằm trong bộ lọc hiện tại.
+                </p>
+              ) : null}
               <div className="grid grid-cols-2 gap-3 rounded-lg bg-surface-bg p-3 text-xs">
                 <div>
                   <div className="text-text-secondary">Hạn mức hiện tại</div>
@@ -647,8 +693,23 @@ export default function ControlPostpaidPage() {
               lịch sử thu hồi.
             </div>
           )}
-        </aside>
+        </aside> : null}
       </div>
+      <details className="rounded-xl border border-border-default bg-surface p-3">
+        <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-semibold text-primary-navy">Tổng quan công nợ trong danh sách đã tải</summary>
+        <section aria-label="Tổng quan công nợ" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <KpiCard label="Dư nợ trong danh sách" value={hasLoadedAccounts ? formatVnd(totalDebt) : "Chưa xác nhận"} />
+          <KpiCard label="Quá hạn (> 7 ngày)" value={hasLoadedAccounts ? String(overdueAny) : "Chưa xác nhận"} tone="warning" />
+          <KpiCard label="Quá hạn (> 30 ngày)" value={hasLoadedAccounts ? String(overdue30) : "Chưa xác nhận"} tone="error" />
+          <KpiCard label="Đối soát chủ bãi" value="Chưa xác nhận" hint="Không có số liệu đối soát tại danh sách này." />
+        </section>
+      </details>
+      <details className="rounded-xl border border-border-default bg-surface p-3">
+        <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-semibold text-primary-navy">Tham khảo chính sách thử nghiệm</summary>
+        <AlertBanner tone="warning" title="Chính sách mặc định môi trường thử nghiệm">
+          Hạn mức chuẩn 500.000 ₫ • 7 ngày không lãi • Khóa tài khoản khi quá hạn trên 30 ngày. Chủ bãi luôn được đối soát doanh thu đầy đủ; nền tảng chịu rủi ro công nợ. Đây là thông tin thử nghiệm, không xác nhận cấu hình hoặc dữ liệu đối soát hiện tại.
+        </AlertBanner>
+      </details>
     </ControlShell>
   );
 }
