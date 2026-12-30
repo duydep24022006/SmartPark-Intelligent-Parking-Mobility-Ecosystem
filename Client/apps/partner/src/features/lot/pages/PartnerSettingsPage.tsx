@@ -1,12 +1,17 @@
 "use client";
 
 // SRS Traceability: A02 (Facility Info & Gate Config), A36-A42 (Settings & Capability Setup), V31-01, BE-04, BR31-09
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { AlertBanner, CapacityBar, StatusBadge } from "@smartpark/ui";
 import { CheckCircle2, History, Info, ShieldAlert, Sliders } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
-import { PartnerLocationMapSection } from "@/features/lot/components/PartnerLocationMapSection";
 import { usePartner, type PartnerLot } from "@/providers/PartnerContext";
+
+const PartnerLocationMapSection = dynamic(
+  () => import("@/features/lot/components/PartnerLocationMapSection").then((mod) => mod.PartnerLocationMapSection),
+  { ssr: false }
+);
 
 type CapabilityKey =
   | "MANUAL_ENTRY"

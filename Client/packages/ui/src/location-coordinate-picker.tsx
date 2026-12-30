@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link2, LocateFixed, MapPin } from "lucide-react";
 import {
   formatCoordinateAddress,
+  validCoordinates,
   parseGoogleMapsCoordinateInput,
   resolveGoogleMapsAddress,
   type LotLocationSource,
@@ -14,6 +15,8 @@ export interface LocationCoordinatePickerProps {
   latitude: string;
   longitude: string;
   disabled?: boolean;
+  /** Disable device GPS tab for back-office Control Admin KYC so admin office GPS is never saved as lot location */
+  allowCurrentGps?: boolean;
   onChange: (next: {
     address: string;
     latitude: string;
@@ -24,7 +27,7 @@ export interface LocationCoordinatePickerProps {
 
 /**
  * Bộ chọn định vị Google Maps 2 chế độ cho đăng ký & cập nhật bãi xe:
- * 1. Định vị hiện tại (GPS thiết bị -> tự lấy tọa độ & địa chỉ Google Maps)
+ * 1. Định vị hiện tại (GPS thiết bị -> tự lấy tọa độ & địa chỉ Google Maps) — chỉ bật cho chủ bãi tại hiện trường
  * 2. Định vị theo tọa độ hoặc link Google Maps do bãi xe cung cấp
  */
 export function LocationCoordinatePicker({
@@ -32,9 +35,10 @@ export function LocationCoordinatePicker({
   latitude,
   longitude,
   disabled = false,
+  allowCurrentGps = true,
   onChange,
 }: LocationCoordinatePickerProps) {
-  const [mode, setMode] = useState<"GPS" | "MANUAL">("GPS");
+  const [mode, setMode] = useState<"GPS" | "MANUAL">(allowCurrentGps ? "GPS" : "MANUAL");
   const [pasteInput, setPasteInput] = useState("");
   const [status, setStatus] = useState<{ tone: "info" | "success" | "error"; text: string } | null>(null);
   const [locating, setLocating] = useState(false);
@@ -42,7 +46,7 @@ export function LocationCoordinatePicker({
   async function applyCoordinates(lat: number, lng: number, source: LotLocationSource, successPrefix: string) {
     const latStr = lat.toFixed(6);
     const lngStr = lng.toFixed(6);
-    const resolvedAddress = await resolveGoogleMapsAddress(lat, lng);
+    const resolvedAddress = address.trim() && !address.startsWith("Tọa độ Google Maps (") ? address : await resolveGoogleMapsAddress(lat, lng);
     onChange({
       address: resolvedAddress,
       latitude: latStr,
@@ -100,9 +104,9 @@ export function LocationCoordinatePicker({
     const lngNum = Number(nextLng);
     const autoAddr =
       !address.trim() || address.startsWith("Tọa độ Google Maps (")
-        ? Number.isFinite(latNum) && Number.isFinite(lngNum)
+        ? nextLat.trim() && nextLng.trim() && validCoordinates(latNum, lngNum)
           ? formatCoordinateAddress(latNum, lngNum)
-          : address
+          : ""
         : address;
     onChange({
       address: autoAddr,
@@ -117,35 +121,45 @@ export function LocationCoordinatePicker({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-navy">
           <MapPin className="h-4 w-4 text-action-blue" aria-hidden="true" />
-          <span>Chọn phương thức định vị địa chỉ bãi xe (Google Maps)</span>
+          <span>
+            {allowCurrentGps
+              ? "Chọn phương thức định vị địa chỉ bãi xe (Google Maps)"
+              : "Định vị địa chỉ bãi xe bằng Tọa độ thực tế / Link Google Maps hoặc chấm bản đồ"}
+          </span>
         </div>
-        <div className="flex rounded-lg border border-border-default bg-surface p-0.5 text-xs">
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => setMode("GPS")}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
-              mode === "GPS" ? "bg-action-blue text-white" : "text-text-secondary hover:text-text-main"
-            }`}
-          >
-            <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>1. Định vị hiện tại</span>
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => setMode("MANUAL")}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
-              mode === "MANUAL" ? "bg-action-blue text-white" : "text-text-secondary hover:text-text-main"
-            }`}
-          >
-            <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>2. Tọa độ / Link Google Maps</span>
-          </button>
-        </div>
+        {allowCurrentGps ? (
+          <div className="flex rounded-lg border border-border-default bg-surface p-0.5 text-xs">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setMode("GPS")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                mode === "GPS" ? "bg-action-blue text-white" : "text-text-secondary hover:text-text-main"
+              }`}
+            >
+              <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>1. Định vị hiện tại</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setMode("MANUAL")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                mode === "MANUAL" ? "bg-action-blue text-white" : "text-text-secondary hover:text-text-main"
+              }`}
+            >
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>2. Tọa độ / Link Google Maps</span>
+            </button>
+          </div>
+        ) : (
+          <span className="rounded-md bg-surface px-2.5 py-1 text-[11px] font-medium text-text-secondary">
+            Không dùng GPS thiết bị quản trị viên
+          </span>
+        )}
       </div>
 
-      {mode === "GPS" ? (
+      {allowCurrentGps && mode === "GPS" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-action-blue/30 bg-action-blue/5 p-3">
           <p className="text-xs text-text-main">
             Hệ thống sẽ lấy tọa độ GPS hiện tại tại cổng bãi xe để tự động ghim Google Maps và làm điểm đến chỉ đường cho tài xế.

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -23,7 +23,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { computeAvailableCapacity, type PartnerRole } from "@smartpark/ui";
+import { computeAvailableCapacity, useOptimisticNav, type PartnerRole } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 
 const PARTNER_NAV = [
@@ -43,7 +43,6 @@ const MOBILE_BOTTOM_NAV = [
   { href: "/operations", label: "Vận hành", icon: CarFront },
   { href: "/residents", label: "Khách hàng", icon: Building2 },
   { href: "/finance", label: "Tài chính", icon: Banknote },
-  { href: "/settings", label: "Thêm", icon: Menu },
 ];
 
 const ROLE_LABELS: Record<PartnerRole, string> = {
@@ -84,9 +83,39 @@ export function PartnerShell({
   } = usePartner();
 
   const [entryModalOpen, setEntryModalOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const moreDialog = useRef<HTMLDialogElement>(null);
+  const moreItems = PARTNER_NAV.filter(item =>
+    !MOBILE_BOTTOM_NAV.some(primary => primary.href === item.href) &&
+    (item.href !== "/settings" || role !== "GUARD")
+  );
+  const closeMore = useCallback(() => {
+    if (moreDialog.current?.open) {
+      moreDialog.current.close();
+      moreButton.current?.focus();
+    }
+    setMoreOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (moreOpen && moreDialog.current && !moreDialog.current.open) {
+      moreDialog.current.showModal();
+    }
+  }, [moreOpen]);
+
+  useEffect(() => { closeMore(); }, [pathname, role, closeMore]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) closeMore(); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [closeMore]);
   const [plate, setPlate] = useState("29-B1 567.89");
   const [vehicleType, setVehicleType] = useState("Xe máy");
   const [entryFeedback, setEntryFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
 
   const displayName = currentUser?.fullName ?? "Chưa đăng nhập";
   const displayInitials = getInitials(displayName);
@@ -130,13 +159,17 @@ export function PartnerShell({
         >
           {PARTNER_NAV.map((item) => {
             const Icon = item.icon;
-            const active = pathname === item.href;
+            const active = isItemActive(item.href);
+            const pending = isItemPending(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 prefetch
-                aria-current={active ? "page" : undefined}
+                onClick={(e) => handleNavClick(item.href, e)}
+                aria-current={pathname === item.href ? "page" : undefined}
+                aria-busy={pending ? "true" : undefined}
+                data-nav-pending={pending ? "true" : undefined}
                 className={`flex min-h-[40px] items-center gap-3 rounded-sm px-3 py-2 transition-colors ${
                   active
                     ? "bg-brand-yellow font-label text-label-md text-on-brand-yellow"
@@ -175,7 +208,14 @@ export function PartnerShell({
       </aside>
 
       {/* MAIN WORKSPACE (cuộn độc lập bên phải) */}
-      <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
+      <div className="relative flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
+        {isTransitioning ? (
+          <div
+            role="progressbar"
+            aria-label="Đang chuyển trang"
+            className="pointer-events-none absolute left-0 right-0 top-0 z-50 h-0.5 animate-pulse bg-brand-yellow"
+          />
+        ) : null}
         {/* Topbar with Lot Selector + Shift + XE VÀO / XE RA */}
         <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-default bg-surface px-4 py-3 lg:static lg:px-6">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -245,6 +285,8 @@ export function PartnerShell({
             </button>
             <Link
               href="/operations"
+              prefetch
+              onClick={(e) => handleNavClick("/operations", e)}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-action-blue px-4 py-2 font-label text-label-md text-on-action-blue hover:bg-action-blue-hover"
             >
               <ArrowUpCircle className="h-4 w-4" aria-hidden="true" />
@@ -282,12 +324,17 @@ export function PartnerShell({
       >
         {MOBILE_BOTTOM_NAV.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href;
+          const active = isItemActive(item.href);
+          const pending = isItemPending(item.href);
           return (
             <Link
               key={item.href}
               href={item.href}
-              aria-current={active ? "page" : undefined}
+              prefetch
+              onClick={(e) => handleNavClick(item.href, e)}
+              aria-current={pathname === item.href ? "page" : undefined}
+              aria-busy={pending ? "true" : undefined}
+              data-nav-pending={pending ? "true" : undefined}
               className={`flex min-h-[48px] flex-col items-center justify-center gap-1 ${
                 active ? "font-semibold text-action-blue" : "text-on-surface-subtle"
               }`}
@@ -297,7 +344,58 @@ export function PartnerShell({
             </Link>
           );
         })}
+        <button
+          ref={moreButton}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          aria-controls={moreOpen ? "partner-more-navigation" : undefined}
+          onClick={() => setMoreOpen(true)}
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue ${moreOpen || moreItems.some(item => isItemActive(item.href)) ? "font-semibold text-action-blue" : "text-on-surface-subtle"}`}
+        >
+          <Menu className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[12px]">Thêm</span>
+        </button>
       </nav>
+
+      {moreOpen ? (
+        <dialog
+          ref={moreDialog}
+          id="partner-more-navigation"
+          aria-labelledby="partner-more-title"
+          onCancel={(e) => { e.preventDefault(); closeMore(); }}
+          onClick={(e) => { if (e.target === e.currentTarget) closeMore(); }}
+          className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[85dvh] w-full max-w-none overflow-y-auto rounded-t-2xl border border-border-default bg-surface p-0 text-text-main shadow-xl backdrop:bg-text-main/50 lg:hidden"
+        >
+          <div className="p-4 pb-6">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <h2 id="partner-more-title" className="font-title text-section-title">Chức năng khác</h2>
+                <p className="mt-1 text-label-sm text-text-secondary">Chọn mục cần sử dụng</p>
+              </div>
+              <button type="button" aria-label="Đóng danh mục" onClick={closeMore}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border-default hover:bg-surface-subtle focus-visible:ring-2 focus-visible:ring-action-blue">
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <nav aria-label="Các chức năng khác của Partner" className="flex flex-col gap-2">
+              {moreItems.map(item => {
+                const Icon = item.icon;
+                return (
+                  <Link key={item.href} href={item.href} prefetch
+                    aria-current={pathname === item.href ? "page" : undefined}
+                    onClick={(e) => { handleNavClick(item.href, e); closeMore(); }}
+                    className={`flex min-h-[52px] items-center gap-3 rounded-lg border border-border-default px-3 py-2 text-body-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue ${pathname === item.href ? "bg-action-tint text-action-blue" : "bg-surface hover:bg-surface-subtle"}`}>
+                    <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{item.breadcrumb}</span>
+                    <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+        </dialog>
+      ) : null}
 
       {/* Quick Entry Modal — Stitch V22 */}
       {entryModalOpen ? (

@@ -1,4 +1,4 @@
-  export interface MapLotPoint {
+export interface MapLotPoint {
   id: string;
   name: string;
   address: string;
@@ -143,36 +143,50 @@ export function formatCoordinateAddress(lat: number, lng: number): string {
   return `Tọa độ Google Maps (${lat.toFixed(6)}, ${lng.toFixed(6)})`;
 }
 
-/**
- * Phân tích tọa độ từ:
- * - Cặp tọa độ thuần: "21.036900, 105.782400" hoặc "21.0369 105.7824"
- * - Link Google Maps: ".../@21.0369,105.7824,17z", "...?q=21.0369,105.7824", "...!3d21.0369!4d105.7824"
- */
+export function validCoordinates(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+export function hasCoordinates<T extends { latitude?: number | null; longitude?: number | null }>(
+  lot: T
+): lot is T & { latitude: number; longitude: number } {
+  return typeof lot.latitude === "number" && typeof lot.longitude === "number" &&
+    validCoordinates(lot.latitude, lot.longitude);
+}
+
+function parsePair(value: string) {
+  const match = value.trim().match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  return validCoordinates(lat, lng) ? { lat, lng } : null;
+}
+
+// @ and ll describe the camera, never a confirmed destination.
 export function parseGoogleMapsCoordinateInput(raw: string): { lat: number; lng: number } | null {
-  const text = raw.trim();
-  if (!text) return null;
+  try {
+    const text = raw.trim();
+    if (!/^https?:\/\//i.test(text)) return parsePair(decodeURIComponent(text));
+    const url = new URL(text);
+    if (!/^(?:(?:www|maps)\.)?google\.(?:com|com\.vn|vn)$/i.test(url.hostname)) return null;
+    if (!url.hostname.startsWith("maps.") && !/^\/maps(?:\/|$)/.test(url.pathname)) return null;
 
-  const patterns = [
-    /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
-    /[?&](?:q|query|destination|ll)=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
-    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
-    /^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/,
-  ];
-
-  for (const regex of patterns) {
-    const match = text.match(regex);
-    if (match) {
-      const lat = Number(match[1]);
-      const lng = Number(match[2]);
-      if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-        return {
-          lat: Math.round(lat * 1_000_000) / 1_000_000,
-          lng: Math.round(lng * 1_000_000) / 1_000_000,
-        };
-      }
+    const params = url.searchParams;
+    if (url.pathname.startsWith("/maps/dir/") && !params.has("destination")) return null;
+    const candidates = ["destination", "query", "q"].flatMap((key) => params.getAll(key));
+    const data = [decodeURIComponent(url.pathname), ...params.getAll("data")].join("/");
+    for (const match of data.matchAll(/!3d([^!/]*)!4d([^!/]*)/g)) {
+      candidates.push(match[1] + "," + match[2]);
     }
+    const point = parsePair(candidates[0] ?? "");
+    if (!point) return null;
+    return candidates.every((value) => {
+      const other = parsePair(value);
+      return other?.lat === point.lat && other.lng === point.lng;
+    }) ? point : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**

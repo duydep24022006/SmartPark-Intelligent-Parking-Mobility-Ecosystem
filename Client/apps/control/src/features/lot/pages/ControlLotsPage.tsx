@@ -10,6 +10,7 @@ import {
   StatusBadge,
   formatShortVnTime,
   formatVnd,
+  hasCoordinates,
   type LotType,
   type MapLotPoint,
   type OperatingMode,
@@ -323,13 +324,13 @@ export default function ControlLotsAndSessionsPage() {
   const adminMapLots: MapLotPoint[] = useMemo(
     () =>
       liveLots
-        .filter((l) => typeof l.latitude === "number" && typeof l.longitude === "number")
+        .filter(hasCoordinates)
         .map((l) => ({
           id: l.id,
           name: l.name,
           address: l.address,
-          latitude: l.latitude as number,
-          longitude: l.longitude as number,
+          latitude: l.latitude,
+          longitude: l.longitude,
           available: l.available,
           capacity: l.capacity,
           motorbikeCapacity: l.motorbikeCapacity ?? 0,
@@ -345,8 +346,11 @@ export default function ControlLotsAndSessionsPage() {
   return (
     <ControlShell
       title="Mạng lưới bãi xe & Phiên gửi toàn hệ thống"
-      subtitle="Giám sát sức chứa từng bãi xe, định vị bản đồ Google Maps và lịch sử phiên gửi xe theo thời gian thực"
+      subtitle="Giám sát sức chứa từng bãi xe, định vị bản đồ và lịch sử phiên gửi xe theo thời gian thực"
     >
+      {liveLots.filter((lot) => !hasCoordinates(lot)).map((lot) => (
+        <p key={lot.id} className="text-xs">{lot.name} — Chưa có tọa độ hợp lệ</p>
+      ))}
       {adminMapLots.length > 0 ? (
         <ParkingLotsMap
           lots={adminMapLots}
@@ -354,7 +358,7 @@ export default function ControlLotsAndSessionsPage() {
           onSelectLot={(id) => handleSelectLot(id)}
           roleView="ADMIN"
           heightClass="h-[320px]"
-          title="Bản đồ kiểm soát toàn mạng lưới bãi xe SmartPark (Google Maps)"
+          title="Bản đồ kiểm soát toàn mạng lưới bãi xe SmartPark"
         />
       ) : null}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2">

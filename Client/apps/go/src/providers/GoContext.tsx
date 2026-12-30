@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   formatShortVnTime,
+  runWithConcurrencyLimit,
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
@@ -16,6 +17,8 @@ import {
   type LiveSmartPassQrResponse,
   type LiveWalletLimits,
 } from "@smartpark/ui";
+import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/lib/topup-order";
+import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
 
 interface GoTransaction {
   id: string;
@@ -65,13 +68,18 @@ interface GoStateValue {
   transactions: GoTransaction[];
   reservations: LiveGoDashboard["reservations"];
   publicLots: LiveLotSummary[];
+  publicLotsStatus: "loading" | "ready" | "error";
+  publicLotsError: string | null;
+  reloadPublicLots: () => Promise<boolean>;
   vehicles: LiveGoDashboard["vehicles"];
   loginWithCredentials: (payload: {
     identifier: string;
     password: string;
   }) => Promise<{ ok: boolean; message: string }>;
   logoutGo: () => Promise<void>;
-  topupWallet: (amount: number, channel?: string) => Promise<{ ok: boolean; message: string }>;
+  getTopupCatalogLive: TopupApi["getTopupCatalogLive"];
+  createTopupOrderLive: TopupApi["createTopupOrderLive"];
+  getTopupOrderStatusLive: TopupApi["getTopupOrderStatusLive"];
   payCurrentSession: (usePostpaid?: boolean) => Promise<{ ok: boolean; message: string }>;
   repayPostpaidLive: (amount: number) => Promise<{ ok: boolean; message: string }>;
   walletLimits: LiveWalletLimits | null;
@@ -125,6 +133,9 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
+  const sessionEpoch = useRef(0);
+  const authTransition = useRef(false);
+  const refreshGeneration = useRef(0);
   const loggedOutRef = useRef(false);
 
   const [userFullName, setUserFullName] = useState("Đang tải...");
@@ -132,6 +143,23 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [userEmail, setUserEmail] = useState("");
   const [userPhone, setUserPhone] = useState("");
   const [largeText, setLargeText] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("smartpark_go_large_text") === "true") {
+        setLargeText(true);
+      }
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.largeText = largeText ? "true" : "false";
+    return () => {
+      delete document.documentElement.dataset.largeText;
+    };
+  }, [largeText]);
   const [mainBalance, setMainBalance] = useState(0);
   const [bonusBalance, setBonusBalance] = useState(0);
   const [creditSummary, setCreditSummary] = useState<GoCreditSummary>(DEFAULT_CREDIT);
@@ -144,6 +172,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [transactions, setTransactions] = useState<GoTransaction[]>([]);
   const [reservations, setReservations] = useState<LiveGoDashboard["reservations"]>([]);
   const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
+  const [publicLotsStatus, setPublicLotsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [publicLotsError, setPublicLotsError] = useState<string | null>(null);
   const [vehicles, setVehicles] = useState<LiveGoDashboard["vehicles"]>([]);
   const [walletLimits, setWalletLimits] = useState<LiveWalletLimits | null>(null);
   const [passesOverview, setPassesOverview] = useState<LiveGoPassesOverview>({
@@ -165,6 +195,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
 
   const applyDashboard = useCallback((data: LiveGoDashboard) => {
     setUserFullName(data.fullName);
+    ensureTopupStorageOwner(data.smartId);
     setUserSmartId(data.smartId);
     setUserEmail(data.email ?? "");
     setUserPhone(data.phone ?? "");
@@ -248,11 +279,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshOrReauthenticate = useCallback(async (): Promise<string | null> => {
-    if (loggedOutRef.current) return null;
+    if (loggedOutRef.current || authTransition.current) return null;
+    const epoch = sessionEpoch.current;
     const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
       method: "POST",
       body: { deviceLabel: "SmartPark Go Web" },
     });
+    if (loggedOutRef.current || authTransition.current || sessionEpoch.current !== epoch) return null;
     if (refreshRes.ok && refreshRes.data?.accessToken) {
       setBackendConnected(true);
       saveToken(refreshRes.data.accessToken);
@@ -272,10 +305,15 @@ export function GoProvider({ children }: { children: ReactNode }) {
         body?: unknown;
       } = {}
     ): Promise<ApiResult<T>> => {
+      const epoch = sessionEpoch.current;
+      const current = () => !authTransition.current && sessionEpoch.current === epoch;
+      const stale = (): ApiResult<T> => ({ ok: false, status: 401, errorMessage: "Phiên làm việc đã thay đổi." });
+      if (!current()) return stale();
       let token = tokenRef.current;
       if (!token) {
         token = await refreshOrReauthenticate();
       }
+      if (!current()) return stale();
       if (!token) {
         return {
           ok: false,
@@ -284,58 +322,109 @@ export function GoProvider({ children }: { children: ReactNode }) {
         };
       }
       let res = await smartParkFetch<T>(path, { ...options, token });
+      if (!current()) return stale();
       if (!res.ok && res.status === 401) {
         const fresh = await refreshOrReauthenticate();
+        if (!current()) return stale();
         if (fresh) {
           res = await smartParkFetch<T>(path, { ...options, token: fresh });
         }
       }
-      return res;
+      return current() ? res : stale();
     },
     [refreshOrReauthenticate]
   );
 
+  const applyPublicLotsResult = useCallback((lotsRes: ApiResult<LiveLotSummary[]>): boolean => {
+    if (lotsRes.ok && Array.isArray(lotsRes.data)) {
+      setPublicLots(lotsRes.data);
+      setPublicLotsStatus("ready");
+      setPublicLotsError(null);
+      return true;
+    }
+    setPublicLots([]);
+    setPublicLotsStatus("error");
+    setPublicLotsError(
+      lotsRes.errorMessage ?? "Không thể tải danh sách bãi xe lúc này. Vui lòng thử lại."
+    );
+    return false;
+  }, []);
+
+  const reloadPublicLots = useCallback(async (): Promise<boolean> => {
+    setPublicLotsStatus("loading");
+    setPublicLotsError(null);
+    const lotsRes = await smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots");
+    return applyPublicLotsResult(lotsRes);
+  }, [applyPublicLotsResult]);
+
   const refreshGoLive = useCallback(
     async (token: string | null, skipPublicLots = false) => {
-      const tasks: Promise<unknown>[] = [];
+      const generation = ++refreshGeneration.current;
+      const epoch = sessionEpoch.current;
+      const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token && generation === refreshGeneration.current;
+      // Wave 1 (max 3 concurrent requests): core Home/Wallet/SmartPass dashboard + Shell notifications + Discover lots.
+      const wave1: Promise<unknown>[] = [];
       if (!skipPublicLots) {
-        tasks.push(
+        wave1.push(
           smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots").then((lotsRes) => {
-            if (lotsRes.ok && lotsRes.data) {
-              setPublicLots(lotsRes.data);
-            }
+            applyPublicLotsResult(lotsRes);
           })
         );
       }
       if (token) {
-        tasks.push(
-          Promise.all([
-            smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }),
-            smartParkFetch<LiveWalletLimits>("/api/v1/me/wallet/limits", { token }),
-            smartParkFetch<LiveGoPassesOverview>("/api/v1/me/passes", { token }),
-            smartParkFetch<LiveGoResidentialOverview>("/api/v1/me/residential", { token }),
-            smartParkFetch<LiveGoLoyaltyOverview>("/api/v1/me/loyalty", { token }),
-            smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token }),
-            smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }),
-          ]).then(([dashRes, limitsRes, passesRes, resiRes, loyaltyRes, ticketsRes, notifRes]) => {
-            if (dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
-            if (limitsRes.ok && limitsRes.data) setWalletLimits(limitsRes.data);
-            if (passesRes.ok && passesRes.data) setPassesOverview(passesRes.data);
-            if (resiRes.ok && resiRes.data) setResidentialOverview(resiRes.data);
-            if (loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
-            if (ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
-            if (notifRes.ok && notifRes.data) setNotifications(notifRes.data);
+        wave1.push(
+          smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }).then((dashRes) => {
+            if (current() && dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
+          }),
+          smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }).then((notifRes) => {
+            if (current() && notifRes.ok && notifRes.data) setNotifications(notifRes.data);
           })
         );
       }
-      await Promise.all(tasks);
+      await Promise.all(wave1);
+
+      // Wave 2 (capped at 3 concurrent requests): secondary Profile & Wallet limit details without connection starvation.
+      if (token && current()) {
+        await runWithConcurrencyLimit(
+          [
+            async () => {
+              if (!current()) return;
+              const limitsRes = await smartParkFetch<LiveWalletLimits>("/api/v1/me/wallet/limits", { token });
+              if (current() && limitsRes.ok && limitsRes.data) setWalletLimits(limitsRes.data);
+            },
+            async () => {
+              if (!current()) return;
+              const passesRes = await smartParkFetch<LiveGoPassesOverview>("/api/v1/me/passes", { token });
+              if (current() && passesRes.ok && passesRes.data) setPassesOverview(passesRes.data);
+            },
+            async () => {
+              if (!current()) return;
+              const resiRes = await smartParkFetch<LiveGoResidentialOverview>("/api/v1/me/residential", { token });
+              if (current() && resiRes.ok && resiRes.data) setResidentialOverview(resiRes.data);
+            },
+            async () => {
+              if (!current()) return;
+              const loyaltyRes = await smartParkFetch<LiveGoLoyaltyOverview>("/api/v1/me/loyalty", { token });
+              if (current() && loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
+            },
+            async () => {
+              if (!current()) return;
+              const ticketsRes = await smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token });
+              if (current() && ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
+            },
+          ],
+          3
+        );
+      }
     },
-    [applyDashboard]
+    [applyDashboard, applyPublicLotsResult]
   );
 
   useEffect(() => {
     let active = true;
     async function connectGo() {
+      const epoch = sessionEpoch.current;
+      if (authTransition.current) return;
       // Run public lots discovery and HttpOnly refresh cookie check in parallel (eliminates startup waterfall)
       const [lotsRes, refreshRes] = await Promise.all([
         smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
@@ -344,10 +433,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
           body: { deviceLabel: "SmartPark Go Web" },
         }),
       ]);
-      if (!active) return;
-      if (lotsRes.ok && lotsRes.data) {
-        setPublicLots(lotsRes.data);
-      }
+      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
+      applyPublicLotsResult(lotsRes);
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(refreshRes.data.accessToken);
@@ -373,7 +460,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Go Web",
         },
       });
-      if (!active) return;
+      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
       if (loginRes.ok && loginRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(loginRes.data.accessToken);
@@ -387,7 +474,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [refreshGoLive, saveToken]);
+  }, [applyPublicLotsResult, refreshGoLive, saveToken]);
 
   // Silent keep-alive refresh every 8 minutes (JWT TTL is 10 minutes)
   useEffect(() => {
@@ -398,40 +485,10 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [accessToken, refreshOrReauthenticate]);
 
-  const loginWithCredentials = useCallback(
-    async (payload: { identifier: string; password: string }): Promise<{ ok: boolean; message: string }> => {
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
-        method: "POST",
-        body: {
-          portal: "GO",
-          identifier: payload.identifier.trim(),
-          password: payload.password,
-          deviceLabel: "SmartPark Go Web",
-        },
-      });
-      if (!loginRes.ok || !loginRes.data?.accessToken) {
-        return {
-          ok: false,
-          message: loginRes.errorMessage ?? "Đăng nhập thất bại. Vui lòng kiểm tra tài khoản và mật khẩu.",
-        };
-      }
-      loggedOutRef.current = false;
-      setBackendConnected(true);
-      saveToken(loginRes.data.accessToken);
-      await refreshGoLive(loginRes.data.accessToken);
-      return { ok: true, message: "Đăng nhập SmartPark Go thành công." };
-    },
-    [refreshGoLive, saveToken]
-  );
-
-  const logoutGo = useCallback(async () => {
+  const clearPrivateSession = useCallback(() => {
     loggedOutRef.current = true;
-    if (tokenRef.current) {
-      await smartParkFetch("/api/v1/auth/logout", {
-        method: "POST",
-        token: tokenRef.current,
-      });
-    }
+    refreshGeneration.current++;
+    clearTopupRecovery();
     saveToken(null);
     try {
       window.localStorage.removeItem("smartpark_go_offline_snapshot");
@@ -463,22 +520,64 @@ export function GoProvider({ children }: { children: ReactNode }) {
     setNotifications([]);
   }, [saveToken]);
 
-  function toggleLargeText() {
-    setLargeText((v) => !v);
-  }
+  const loginWithCredentials = useCallback(
+    async (payload: { identifier: string; password: string }): Promise<{ ok: boolean; message: string }> => {
+      const epoch = ++sessionEpoch.current;
+      authTransition.current = true;
+      clearPrivateSession();
+      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
+        method: "POST",
+        body: {
+          portal: "GO",
+          identifier: payload.identifier.trim(),
+          password: payload.password,
+          deviceLabel: "SmartPark Go Web",
+        },
+      });
+      if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
+      authTransition.current = false;
+      if (!loginRes.ok || !loginRes.data?.accessToken) {
+        return {
+          ok: false,
+          message: loginRes.errorMessage ?? "Đăng nhập thất bại. Vui lòng kiểm tra tài khoản và mật khẩu.",
+        };
+      }
+      loggedOutRef.current = false;
+      setBackendConnected(true);
+      saveToken(loginRes.data.accessToken);
+      await refreshGoLive(loginRes.data.accessToken);
+      if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
+      return { ok: true, message: "Đăng nhập SmartPark Go thành công." };
+    },
+    [refreshGoLive, saveToken, clearPrivateSession]
+  );
 
-  async function topupWallet(amount: number, channel = "VIETQR"): Promise<{ ok: boolean; message: string }> {
-    const res = await authedFetch<LiveGoDashboard>("/api/v1/me/wallet/topup", {
-      method: "POST",
-      idempotencyKey: `go-topup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      body: { amount, channel },
-    });
-    if (!res.ok || !res.data) {
-      return { ok: false, message: res.errorMessage ?? "Nạp tiền vào ví thất bại." };
+  const logoutGo = useCallback(async () => {
+    const epoch = ++sessionEpoch.current;
+    authTransition.current = true;
+    const oldToken = tokenRef.current;
+    clearPrivateSession();
+    if (oldToken) {
+      await smartParkFetch("/api/v1/auth/logout", { method: "POST", token: oldToken });
     }
-    applyDashboard(res.data);
-    return { ok: true, message: "Nạp tiền vào ví SmartPark thành công." };
-  }
+    if (sessionEpoch.current === epoch) authTransition.current = false;
+  }, [clearPrivateSession]);
+
+  const toggleLargeText = useCallback(() => {
+    setLargeText((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("smartpark_go_large_text", next ? "true" : "false");
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const { getTopupCatalogLive, createTopupOrderLive, getTopupOrderStatusLive } = useMemo(
+    () => createTopupApi(authedFetch), [authedFetch]
+  );
 
   async function toggleAutoPayLive(enabled: boolean): Promise<{ ok: boolean; message: string }> {
     const res = await authedFetch<LiveGoDashboard>("/api/v1/me/wallet/auto-pay", {
@@ -756,10 +855,15 @@ export function GoProvider({ children }: { children: ReactNode }) {
       transactions,
       reservations,
       publicLots,
+      publicLotsStatus,
+      publicLotsError,
+      reloadPublicLots,
       vehicles,
       loginWithCredentials,
       logoutGo,
-      topupWallet,
+      getTopupCatalogLive,
+      createTopupOrderLive,
+      getTopupOrderStatusLive,
       payCurrentSession,
       repayPostpaidLive,
       walletLimits,
@@ -803,9 +907,16 @@ export function GoProvider({ children }: { children: ReactNode }) {
       transactions,
       reservations,
       publicLots,
+      publicLotsStatus,
+      publicLotsError,
+      reloadPublicLots,
       vehicles,
       loginWithCredentials,
       logoutGo,
+      getTopupCatalogLive,
+      createTopupOrderLive,
+      getTopupOrderStatusLive,
+      toggleLargeText,
       walletLimits,
       passesOverview,
       residentialOverview,

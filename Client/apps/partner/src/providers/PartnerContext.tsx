@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import {
   computeAvailableCapacity,
   formatShortVnTime,
+  runWithConcurrencyLimit,
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
@@ -218,12 +219,16 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
+  const sessionEpoch = useRef(0);
+  const authTransition = useRef(false);
   const loggedOutRef = useRef(false);
   const lastLoadedLotKeyRef = useRef<string>("");
 
   const [lots, setLots] = useState<PartnerLot[]>([]);
   const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
-  const [selectedLotId, setSelectedLotId] = useState<string>("");
+  const [selectedLotId, setSelectedLotIdState] = useState<string>("");
+  const selectedLotRef = useRef("");
+  const lotGeneration = useRef(0);
   const [sessions, setSessions] = useState<PartnerSession[]>([]);
   const [liveCapabilities, setLiveCapabilities] = useState<LiveCapabilitiesResponse | null>(null);
   const [liveResidents, setLiveResidents] = useState<LiveResidentRoom[]>([]);
@@ -234,6 +239,26 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [liveSupportTickets, setLiveSupportTickets] = useState<LivePartnerSupportTicket[]>([]);
   const [offlineMode, setOfflineMode] = useState<boolean>(false);
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
+
+  const clearLotDetails = useCallback(() => {
+    setSessions([]);
+    setLiveCapabilities(null);
+    setLiveResidents([]);
+    setLiveServices([]);
+    setLiveStaff([]);
+    setLiveFinance(null);
+    setLiveDevices(null);
+    setLiveSupportTickets([]);
+  }, []);
+  const setSelectedLotId = useCallback((id: string) => {
+    if (selectedLotRef.current !== id) {
+      selectedLotRef.current = id;
+      lotGeneration.current++;
+      lastLoadedLotKeyRef.current = "";
+      clearLotDetails();
+    }
+    setSelectedLotIdState(id);
+  }, [clearLotDetails]);
 
   const saveToken = useCallback((token: string | null) => {
     tokenRef.current = token;
@@ -266,16 +291,22 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   );
 
   const setRole = useCallback((nextRole: PartnerRole) => {
+    if (nextRole === role) return;
+    lotGeneration.current++;
+    lastLoadedLotKeyRef.current = "";
+    clearLotDetails();
     setRoleState(nextRole);
-  }, []);
+  }, [clearLotDetails, role]);
 
   const refreshOrReauthenticate = useCallback(
     async (): Promise<string | null> => {
-      if (loggedOutRef.current) return null;
+      if (loggedOutRef.current || authTransition.current) return null;
+      const epoch = sessionEpoch.current;
       const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
         method: "POST",
         body: { deviceLabel: "SmartPark Partner Web" },
       });
+      if (loggedOutRef.current || authTransition.current || sessionEpoch.current !== epoch) return null;
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         const user = extractUserFromAuth(refreshRes.data);
         setCurrentUser(user);
@@ -301,35 +332,46 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         body?: unknown;
       } = {}
     ): Promise<ApiResult<T>> => {
+      const epoch = sessionEpoch.current;
+      const current = () => !authTransition.current && sessionEpoch.current === epoch;
+      const stale = (): ApiResult<T> => ({ ok: false, status: 401, errorMessage: "Phiên làm việc đã thay đổi." });
+      if (!current()) return stale();
       let token = tokenRef.current;
       if (!token) {
         token = await refreshOrReauthenticate();
       }
+      if (!current()) return stale();
       if (!token) {
         return { ok: false, status: 401, errorMessage: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại bằng tài khoản bãi xe của bạn." };
       }
       let res = await smartParkFetch<T>(path, { ...options, token });
+      if (!current()) return stale();
       if (!res.ok && res.status === 401) {
         const fresh = await refreshOrReauthenticate();
+        if (!current()) return stale();
         if (fresh) {
           res = await smartParkFetch<T>(path, { ...options, token: fresh });
         }
       }
-      return res;
+      return current() ? res : stale();
     },
     [refreshOrReauthenticate]
   );
 
   const loadLotDetails = useCallback(async (token: string, lotId: string, activeRole: PartnerRole) => {
-    const [sessRes, resRes, svcRes, stfRes, finRes, devRes, supRes] = await Promise.all([
+    const generation = ++lotGeneration.current;
+    const epoch = sessionEpoch.current;
+    const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token &&
+      selectedLotRef.current === lotId && lotGeneration.current === generation;
+    if (!current()) return;
+    // Wave 1 (max 2 concurrent requests): active parking sessions + lot capabilities (eliminates sequential waterfall).
+    const [sessRes, capRes] = await Promise.all([
       smartParkFetch<LivePartnerSession[]>(`/api/v1/partner/lots/${lotId}/sessions`, { token }),
-      smartParkFetch<LiveResidentRoom[]>(`/api/v1/partner/lots/${lotId}/residents`, { token }),
-      smartParkFetch<LiveServicePlan[]>(`/api/v1/partner/lots/${lotId}/services`, { token }),
-      smartParkFetch<LiveStaffMember[]>(`/api/v1/partner/lots/${lotId}/staff`, { token }),
-      smartParkFetch<LivePartnerFinanceOverview>(`/api/v1/partner/lots/${lotId}/finance`, { token }),
-      smartParkFetch<LivePartnerDevicesOverview>(`/api/v1/partner/lots/${lotId}/devices`, { token }),
-      smartParkFetch<LivePartnerSupportTicket[]>(`/api/v1/partner/lots/${lotId}/support`, { token }),
+      activeRole === "OWNER" || activeRole === "MANAGER"
+        ? smartParkFetch<LiveCapabilitiesResponse>(`/api/v1/partner/lots/${lotId}/capabilities`, { token })
+        : Promise.resolve(null),
     ]);
+    if (!current()) return;
     if (sessRes.ok && sessRes.data) {
       setSessions(
         sessRes.data.map((s) => ({
@@ -348,32 +390,59 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         }))
       );
     }
-    if (resRes.ok && resRes.data) setLiveResidents(resRes.data);
-    if (svcRes.ok && svcRes.data) setLiveServices(svcRes.data);
-    if (stfRes.ok && stfRes.data) setLiveStaff(stfRes.data);
-    if (finRes.ok && finRes.data) setLiveFinance(finRes.data);
-    if (devRes.ok && devRes.data) setLiveDevices(devRes.data);
-    if (supRes.ok && supRes.data) setLiveSupportTickets(supRes.data);
-
-    if (activeRole === "OWNER" || activeRole === "MANAGER") {
-      const capRes = await smartParkFetch<LiveCapabilitiesResponse>(
-        `/api/v1/partner/lots/${lotId}/capabilities`,
-        { token }
-      );
-      if (capRes.ok && capRes.data) {
-        setLiveCapabilities(capRes.data);
-      }
-    } else {
+    if (capRes && capRes.ok && capRes.data) {
+      setLiveCapabilities(capRes.data);
+    } else if (activeRole !== "OWNER" && activeRole !== "MANAGER") {
       setLiveCapabilities(null);
     }
+
+    // Wave 2 (capped at 3 concurrent requests): secondary operational tabs without blocking route transitions.
+    await runWithConcurrencyLimit(
+      [
+        async () => {
+          if (!current()) return;
+          const resRes = await smartParkFetch<LiveResidentRoom[]>(`/api/v1/partner/lots/${lotId}/residents`, { token });
+          if (current() && resRes.ok && resRes.data) setLiveResidents(resRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const finRes = await smartParkFetch<LivePartnerFinanceOverview>(`/api/v1/partner/lots/${lotId}/finance`, { token });
+          if (current() && finRes.ok && finRes.data) setLiveFinance(finRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const svcRes = await smartParkFetch<LiveServicePlan[]>(`/api/v1/partner/lots/${lotId}/services`, { token });
+          if (current() && svcRes.ok && svcRes.data) setLiveServices(svcRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const stfRes = await smartParkFetch<LiveStaffMember[]>(`/api/v1/partner/lots/${lotId}/staff`, { token });
+          if (current() && stfRes.ok && stfRes.data) setLiveStaff(stfRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const devRes = await smartParkFetch<LivePartnerDevicesOverview>(`/api/v1/partner/lots/${lotId}/devices`, { token });
+          if (current() && devRes.ok && devRes.data) setLiveDevices(devRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const supRes = await smartParkFetch<LivePartnerSupportTicket[]>(`/api/v1/partner/lots/${lotId}/support`, { token });
+          if (current() && supRes.ok && supRes.data) setLiveSupportTickets(supRes.data);
+        },
+      ],
+      3
+    );
   }, []);
 
   const refreshLotsAndSessions = useCallback(
     async (token: string, preferredLotId: string | null, activeRole: PartnerRole) => {
+      const generation = lotGeneration.current;
+      const epoch = sessionEpoch.current;
       const [lotsRes, pubRes] = await Promise.all([
         smartParkFetch<LivePartnerLot[]>("/api/v1/partner/lots", { token }),
         smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
       ]);
+      if (authTransition.current || sessionEpoch.current !== epoch || loggedOutRef.current || tokenRef.current !== token || generation !== lotGeneration.current) return;
       if (pubRes.ok && pubRes.data) {
         setPublicLots(pubRes.data);
       }
@@ -397,18 +466,20 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       lastLoadedLotKeyRef.current = `${nextLotId}:${activeRole}`;
       await loadLotDetails(token, nextLotId, activeRole);
     },
-    [loadLotDetails]
+    [loadLotDetails, setSelectedLotId]
   );
 
   useEffect(() => {
     let active = true;
     async function bootstrapPartnerSession() {
+      const epoch = sessionEpoch.current;
+      if (authTransition.current) return;
       // 1. Restore existing authenticated session via HttpOnly refresh cookie (preserves exact logged-in lot account)
       const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
         method: "POST",
         body: { deviceLabel: "SmartPark Partner Web" },
       });
-      if (!active) return;
+      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         const user = extractUserFromAuth(refreshRes.data);
         const initialRole = resolveRoleForLot(user, null);
@@ -441,7 +512,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Partner Web",
         },
       });
-      if (!active) return;
+      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
       if (loginRes.ok && loginRes.data?.accessToken) {
         const user = extractUserFromAuth(loginRes.data);
         const initialRole = resolveRoleForLot(user, null);
@@ -478,11 +549,34 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     void loadLotDetails(accessToken, selectedLotId, lotRole);
   }, [backendConnected, accessToken, selectedLotId, currentUser, role, resolveRoleForLot, loadLotDetails]);
 
+  const clearPrivateSession = useCallback(() => {
+    loggedOutRef.current = true;
+    lotGeneration.current++;
+    saveToken(null);
+    lastLoadedLotKeyRef.current = "";
+    clearLotDetails();
+    setCurrentUser(null);
+    setRoleState("GUARD");
+    setLots([]);
+    setSelectedLotId("");
+    setBackendConnected(false);
+    setOfflineMode(false);
+    setOfflineQueueCount(0);
+    try {
+      window.localStorage.removeItem("smartpark_gate_live_state");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [saveToken, setSelectedLotId, clearLotDetails]);
+
   const loginWithCredentials = useCallback(
     async (payload: {
       identifier: string;
       password: string;
     }): Promise<{ ok: boolean; role?: PartnerRole; message: string }> => {
+      const epoch = ++sessionEpoch.current;
+      authTransition.current = true;
+      clearPrivateSession();
       const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
         body: {
@@ -492,6 +586,8 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Partner Web",
         },
       });
+      if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
+      authTransition.current = false;
       if (!loginRes.ok || !loginRes.data?.accessToken) {
         return {
           ok: false,
@@ -506,39 +602,22 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       setBackendConnected(true);
       saveToken(loginRes.data.accessToken);
       await refreshLotsAndSessions(loginRes.data.accessToken, null, nextRole);
+      if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
       return { ok: true, role: nextRole, message: "Đăng nhập thành công." };
     },
-    [extractUserFromAuth, resolveRoleForLot, saveToken, refreshLotsAndSessions]
+    [extractUserFromAuth, resolveRoleForLot, saveToken, refreshLotsAndSessions, clearPrivateSession]
   );
 
   const logoutPartner = useCallback(async () => {
-    loggedOutRef.current = true;
-    if (tokenRef.current) {
-      await smartParkFetch("/api/v1/auth/logout", {
-        method: "POST",
-        token: tokenRef.current,
-      });
+    const epoch = ++sessionEpoch.current;
+    authTransition.current = true;
+    const oldToken = tokenRef.current;
+    clearPrivateSession();
+    if (oldToken) {
+      await smartParkFetch("/api/v1/auth/logout", { method: "POST", token: oldToken });
     }
-    saveToken(null);
-    lastLoadedLotKeyRef.current = "";
-    try {
-      window.localStorage.removeItem("smartpark_gate_live_state");
-    } catch {
-      // ignore storage errors
-    }
-    setCurrentUser(null);
-    setLots([]);
-    setSelectedLotId("");
-    setSessions([]);
-    setLiveCapabilities(null);
-    setLiveResidents([]);
-    setLiveServices([]);
-    setLiveStaff([]);
-    setLiveFinance(null);
-    setLiveDevices(null);
-    setLiveSupportTickets([]);
-    setBackendConnected(false);
-  }, [saveToken]);
+    if (sessionEpoch.current === epoch) authTransition.current = false;
+  }, [clearPrivateSession]);
 
   const currentLot = lots.find((l) => l.id === selectedLotId) ?? lots[0] ?? EMPTY_LOT;
 

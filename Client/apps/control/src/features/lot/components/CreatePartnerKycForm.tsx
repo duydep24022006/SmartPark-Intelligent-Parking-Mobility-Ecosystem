@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { ShieldCheck } from "lucide-react";
 import {
   LocationCoordinatePicker,
+  validCoordinates,
   type LotLocationSource,
 } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
@@ -59,7 +60,7 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
     e.preventDefault();
     const parsedLat = Number(latitude);
     const parsedLng = Number(longitude);
-    if (!latitude.trim() || !longitude.trim() || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+    if (!latitude.trim() || !longitude.trim() || !validCoordinates(parsedLat, parsedLng)) {
       onError("Vui lòng chọn '1. Định vị hiện tại (GPS)' hoặc '2. Tọa độ / Link Google Maps' trước khi lưu.");
       return;
     }
@@ -245,7 +246,7 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
         </label>
 
         <div className="mt-2 border-t border-border-default pt-3 text-xs font-bold uppercase tracking-wide text-primary-navy lg:col-span-3">
-          Phần 2 — Định vị Google Maps (Bắt buộc bằng GPS hoặc Tọa độ thực tế)
+          Phần 2 — Định vị bản đồ (Bắt buộc bằng Tọa độ thực tế, Link Google Maps hoặc chấm bản đồ)
         </div>
 
         <div className="flex flex-col gap-2 lg:col-span-3">
@@ -253,6 +254,7 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
             address={address}
             latitude={latitude}
             longitude={longitude}
+            allowCurrentGps={false}
             onChange={({ address: nextAddr, latitude: nextLat, longitude: nextLng, locationSource: nextSrc }) => {
               setAddress(nextAddr);
               setLatitude(nextLat);
@@ -284,10 +286,10 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
             onPickLocation={(lat, lng) => {
               setLatitude(lat.toFixed(6));
               setLongitude(lng.toFixed(6));
-              setLocationSource("GOOGLE_MAPS");
+              setLocationSource("COORDINATE");
             }}
             heightClass="h-[200px]"
-            title="Xem trước tọa độ thực địa bãi xe mới trên Google Maps"
+            title="Xem trước tọa độ thực địa bãi xe mới"
           />
         </div>
 

@@ -10,7 +10,7 @@ const cspHeader = [
   `script-src ${scriptSrc}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
-  "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://*.ggpht.com https://*.googleusercontent.com",
+  "img-src 'self' https://tile.openstreetmap.org data: blob: https://maps.gstatic.com https://maps.googleapis.com https://*.ggpht.com https://*.googleusercontent.com",
   "media-src 'self' blob: mediastream:",
   "connect-src 'self' https://maps.googleapis.com",
   "frame-src https://maps.google.com https://www.google.com",

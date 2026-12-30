@@ -3,9 +3,10 @@
 // SRS Traceability: A05-A06 (Vehicle Entry/Exit, PAID !== EXITED, FR-M3-04 Plate + QR + Theft-Lock), A16 (Camera Evidence)
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useState } from "react";
-import { Camera, Monitor, QrCode, ShieldAlert, WifiOff } from "lucide-react";
-import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Monitor, QrCode, ShieldAlert, WifiOff, X } from "lucide-react";
+import { AlertBanner, formatVnd } from "@smartpark/ui";
+import { PartnerSessionList } from "../components/PartnerSessionList";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
@@ -34,9 +35,54 @@ export default function PartnerOperationsPage() {
 
   const openSessions = sessions.filter((s) => s.state !== "EXITED");
   const selectedSession =
-    openSessions.find((s) => s.id === selectedSessionId) ?? openSessions[0] ?? null;
+    openSessions.find((s) => s.id === selectedSessionId) ?? null;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const hasSelection = selectedSession !== null;
+  // Ref guards are synchronous, including asynchronous camera callbacks from older renders.
+  const busyRef = useRef(false);
+  const selectionRef = useRef("");
+  const scannerEpochRef = useRef(0);
+  const [scannerEpoch, setScannerEpoch] = useState(0);
+
+  const invalidateScanner = useCallback(() => {
+    scannerEpochRef.current += 1;
+    setScannerEpoch(scannerEpochRef.current);
+  }, []);
+
+  const resetSelection = useCallback(() => {
+    selectionRef.current = "";
+    invalidateScanner();
+    setSelectedSessionId("");
+    setQrToken("");
+    setExitPlate("");
+    setManualOverride(false);
+    setOverrideReason("");
+  }, [invalidateScanner]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!hasSelection) {
+      if (dialog.open) dialog.close();
+      // A reload may remove a selected session, even when its ID could reappear later.
+      if (selectedSessionId) resetSelection();
+    } else if (!dialog.open) {
+      dialog.showModal();
+      titleRef.current?.focus();
+    }
+  }, [hasSelection, selectedSessionId, resetSelection]);
+
+  function closeDetails() {
+    if (busyRef.current) return;
+    dialogRef.current?.close();
+    resetSelection();
+  }
 
   function selectSessionForExit(sessionId: string, plate: string, ticketQr: string, requiresSmartPassQr: boolean) {
+    if (busyRef.current) return;
+    selectionRef.current = sessionId;
+    invalidateScanner();
     setSelectedSessionId(sessionId);
     setExitPlate(plate);
     setQrToken(requiresSmartPassQr ? "" : ticketQr);
@@ -45,32 +91,57 @@ export default function PartnerOperationsPage() {
     setFeedback(null);
   }
 
-  async function handleStep1Pay() {
-    if (!selectedSession) return;
+  function canUseScanner(sessionId: string) {
+    return !busyRef.current && selectionRef.current === sessionId && scannerEpochRef.current === scannerEpoch;
+  }
+
+  function beginOperation() {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    invalidateScanner();
     setBusy(true);
-    const res = await markSessionPaidLive(selectedSession.id, {
-      exitPlate,
-      qrToken: manualOverride ? undefined : qrToken,
-      manualOverrideReason: manualOverride ? overrideReason : undefined,
-    });
+    return true;
+  }
+
+  function finishOperation() {
+    busyRef.current = false;
+    invalidateScanner();
     setBusy(false);
-    setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
+  }
+
+  async function handleStep1Pay() {
+    if (!selectedSession || !beginOperation()) return;
+    try {
+      const res = await markSessionPaidLive(selectedSession.id, {
+        exitPlate,
+        qrToken: manualOverride ? undefined : qrToken,
+        manualOverrideReason: manualOverride ? overrideReason : undefined,
+      });
+      setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
+    } catch {
+      setFeedback({ tone: "error", text: "Không thể xác nhận kết quả thu phí. Hãy kiểm tra trạng thái phiên trước khi thử lại." });
+    } finally {
+      finishOperation();
+    }
   }
 
   async function handleStep2Exit() {
-    if (!selectedSession) return;
-    setBusy(true);
-    const res = await confirmVehicleExitedLive(selectedSession.id, {
-      exitPlate,
-      qrToken: manualOverride ? undefined : qrToken,
-      manualOverrideReason: manualOverride ? overrideReason : undefined,
-    });
-    setBusy(false);
-    setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
-    if (res.ok) {
-      setQrToken("");
-      setOverrideReason("");
-      setManualOverride(false);
+    if (!selectedSession || !beginOperation()) return;
+    try {
+      const res = await confirmVehicleExitedLive(selectedSession.id, {
+        exitPlate,
+        qrToken: manualOverride ? undefined : qrToken,
+        manualOverrideReason: manualOverride ? overrideReason : undefined,
+      });
+      setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
+      if (res.ok) {
+        dialogRef.current?.close();
+        resetSelection();
+      }
+    } catch {
+      setFeedback({ tone: "error", text: "Không thể xác nhận kết quả xe ra. Hãy kiểm tra trạng thái phiên trước khi thử lại." });
+    } finally {
+      finishOperation();
     }
   }
 
@@ -101,15 +172,38 @@ export default function PartnerOperationsPage() {
         </>
       }
     >
+      <PartnerSessionList
+        sessions={sessions}
+        selectedSessionId={selectedSessionId}
+        onSelect={(session) => selectSessionForExit(session.id, session.plate, session.ticketQrCode, session.requiresSmartPassQr)}
+        onEvidence={(session) => {
+          saveEvidence(session.id);
+          setFeedback({ tone: "success", text: `Đã lưu ảnh bằng chứng cho xe ${session.plate}.` });
+        }}
+      />
+      {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+
+      <dialog
+        ref={dialogRef}
+        aria-labelledby="exit-details-title"
+        onCancel={(event) => { event.preventDefault(); closeDetails(); }}
+        className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-5xl overflow-y-auto rounded-xl border border-border-default bg-surface p-4 text-text-main shadow-xl backdrop:bg-primary-navy/50 sm:p-6"
+      >
+        <div className="sticky top-0 z-10 mb-3 flex items-center justify-between gap-3 bg-surface py-2">
+          <h2 ref={titleRef} tabIndex={-1} id="exit-details-title" className="min-w-0 break-words font-title text-lg font-bold text-primary-navy">
+            Xử lý ra cổng {selectedSession ? `• ${selectedSession.plate}` : ""}
+          </h2>
+          <button type="button" aria-label="Đóng chi tiết" disabled={busy} onClick={closeDetails} className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-border-strong">
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
       <AlertBanner tone="info" title="Xác thực 2 yếu tố bắt buộc tại cổng ra (Biển số + Mã QR)">
         Mọi lượt xe ra khỏi bãi phải <strong>đối chiếu khớp biển số vào/ra</strong>, <strong>quét mã QR</strong> (SmartPass QR động 60s của tài xế Go hoặc QR vé lượt cho khách vãng lai) và <strong>không bị bật Khóa chống trộm</strong>. Thanh toán (Bước 1) luôn tách biệt với xác nhận xe qua cổng (Bước 2).
       </AlertBanner>
 
-      {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+        {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
 
-      {/* Gate Exit 2-Factor Verification Console */}
-      <section className="rounded-xl border border-border-default bg-surface p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="my-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-title text-base font-semibold text-primary-navy">
               Trạm kiểm soát cổng ra — Quét Biển số &amp; Mã QR
@@ -129,12 +223,12 @@ export default function PartnerOperationsPage() {
         {!selectedSession ? (
           <p className="text-sm text-text-secondary">Hiện không có phiên xe nào đang chờ xử lý tại bãi.</p>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="flex flex-col gap-3 lg:col-span-4">
+          <div className="grid grid-cols-1 gap-4 min-[1280px]:grid-cols-12">
+            <div className="flex flex-col gap-3 min-[1280px]:col-span-4">
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-semibold">Phiên xe đang xử lý</span>
                 <select
-                  value={selectedSession.id}
+                  value={selectedSession.id} disabled={busy}
                   onChange={(e) => {
                     const found = openSessions.find((x) => x.id === e.target.value);
                     if (found) {
@@ -152,6 +246,7 @@ export default function PartnerOperationsPage() {
               </label>
 
               <div className="rounded-lg border border-border-default bg-surface-bg p-3 text-xs">
+                <p className="mb-2 font-semibold text-primary-navy">{selectedSession.state === "PAID_PENDING_EXIT" ? "Đã thanh toán • Chờ xe qua cổng" : "Đang gửi xe"}</p>
                 <div className="flex justify-between">
                   <span className="text-text-secondary">Loại xác thực QR:</span>
                   <span className="font-semibold text-primary-navy">
@@ -179,19 +274,21 @@ export default function PartnerOperationsPage() {
                 enablePlateOcr
                 compact
                 onQrDetected={(code) => {
-                  if (!manualOverride && !selectedSession.exitQrVerified) {
+                  if (canUseScanner(selectedSession.id) && !manualOverride && !selectedSession.exitQrVerified) {
                     setQrToken(code);
-                    setFeedback({ tone: "success", text: `Camera đã quét được mã QR: ${code}` });
+                    setFeedback({ tone: "success", text: "Camera đã đọc được mã QR." });
                   }
                 }}
                 onPlateDetected={(detectedPlate, confidence) => {
+                  if (!canUseScanner(selectedSession.id)) return;
                   const cleanNorm = detectedPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
                   setExitPlate(detectedPlate);
                   const matched = openSessions.find(
                     (s) => s.plate.replace(/[^A-Za-z0-9]/g, "").toUpperCase() === cleanNorm
                   );
-                  if (matched) {
-                    setSelectedSessionId(matched.id);
+                  if (matched && matched.id !== selectedSession.id) {
+                    selectSessionForExit(matched.id, matched.plate, matched.ticketQrCode, matched.requiresSmartPassQr);
+                    setExitPlate(detectedPlate);
                   }
                   setFeedback({
                     tone: "success",
@@ -199,6 +296,7 @@ export default function PartnerOperationsPage() {
                   });
                 }}
                 onSnapshot={() => {
+                  if (!canUseScanner(selectedSession.id)) return;
                   saveEvidence(selectedSession.id);
                   setFeedback({
                     tone: "success",
@@ -208,12 +306,13 @@ export default function PartnerOperationsPage() {
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 min-[1280px]:col-span-5">
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-semibold">1. Biển số quét tại cổng ra *</span>
                 <input
                   type="text"
                   value={exitPlate}
+                  disabled={busy}
                   onChange={(e) => setExitPlate(e.target.value)}
                   placeholder="Nhập/quét lại biển số (VD: 29B1-888.99)"
                   className="min-h-[42px] rounded-md border border-border-strong px-3 font-mono text-sm uppercase"
@@ -227,7 +326,7 @@ export default function PartnerOperationsPage() {
                 </span>
                 <input
                   type="text"
-                  disabled={manualOverride || selectedSession.exitQrVerified}
+                  disabled={busy || manualOverride || selectedSession.exitQrVerified}
                   value={selectedSession.exitQrVerified ? "ĐÃ XÁC THỰC QR" : qrToken}
                   onChange={(e) => setQrToken(e.target.value)}
                   placeholder={selectedSession.requiresSmartPassQr ? "Dán mã SP-QR-... từ SmartPark Go" : selectedSession.ticketQrCode}
@@ -240,6 +339,7 @@ export default function PartnerOperationsPage() {
                   <input
                     type="checkbox"
                     checked={manualOverride}
+                    disabled={busy}
                     onChange={(e) => setManualOverride(e.target.checked)}
                     className="h-4 w-4 rounded border-border-strong"
                   />
@@ -249,6 +349,7 @@ export default function PartnerOperationsPage() {
                   <input
                     type="text"
                     value={overrideReason}
+                    disabled={busy}
                     onChange={(e) => setOverrideReason(e.target.value)}
                     placeholder="Nhập lý do ngoại lệ tối thiểu 10 ký tự (VD: Đã đối chiếu CCCD và giấy đăng ký xe gốc)"
                     className="mt-2 min-h-[40px] w-full rounded-md border border-warning bg-warning-bg/30 px-3 text-xs"
@@ -257,7 +358,7 @@ export default function PartnerOperationsPage() {
               </div>
             </div>
 
-            <div className="flex flex-col justify-end gap-2 lg:col-span-3">
+            <div className="flex flex-col justify-end gap-2 min-[1280px]:col-span-3">
               {selectedSession.state === "ACTIVE" && selectedSession.fee > 0 ? (
                 <button
                   type="button"
@@ -279,98 +380,7 @@ export default function PartnerOperationsPage() {
             </div>
           </div>
         )}
-      </section>
-
-      <section className="overflow-x-auto rounded-lg border border-border-default bg-surface">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-border-default bg-surface-subtle text-label-md text-on-surface-subtle">
-              <th scope="col" className="px-4 py-3">Biển số / Phiên</th>
-              <th scope="col" className="px-4 py-3">Khách hàng &amp; QR</th>
-              <th scope="col" className="px-4 py-3 text-right">Phí gửi xe</th>
-              <th scope="col" className="px-4 py-3">Trạng thái</th>
-              <th scope="col" className="px-4 py-3 text-right">Thao tác cổng</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border-default">
-            {sessions.map((s) => (
-              <tr
-                key={s.id}
-                className={`hover:bg-surface-bg ${selectedSession?.id === s.id ? "bg-primary-tint/30" : ""}`}
-              >
-                <td className="px-4 py-3">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-primary-navy">{s.plate}</span>
-                    {s.theftLocked ? (
-                      <span className="rounded bg-error-bg px-1.5 py-0.5 text-[10px] font-bold text-error">
-                        KHÓA CHỐNG TRỘM
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="font-mono text-xs text-text-secondary">
-                    #{s.id.slice(0, 8).toUpperCase()} • {s.evidenceSaved ? "Đã có ảnh xe" : "Chưa có ảnh"}
-                  </div>
-                </td>
-                <td className="px-4 py-3">
-                  <div className="font-medium text-text-main">{s.customer}</div>
-                  <div className="font-mono text-xs text-text-secondary">
-                    {s.requiresSmartPassQr ? `App Go (${s.smartId}) • Yêu cầu SmartPass QR` : `Vé lượt: ${s.ticketQrCode}`}
-                  </div>
-                </td>
-                <td className="px-4 py-3 text-right font-mono tabular-nums">{formatVnd(s.fee)}</td>
-                <td className="px-4 py-3">
-                  <StatusBadge
-                    tone={
-                      s.state === "EXITED"
-                        ? "neutral"
-                        : s.state === "PAID_PENDING_EXIT"
-                          ? "success"
-                          : "info"
-                    }
-                  >
-                    {s.state === "EXITED"
-                      ? "Đã ra khỏi bãi"
-                      : s.state === "PAID_PENDING_EXIT"
-                        ? "Bước 1: Đã thanh toán"
-                        : "Đang gửi"}
-                  </StatusBadge>
-                </td>
-                <td className="px-4 py-3 text-right">
-                  {s.state === "EXITED" ? (
-                    <span className="text-xs text-text-secondary">Phiên đã đóng</span>
-                  ) : (
-                    <div className="inline-flex flex-wrap justify-end gap-2">
-                      {!s.evidenceSaved ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            saveEvidence(s.id);
-                            setFeedback({
-                              tone: "success",
-                              text: `Đã lưu ảnh bằng chứng cho xe ${s.plate}.`,
-                            });
-                          }}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border-strong px-3 text-xs font-semibold text-text-main"
-                        >
-                          <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Chụp ảnh</span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => selectSessionForExit(s.id, s.plate, s.ticketQrCode, s.requiresSmartPassQr)}
-                        className="min-h-[38px] rounded-md bg-primary-navy px-3 text-xs font-semibold text-white hover:bg-primary-navy-hover"
-                      >
-                        Chọn quét ra cổng
-                      </button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+      </dialog>
     </PartnerShell>
   );
 }

@@ -8,4 +8,43 @@
     @apply bg-surface-bg text-text-main font-body antialiased;
     overflow-x: hidden;
   }
+
+  html[data-large-text="true"] {
+    font-size: 19px;
+  }
+}
+
+html[data-large-text="true"] .text-label-sm {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+html[data-large-text="true"] .text-body-sm,
+html[data-large-text="true"] .text-label-md,
+html[data-large-text="true"] .text-mono-md {
+  font-size: 17px;
+  line-height: 24px;
+}
+
+html[data-large-text="true"] .text-body-md,
+html[data-large-text="true"] .text-card-title,
+html[data-large-text="true"] .text-label-lg {
+  font-size: 19px;
+  line-height: 27px;
+}
+
+html[data-large-text="true"] .text-section-title,
+html[data-large-text="true"] .text-mono-lg {
+  font-size: 23px;
+  line-height: 31px;
+}
+
+html[data-large-text="true"] .text-page-title-mobile {
+  font-size: 27px;
+  line-height: 35px;
+}
+
+html[data-large-text="true"] .text-page-title {
+  font-size: 32px;
+  line-height: 40px;
 }

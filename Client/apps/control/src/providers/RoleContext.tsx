@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   formatShortVnTime,
+  runWithConcurrencyLimit,
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
@@ -224,9 +225,13 @@ function mapAuditRow(row: LiveAuditLog, idx: number): AuditLogItem {
 }
 
 export function RoleProvider({ children }: { children: ReactNode }) {
-  const [role, setRole] = useState<PlatformRole>("SYS_ADMIN");
+  const [role, setRoleState] = useState<PlatformRole>("SYS_ADMIN");
+  const roleRef = useRef<PlatformRole>("SYS_ADMIN");
+  const loadGeneration = useRef(0);
   const [backendConnected, setBackendConnected] = useState(false);
   const tokenRef = useRef<string | null>(null);
+  const sessionEpoch = useRef(0);
+  const authTransition = useRef(false);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
   const [liveSessions, setLiveSessions] = useState<LiveSystemSession[]>([]);
@@ -245,86 +250,133 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   const [livePolicies, setLivePolicies] = useState<LivePlatformPolicies | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
+  const clearProtected = useCallback(() => {
+    setLiveLots([]); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
+    setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
+    setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
+    setLiveMonitoring(null); setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
+  }, []);
+  const setRole = useCallback((nextRole: PlatformRole) => {
+    if (roleRef.current !== nextRole) {
+      roleRef.current = nextRole;
+      sessionEpoch.current++;
+      loadGeneration.current++;
+      clearProtected();
+    }
+    setRoleState(nextRole);
+  }, [clearProtected]);
+
   const loadWithToken = useCallback(async (token: string, activeRole: PlatformRole) => {
-    const [
-      lotsRes,
-      sessRes,
-      postRes,
-      auditRes,
-      custRes,
-      partnerRes,
-      kycRes,
-      maintRes,
-      staffRes,
-      payCfgRes,
-      disputeRes,
-      mktRes,
-      monRes,
-      polRes,
-      authSessRes,
-      finRes,
-    ] = await Promise.all([
+    const generation = ++loadGeneration.current;
+    const epoch = sessionEpoch.current;
+    const current = () => !authTransition.current && sessionEpoch.current === epoch && tokenRef.current === token && roleRef.current === activeRole && loadGeneration.current === generation;
+    if (!current()) return;
+    // Wave 1 (max 4 concurrent requests): critical Shell global search, Partner/Lot badges, and Overview KPIs.
+    // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
+    const [lotsRes, sessRes, partnerRes, custRes] = await Promise.all([
       smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }),
       smartParkFetch<LiveSystemSession[]>("/api/v1/super-admin/sessions", { token }),
-      smartParkFetch<LivePostpaidAccount[]>("/api/v1/super-admin/postpaid", { token }),
-      smartParkFetch<LiveAuditLog[]>("/api/v1/super-admin/audit-logs", { token }),
-      smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }),
       smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }),
-      smartParkFetch<LiveKycVehicle[]>("/api/v1/super-admin/kyc-vehicles", { token }),
-      smartParkFetch<LiveMaintenanceState>("/api/v1/super-admin/settings/maintenance", { token }),
-      smartParkFetch<LiveControlStaff[]>("/api/v1/super-admin/staff", { token }),
-      smartParkFetch<LivePaymentConfig>("/api/v1/super-admin/payments/config", { token }),
-      smartParkFetch<LiveDisputeTicket[]>("/api/v1/super-admin/disputes", { token }),
-      smartParkFetch<LiveMarketingOverview>("/api/v1/super-admin/marketing", { token }),
-      smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token }),
-      smartParkFetch<LivePlatformPolicies>("/api/v1/super-admin/settings/policies", { token }),
-      activeRole === "SYS_ADMIN"
-        ? smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token })
-        : Promise.resolve(null),
-      activeRole === "SYS_ADMIN" || activeRole === "SYS_ACCOUNTANT"
-        ? smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token })
-        : Promise.resolve(null),
+      smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }),
     ]);
 
-    if (lotsRes.ok && lotsRes.data) setLiveLots(lotsRes.data);
-    if (sessRes.ok && sessRes.data) setLiveSessions(sessRes.data);
-    if (postRes.ok && postRes.data) setLivePostpaid(postRes.data);
-    if (custRes.ok && custRes.data) setLiveCustomers(custRes.data);
-    if (partnerRes.ok && partnerRes.data) setLivePartners(partnerRes.data);
-    if (kycRes.ok && kycRes.data) setLiveKycVehicles(kycRes.data);
-    if (maintRes.ok && maintRes.data) setLiveMaintenance(maintRes.data);
-    if (staffRes.ok && staffRes.data) setLiveControlStaff(staffRes.data);
-    if (payCfgRes.ok && payCfgRes.data) setLivePaymentConfig(payCfgRes.data);
-    if (disputeRes.ok && disputeRes.data) setLiveDisputes(disputeRes.data);
-    if (mktRes.ok && mktRes.data) setLiveMarketing(mktRes.data);
-    if (monRes.ok && monRes.data) setLiveMonitoring(monRes.data);
-    if (polRes.ok && polRes.data) setLivePolicies(polRes.data);
-    if (auditRes.ok && auditRes.data) setAuditLogs(auditRes.data.map(mapAuditRow));
+    if (!current()) return;
+    if (current() && lotsRes.ok && lotsRes.data) setLiveLots(lotsRes.data);
+    if (current() && sessRes.ok && sessRes.data) setLiveSessions(sessRes.data);
+    if (current() && partnerRes.ok && partnerRes.data) setLivePartners(partnerRes.data);
+    if (current() && custRes.ok && custRes.data) setLiveCustomers(custRes.data);
 
-    if (authSessRes && authSessRes.ok && authSessRes.data) {
-      setLiveAuthSessions(authSessRes.data);
-    } else if (activeRole !== "SYS_ADMIN") {
-      setLiveAuthSessions([]);
-    }
-
-    if (finRes && finRes.ok && finRes.data) {
-      setLiveFinance(finRes.data);
-    } else if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") {
-      setLiveFinance(null);
-    }
+    // Wave 2 (capped at 3 concurrent requests): remaining operational centers without connection-pool starvation.
+    await runWithConcurrencyLimit(
+      [
+        async () => {
+          if (!current()) return;
+          const postRes = await smartParkFetch<LivePostpaidAccount[]>("/api/v1/super-admin/postpaid", { token });
+          if (current() && postRes.ok && postRes.data) setLivePostpaid(postRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const kycRes = await smartParkFetch<LiveKycVehicle[]>("/api/v1/super-admin/kyc-vehicles", { token });
+          if (current() && kycRes.ok && kycRes.data) setLiveKycVehicles(kycRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const disputeRes = await smartParkFetch<LiveDisputeTicket[]>("/api/v1/super-admin/disputes", { token });
+          if (current() && disputeRes.ok && disputeRes.data) setLiveDisputes(disputeRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const monRes = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
+          if (current() && monRes.ok && monRes.data) setLiveMonitoring(monRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const polRes = await smartParkFetch<LivePlatformPolicies>("/api/v1/super-admin/settings/policies", { token });
+          if (current() && polRes.ok && polRes.data) setLivePolicies(polRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const maintRes = await smartParkFetch<LiveMaintenanceState>("/api/v1/super-admin/settings/maintenance", { token });
+          if (current() && maintRes.ok && maintRes.data) setLiveMaintenance(maintRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const staffRes = await smartParkFetch<LiveControlStaff[]>("/api/v1/super-admin/staff", { token });
+          if (current() && staffRes.ok && staffRes.data) setLiveControlStaff(staffRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const payCfgRes = await smartParkFetch<LivePaymentConfig>("/api/v1/super-admin/payments/config", { token });
+          if (current() && payCfgRes.ok && payCfgRes.data) setLivePaymentConfig(payCfgRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const mktRes = await smartParkFetch<LiveMarketingOverview>("/api/v1/super-admin/marketing", { token });
+          if (current() && mktRes.ok && mktRes.data) setLiveMarketing(mktRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          const auditRes = await smartParkFetch<LiveAuditLog[]>("/api/v1/super-admin/audit-logs", { token });
+          if (current() && auditRes.ok && auditRes.data) setAuditLogs(auditRes.data.map(mapAuditRow));
+        },
+        async () => {
+          if (!current()) return;
+          if (activeRole !== "SYS_ADMIN") {
+            setLiveAuthSessions([]);
+            return;
+          }
+          const authSessRes = await smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token });
+          if (current() && authSessRes.ok && authSessRes.data) setLiveAuthSessions(authSessRes.data);
+        },
+        async () => {
+          if (!current()) return;
+          if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") {
+            setLiveFinance(null);
+            return;
+          }
+          const finRes = await smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token });
+          if (current() && finRes.ok && finRes.data) setLiveFinance(finRes.data);
+        },
+      ],
+      3
+    );
   }, []);
 
   const saveToken = useCallback((token: string | null) => {
     tokenRef.current = token;
-  }, []);
+    if (!token) { loadGeneration.current++; clearProtected(); }
+  }, [clearProtected]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
+      if (authTransition.current) return null;
+      const epoch = sessionEpoch.current;
       // 1. Try silent refresh via HttpOnly cookie first
       const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
         method: "POST",
         body: { deviceLabel: "SmartPark Control Web" },
       });
+      if (authTransition.current || sessionEpoch.current !== epoch || roleRef.current !== activeRole) return null;
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         const refreshedRole = refreshRes.data.roles?.[0]?.role;
         if (!refreshedRole || refreshedRole === activeRole) {
@@ -354,6 +406,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Control Web",
         },
       });
+      if (authTransition.current || sessionEpoch.current !== epoch || roleRef.current !== activeRole) return null;
       if (loginRes.ok && loginRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(loginRes.data.accessToken);
@@ -375,21 +428,28 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         body?: unknown;
       } = {}
     ): Promise<ApiResult<T>> => {
+      const epoch = sessionEpoch.current;
+      const current = () => !authTransition.current && sessionEpoch.current === epoch;
+      const stale = (): ApiResult<T> => ({ ok: false, status: 401, errorMessage: "Phiên làm việc đã thay đổi." });
+      if (!current()) return stale();
       let token = tokenRef.current;
       if (!token) {
         token = await refreshOrReauthenticate(role);
       }
+      if (!current()) return stale();
       if (!token) {
         return { ok: false, offline: true, status: 503, errorMessage: "Backend chưa kết nối" };
       }
       let res = await smartParkFetch<T>(path, { ...options, token });
+      if (!current()) return stale();
       if (!res.ok && res.status === 401) {
         const freshToken = await refreshOrReauthenticate(role);
+        if (!current()) return stale();
         if (freshToken) {
           res = await smartParkFetch<T>(path, { ...options, token: freshToken });
         }
       }
-      return res;
+      return current() ? res : stale();
     },
     [role, refreshOrReauthenticate]
   );
@@ -397,6 +457,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     async function connectRole() {
+      const epoch = sessionEpoch.current;
+      if (authTransition.current) return;
       if (manualLoginRef.current && tokenRef.current) {
         manualLoginRef.current = false;
         await loadWithToken(tokenRef.current, role);
@@ -407,7 +469,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
           method: "POST",
           body: { deviceLabel: "SmartPark Control Web" },
         });
-        if (!active) return;
+        if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
         if (refreshRes.ok && refreshRes.data?.accessToken) {
           const granted = refreshRes.data.roles?.[0]?.role;
           const nextRole: PlatformRole =
@@ -439,7 +501,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Control Web",
         },
       });
-      if (!active) return;
+      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
       if (loginRes.ok && loginRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(loginRes.data.accessToken);
@@ -457,7 +519,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(keepAlive);
     };
-  }, [role, loadWithToken, saveToken, refreshOrReauthenticate]);
+  }, [role, loadWithToken, saveToken, refreshOrReauthenticate, setRole]);
 
   const refreshControlData = useCallback(async () => {
     let token = tokenRef.current;
@@ -589,6 +651,10 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       password: string;
       totpCode: string;
     }): Promise<{ ok: boolean; role?: PlatformRole; message: string }> => {
+      const epoch = ++sessionEpoch.current;
+      authTransition.current = true;
+      setBackendConnected(false);
+      saveToken(null);
       const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
         body: {
@@ -599,12 +665,14 @@ export function RoleProvider({ children }: { children: ReactNode }) {
           deviceLabel: "SmartPark Control Web",
         },
       });
+      if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
       if (!loginRes.ok || !loginRes.data?.accessToken) {
         return {
           ok: false,
           message: loginRes.errorMessage ?? "Đăng nhập thất bại. Vui lòng kiểm tra email, mật khẩu và mã 2FA.",
         };
       }
+      authTransition.current = false;
       const granted = loginRes.data.roles?.[0]?.role;
       const nextRole: PlatformRole =
         granted === "SYS_ACCOUNTANT" || granted === "SYS_SUPPORT" ? granted : "SYS_ADMIN";
@@ -614,10 +682,12 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         manualLoginRef.current = true;
         setRole(nextRole);
       }
+      const completionEpoch = sessionEpoch.current;
       await loadWithToken(loginRes.data.accessToken, nextRole);
+      if (sessionEpoch.current !== completionEpoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
       return { ok: true, role: nextRole, message: "Đăng nhập thành công." };
     },
-    [role, saveToken, loadWithToken]
+    [role, saveToken, loadWithToken, setRole]
   );
 
   function appendAuditLog(screenCode: string, action: string, target: string) {

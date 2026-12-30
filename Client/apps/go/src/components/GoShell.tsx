@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { ArrowLeft, Bell, Home, QrCode, Search, User, Wallet } from "lucide-react";
+import { useOptimisticNav } from "@smartpark/ui";
 import { useGo } from "@/providers/GoContext";
 
 const GO_BOTTOM_NAV = [
@@ -31,15 +32,24 @@ export function GoShell({
 }) {
   const pathname = usePathname();
   const { userFullName, userSmartId, largeText, toggleLargeText, notifications } = useGo();
+  const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
   const isHome = pathname === "/";
   const unreadCount = notifications.filter((n) => n.status === "UNREAD").length;
 
   return (
     <div
-      className={`mx-auto flex min-h-screen max-w-[430px] flex-col bg-surface-bg text-text-main shadow-sm ${
+      data-large-text={largeText ? "true" : "false"}
+      className={`relative mx-auto flex min-h-screen max-w-[430px] flex-col bg-surface-bg text-text-main shadow-sm ${
         showBottomNav ? "pb-24" : "pb-6"
       } ${largeText ? "text-[18px]" : ""}`}
     >
+      {isTransitioning ? (
+        <div
+          role="progressbar"
+          aria-label="Đang chuyển trang"
+          className="pointer-events-none fixed left-0 right-0 top-0 z-50 mx-auto h-0.5 max-w-[430px] animate-pulse bg-brand-yellow"
+        />
+      ) : null}
       {/* SHELL E: GO MOBILE TOPBAR */}
       {isHome ? (
         <header className="flex items-center justify-between gap-3 bg-primary-navy px-4 py-4 text-on-primary-navy">
@@ -116,14 +126,18 @@ export function GoShell({
         >
           {GO_BOTTOM_NAV.map((item) => {
             const Icon = item.icon;
-            const active = pathname === item.href;
+            const active = isItemActive(item.href);
+            const pending = isItemPending(item.href);
             if (item.center) {
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   prefetch
-                  aria-current={active ? "page" : undefined}
+                  onClick={(e) => handleNavClick(item.href, e)}
+                  aria-current={pathname === item.href ? "page" : undefined}
+                  aria-busy={pending ? "true" : undefined}
+                  data-nav-pending={pending ? "true" : undefined}
                   className="flex min-h-[48px] flex-col items-center justify-center gap-1 text-primary-navy"
                 >
                   <span
@@ -142,7 +156,10 @@ export function GoShell({
                 key={item.href}
                 href={item.href}
                 prefetch
-                aria-current={active ? "page" : undefined}
+                onClick={(e) => handleNavClick(item.href, e)}
+                aria-current={pathname === item.href ? "page" : undefined}
+                aria-busy={pending ? "true" : undefined}
+                data-nav-pending={pending ? "true" : undefined}
                 className={`flex min-h-[48px] flex-col items-center justify-center gap-1 ${
                   active ? "font-semibold text-action-blue" : "text-text-secondary"
                 }`}

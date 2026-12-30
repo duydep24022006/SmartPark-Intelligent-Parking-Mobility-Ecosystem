@@ -1,9 +1,11 @@
 "use client";
 
+import { StreetMap } from "./street-map";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bike, Car, Compass, ExternalLink, Layers, MapPin, Navigation, ShieldCheck } from "lucide-react";
+import { Bike, Car, Compass, ExternalLink, MapPin, Navigation, ShieldCheck } from "lucide-react";
 import {
-  CAPACITY_LEVEL_LEGEND,
+  hasCoordinates,
+  validCoordinates,
   buildGoogleMapsDirectionsUrl,
   getLotCapacityColorMeta,
   type MapLotPoint,
@@ -91,21 +93,6 @@ function buildColoredSvgPinUrl(hexFill: string, hexBorder: string, isOwnLot?: bo
   return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
 }
 
-function getPinBadgeTone(lot: MapLotPoint, roleView: "DRIVER" | "PARTNER" | "ADMIN"): string {
-  // 4 mức màu theo sức chứa (Xanh lá >50%, Vàng 20-50%, Cam <20%, Đỏ 0% hết chỗ)
-  if (roleView === "ADMIN" && lot.status === "SUSPENDED") {
-    return "bg-slate-700 text-white border-red-400 ring-2 ring-red-500/50";
-  }
-  if (roleView === "ADMIN" && (lot.status === "PENDING" || lot.status === "PENDING_APPROVAL")) {
-    return "bg-amber-600 text-white border-amber-200 ring-2 ring-amber-400/50";
-  }
-  const meta = getLotCapacityColorMeta(lot.available, lot.capacity);
-  if (roleView === "PARTNER" && lot.isOwnLot) {
-    return `${meta.pinClass} outline outline-2 outline-offset-2 outline-action-blue`;
-  }
-  return meta.pinClass;
-}
-
 export function ParkingLotsMap({
   lots,
   selectedLotId,
@@ -115,7 +102,7 @@ export function ParkingLotsMap({
   pickerMode = false,
   onPickLocation,
   heightClass = "h-[300px]",
-  title = "Bản đồ định vị bãi xe (Google Maps)",
+  title = "Bản đồ định vị bãi xe",
   primaryActionLabel,
   onPrimaryAction,
 }: ParkingLotsMapProps) {
@@ -123,60 +110,15 @@ export function ParkingLotsMap({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const [jsApiReady, setJsApiReady] = useState(false);
   const [jsApiFailed, setJsApiFailed] = useState(false);
-  const [viewMode, setViewMode] = useState<"NETWORK" | "GMAPS">(lots.length > 1 && !pickerMode ? "NETWORK" : "GMAPS");
-
-  const validLots = useMemo(
-    () => lots.filter((l) => Number.isFinite(l.latitude) && Number.isFinite(l.longitude)),
-    [lots]
-  );
-
-  const selectedLot = useMemo(() => {
-    if (selectedLotId) {
-      const found = validLots.find((l) => l.id === selectedLotId);
-      if (found) return found;
-    }
-    return validLots[0] ?? null;
-  }, [validLots, selectedLotId]);
-
+  const validLots = useMemo(() => lots.filter(hasCoordinates), [lots]);
+  const selectedLot = validLots.find((lot) => lot.id === selectedLotId);
   const focusCoord = useMemo(() => {
-    if (selectedLot) {
-      return { lat: selectedLot.latitude, lng: selectedLot.longitude };
-    }
-    if (userLocation) return userLocation;
-    return null;
-  }, [selectedLot, userLocation]);
-
-  // Tính tọa độ % tương đối để vẽ tất cả các bãi trên bản đồ mạng lưới đa điểm khi chưa cấu hình JS API Key
-  const projectedPins = useMemo(() => {
-    const pts = [...validLots.map((l) => ({ lat: l.latitude, lng: l.longitude }))];
-    if (userLocation) pts.push(userLocation);
-    if (pts.length === 0) return { items: [] as Array<{ lot: MapLotPoint; x: number; y: number }>, userPin: null as { x: number; y: number } | null };
-
-    let minLat = Math.min(...pts.map((p) => p.lat));
-    let maxLat = Math.max(...pts.map((p) => p.lat));
-    let minLng = Math.min(...pts.map((p) => p.lng));
-    let maxLng = Math.max(...pts.map((p) => p.lng));
-
-    const padLat = Math.max((maxLat - minLat) * 0.22, 0.008);
-    const padLng = Math.max((maxLng - minLng) * 0.22, 0.008);
-    minLat -= padLat;
-    maxLat += padLat;
-    minLng -= padLng;
-    maxLng += padLng;
-
-    const toXY = (lat: number, lng: number) => ({
-      x: Math.min(92, Math.max(8, ((lng - minLng) / (maxLng - minLng)) * 100)),
-      y: Math.min(88, Math.max(12, ((maxLat - lat) / (maxLat - minLat)) * 100)),
-    });
-
-    return {
-      items: validLots.map((lot) => ({ lot, ...toXY(lot.latitude, lot.longitude) })),
-      userPin: userLocation ? toXY(userLocation.lat, userLocation.lng) : null,
-    };
-  }, [validLots, userLocation]);
+    const center = selectedLot ?? validLots[0];
+    if (center) return { lat: center.latitude, lng: center.longitude };
+    return userLocation ?? (pickerMode ? { lat: 0, lng: 0 } : null);
+  }, [selectedLot, validLots, userLocation, pickerMode]);
 
   const useJsApi = Boolean(apiKey) && !jsApiFailed;
-
   useEffect(() => {
     if (!useJsApi || !mapContainerRef.current || !focusCoord) return;
     let cancelled = false;
@@ -192,7 +134,7 @@ export function ParkingLotsMap({
 
       const map = new google.maps.Map(mapContainerRef.current, {
         center: focusCoord,
-        zoom: selectedLot ? 14 : 13,
+        zoom: validLots.length || userLocation ? 14 : 2,
         mapTypeControl: false,
         streetViewControl: false,
         fullscreenControl: true,
@@ -274,12 +216,6 @@ export function ParkingLotsMap({
     };
   }, [apiKey, useJsApi, validLots, selectedLot, focusCoord, userLocation, roleView, pickerMode, onSelectLot, onPickLocation]);
 
-  const embedSrc = focusCoord
-    ? `https://maps.google.com/maps?q=${encodeURIComponent(
-        `${focusCoord.lat},${focusCoord.lng}`
-      )}&hl=vi&z=15&output=embed`
-    : null;
-
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-border-default bg-surface p-3 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -292,34 +228,9 @@ export function ParkingLotsMap({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {!useJsApi && validLots.length > 1 && !pickerMode ? (
-            <div className="flex rounded-lg border border-border-default bg-surface-bg p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setViewMode("NETWORK")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${
-                  viewMode === "NETWORK" ? "bg-primary-navy text-white" : "text-text-secondary hover:text-text-main"
-                }`}
-              >
-                <Layers className="h-3 w-3" aria-hidden="true" />
-                <span>Tất cả bãi ({validLots.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("GMAPS")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${
-                  viewMode === "GMAPS" ? "bg-primary-navy text-white" : "text-text-secondary hover:text-text-main"
-                }`}
-              >
-                <MapPin className="h-3 w-3" aria-hidden="true" />
-                <span>Google Maps chi tiết</span>
-              </button>
-            </div>
-          ) : null}
-
-          {focusCoord ? (
+          {selectedLot ? (
             <a
-              href={buildGoogleMapsDirectionsUrl(focusCoord.lat, focusCoord.lng)}
+              href={buildGoogleMapsDirectionsUrl(selectedLot.latitude, selectedLot.longitude)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-md border border-action-blue/30 bg-action-blue/5 px-2.5 py-1 text-xs font-semibold text-action-blue hover:bg-action-blue/10"
@@ -332,87 +243,20 @@ export function ParkingLotsMap({
         </div>
       </div>
 
-      <div className={`relative w-full overflow-hidden rounded-lg border border-border-default bg-surface-bg ${heightClass}`}>
+      <div className={`relative isolate w-full overflow-hidden rounded-lg border border-border-default bg-surface-bg ${heightClass}`}>
         {useJsApi ? (
           <div ref={mapContainerRef} className="h-full w-full" />
-        ) : viewMode === "NETWORK" && validLots.length > 1 && !pickerMode ? (
-          <div
-            className="relative h-full w-full overflow-hidden bg-[#eaf2f8]"
-            style={{
-              backgroundImage:
-                "linear-gradient(to right, rgba(15,42,74,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,42,74,0.06) 1px, transparent 1px)",
-              backgroundSize: "32px 32px",
-            }}
-          >
-            {/* Chú thích 4 mức màu sức chứa trực quan trên bản đồ */}
-            <div className="pointer-events-none absolute left-2.5 top-2.5 z-10 flex flex-wrap gap-2 rounded-lg bg-white/95 px-2.5 py-1.5 text-[10px] font-semibold text-text-main shadow-sm backdrop-blur-sm">
-              {CAPACITY_LEVEL_LEGEND.map((item) => (
-                <span key={item.level} className="inline-flex items-center gap-1">
-                  <span className={`h-2.5 w-2.5 rounded-full ${item.dotClass}`} />
-                  <span>{item.label}</span>
-                </span>
-              ))}
-              {roleView === "PARTNER" ? (
-                <span className="inline-flex items-center gap-1 border-l border-border-default pl-2 text-action-blue">
-                  ★ Viền xanh dương: Bãi của tôi
-                </span>
-              ) : null}
-            </div>
-
-            {projectedPins.userPin ? (
-              <div
-                style={{ left: `${projectedPins.userPin.x}%`, top: `${projectedPins.userPin.y}%` }}
-                className="absolute z-10 -translate-x-1/2 -translate-y-1/2"
-                title="Vị trí GPS của bạn"
-              >
-                <span className="flex h-4 w-4 items-center justify-center rounded-full border-2 border-white bg-sky-500 shadow-md ring-4 ring-sky-400/30" />
-              </div>
-            ) : null}
-
-            {projectedPins.items.map(({ lot, x, y }) => {
-              const isSelected = selectedLot?.id === lot.id;
-              const toneClass = getPinBadgeTone(lot, roleView);
-              const capMeta = getLotCapacityColorMeta(lot.available, lot.capacity);
-              return (
-                <button
-                  key={lot.id}
-                  type="button"
-                  onClick={() => onSelectLot?.(lot.id)}
-                  style={{ left: `${x}%`, top: `${y}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold shadow-md transition-transform hover:z-30 hover:scale-105 ${toneClass} ${
-                    isSelected ? "z-20 scale-110 ring-4 ring-primary-navy/40" : "z-10"
-                  }`}
-                >
-                  <span className="flex items-center gap-1 whitespace-nowrap">
-                    <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {roleView === "PARTNER" && lot.isOwnLot ? <span>★</span> : null}
-                    <span className="max-w-[125px] truncate">{lot.name}</span>
-                    {typeof lot.capacity === "number" ? (
-                      <span className="rounded bg-black/25 px-1.5 text-[10px] font-extrabold text-white">
-                        {capMeta.shortLabel}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : embedSrc ? (
-          <iframe
-            title={selectedLot ? `Bản đồ Google Maps - ${selectedLot.name}` : "Bản đồ Google Maps SmartPark"}
-            src={embedSrc}
-            className="h-full w-full border-0"
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-          />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-4 text-center text-xs text-text-secondary">
-            <MapPin className="h-6 w-6 text-action-blue/60" aria-hidden="true" />
-            <span className="font-semibold text-text-main">Chưa có tọa độ định vị</span>
-            <span>Hãy chọn &ldquo;Lấy định vị hiện tại (GPS)&rdquo; hoặc nhập tọa độ / dán link Google Maps.</span>
-          </div>
+          <StreetMap lots={validLots} selectedLotId={selectedLotId} onSelectLot={onSelectLot}
+            roleView={roleView} userLocation={userLocation} onPickLocation={pickerMode ? onPickLocation : undefined} />
         )}
       </div>
+      {lots.filter((lot) => !validCoordinates(lot.latitude, lot.longitude)).map((lot) => (
+        <p key={lot.id} className="text-xs">{lot.name} — Chưa có tọa độ hợp lệ</p>
+      ))}
+      {!selectedLot && !pickerMode && (
+        <p className="text-xs text-text-secondary">Chọn một bãi có tọa độ trên bản đồ để chỉ đường.</p>
+      )}
 
       {/* Thẻ thông tin chi tiết bãi đang chọn: viền đổi màu theo 4 mức sức chứa + hiển thị rõ Xe máy & Ô tô */}
       {selectedLot ? (() => {
@@ -484,15 +328,6 @@ export function ParkingLotsMap({
             </div>
 
             <div className="flex items-center gap-2">
-              {!useJsApi && viewMode === "NETWORK" ? (
-                <button
-                  type="button"
-                  onClick={() => setViewMode("GMAPS")}
-                  className="rounded-md border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-primary-navy hover:bg-surface-subtle"
-                >
-                  Xem trên Google Maps
-                </button>
-              ) : null}
               {primaryActionLabel && onPrimaryAction ? (
                 <button
                   type="button"

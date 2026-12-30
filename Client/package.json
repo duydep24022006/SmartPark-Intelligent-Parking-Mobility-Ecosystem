@@ -2,6 +2,10 @@
   "name": "smartpark-client",
   "version": "4.2.0",
   "private": true,
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev:control": "pnpm --filter @smartpark/control dev",
     "dev:partner": "pnpm --filter @smartpark/partner dev",

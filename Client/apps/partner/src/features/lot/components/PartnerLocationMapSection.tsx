@@ -6,6 +6,8 @@ import { MapPin } from "lucide-react";
 import {
   AlertBanner,
   LocationCoordinatePicker,
+  validCoordinates,
+  hasCoordinates,
   computeDistanceKm,
   getLotCapacityColorMeta,
   type LotLocationSource,
@@ -43,7 +45,7 @@ export function PartnerLocationMapSection() {
     const seen = new Set<string>();
 
     for (const pl of publicLots) {
-      if (typeof pl.latitude !== "number" || typeof pl.longitude !== "number") continue;
+      if (!hasCoordinates(pl)) continue;
       seen.add(pl.id);
       const isOwn = pl.id === currentLot.id;
       points.push({
@@ -63,13 +65,13 @@ export function PartnerLocationMapSection() {
         isOwnLot: isOwn,
         distanceKm: isOwn
           ? 0
-          : ownLat !== null && ownLng !== null
+          : ownLat !== null && ownLng !== null && validCoordinates(ownLat, ownLng)
             ? computeDistanceKm(ownLat, ownLng, pl.latitude, pl.longitude)
             : null,
       });
     }
 
-    if (currentLot.id && !seen.has(currentLot.id) && ownLat !== null && ownLng !== null) {
+    if (currentLot.id && !seen.has(currentLot.id) && ownLat !== null && ownLng !== null && validCoordinates(ownLat, ownLng)) {
       points.unshift({
         id: currentLot.id,
         name: currentLot.name,
@@ -98,7 +100,7 @@ export function PartnerLocationMapSection() {
     }
     const latNum = Number(locLat);
     const lngNum = Number(locLng);
-    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+    if (!locLat.trim() || !locLng.trim() || !validCoordinates(latNum, lngNum)) {
       setLocFeedback({ tone: "error", text: "Vĩ độ / Kinh độ không hợp lệ." });
       return;
     }
@@ -120,7 +122,7 @@ export function PartnerLocationMapSection() {
           <MapPin className="h-5 w-5 text-action-blue" aria-hidden="true" />
           <div>
             <h2 className="font-title text-section-title text-text-main">
-              Bản đồ khu vực, Đối thủ cạnh tranh &amp; Định vị bãi xe (Google Maps)
+              Bản đồ khu vực, Đối thủ cạnh tranh &amp; Định vị bãi xe
             </h2>
             <p className="text-xs text-text-secondary">
               Theo dõi vị trí bãi của bạn so với {competitors.length} bãi xe lân cận trên bản đồ (khoảng cách &amp; sức chứa Xe máy / Ô tô)
@@ -129,6 +131,10 @@ export function PartnerLocationMapSection() {
         </div>
       </div>
 
+      {!hasCoordinates(currentLot) && <p className="text-xs">Bãi của tôi chưa có tọa độ hợp lệ.</p>}
+      {publicLots.filter((lot) => lot.id !== currentLot.id && !hasCoordinates(lot)).map((lot) => (
+        <p key={lot.id} className="text-xs">{lot.name} — Chưa có tọa độ hợp lệ</p>
+      ))}
       {partnerMapLots.length > 0 ? (
         <ParkingLotsMap
           lots={partnerMapLots}
@@ -136,7 +142,7 @@ export function PartnerLocationMapSection() {
           onSelectLot={(id) => setSelectedMapLotId(id)}
           roleView="PARTNER"
           heightClass="h-[320px]"
-          title="Bản đồ bãi xe của tôi & đối thủ lân cận (Google Maps)"
+          title="Bản đồ bãi xe của tôi & đối thủ lân cận"
         />
       ) : null}
 

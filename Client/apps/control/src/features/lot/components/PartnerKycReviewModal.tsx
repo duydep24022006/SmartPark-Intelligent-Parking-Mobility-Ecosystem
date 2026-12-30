@@ -209,7 +209,7 @@ export function PartnerKycReviewModal({
               selectedLotId={profile.lotId}
               roleView="ADMIN"
               heightClass="h-[200px]"
-              title={`Đối chiếu tọa độ thực địa (${profile.locationSource}) trên Google Maps`}
+              title={`Đối chiếu tọa độ thực địa (${profile.locationSource})`}
             />
 
             <div className="flex flex-col gap-2 rounded-xl border border-action-blue/30 bg-action-blue/5 p-4">

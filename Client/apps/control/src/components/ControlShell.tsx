@@ -25,7 +25,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import type { PlatformRole } from "@smartpark/ui";
+import { useOptimisticNav, type PlatformRole } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
 
 interface NavItem {
@@ -86,6 +86,7 @@ export function ControlShell({
   const [navSearch, setNavSearch] = useState("");
   const [globalSearch, setGlobalSearch] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
+  const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
 
   const profile = ROLE_PROFILES[role];
   const currentItem = CONTROL_NAV_ITEMS.find((i) => i.href === pathname);
@@ -194,14 +195,20 @@ export function ControlShell({
       >
         {filteredNav.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href;
+          const active = isItemActive(item.href);
+          const pending = isItemPending(item.href);
           return (
             <Link
               key={item.href}
               href={item.href}
               prefetch
-              onClick={() => setDrawerOpen(false)}
-              aria-current={active ? "page" : undefined}
+              onClick={(e) => {
+                handleNavClick(item.href, e);
+                setDrawerOpen(false);
+              }}
+              aria-current={pathname === item.href ? "page" : undefined}
+              aria-busy={pending ? "true" : undefined}
+              data-nav-pending={pending ? "true" : undefined}
               className={`flex min-h-[40px] items-center gap-3 rounded-sm px-3 py-2 transition-colors ${
                 active
                   ? "bg-brand-yellow font-label text-label-md text-on-brand-yellow"
@@ -260,21 +267,28 @@ export function ControlShell({
       ) : null}
 
       {/* MAIN WORKSPACE (cuộn độc lập bên phải) */}
-      <div className="flex min-w-0 flex-1 flex-col xl:h-full xl:overflow-hidden">
-        {/* Topbar — Stitch V22 exact layout */}
-        <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between gap-4 border-b border-border-default bg-surface px-6 py-3 xl:static">
-          <div className="flex flex-1 items-center gap-3">
+      <div className="relative flex min-w-0 flex-1 flex-col xl:h-full xl:overflow-hidden">
+        {isTransitioning ? (
+          <div
+            role="progressbar"
+            aria-label="Đang chuyển trang"
+            className="pointer-events-none absolute left-0 right-0 top-0 z-50 h-0.5 animate-pulse bg-brand-yellow"
+          />
+        ) : null}
+        {/* Topbar — Stitch V22 exact layout (360px safe: bell stays inside viewport with 0 horizontal clip) */}
+        <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between gap-2 border-b border-border-default bg-surface px-3 py-3 sm:gap-4 sm:px-6 xl:static">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
               aria-label="Mở menu điều hướng"
               onClick={() => setDrawerOpen(true)}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md border border-border-default bg-surface text-text-main hover:bg-surface-subtle xl:hidden"
+              className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-border-default bg-surface text-text-main hover:bg-surface-subtle xl:hidden"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
-            <div className="relative flex max-w-xl flex-1 items-center">
+            <div className="relative flex min-w-0 max-w-xl flex-1 items-center">
               <Search
-                className="pointer-events-none absolute left-3 h-4 w-4 text-text-secondary"
+                className="pointer-events-none absolute left-2.5 h-4 w-4 text-text-secondary sm:left-3"
                 aria-hidden="true"
               />
               <input
@@ -283,7 +297,7 @@ export function ControlShell({
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 aria-label="Tìm kiếm toàn cục"
                 placeholder="Tìm kiếm toàn cục: Biển số, SmartID, Đối tác, Bãi xe..."
-                className="min-h-[40px] w-full rounded-md border border-border-default bg-surface-bg py-2 pl-10 pr-4 text-body-sm text-text-main placeholder:text-text-secondary focus:border-action-blue focus:outline-none focus:ring-2 focus:ring-action-blue/20"
+                className="min-h-[40px] w-full min-w-0 rounded-md border border-border-default bg-surface-bg py-2 pl-8 pr-2 text-body-sm text-text-main placeholder:text-text-secondary focus:border-action-blue focus:outline-none focus:ring-2 focus:ring-action-blue/20 sm:pl-10 sm:pr-4"
               />
               {searchResults.length > 0 ? (
                 <div className="absolute left-0 right-0 top-11 z-50 rounded-xl border border-border-default bg-surface p-2 shadow-lg">
@@ -303,15 +317,15 @@ export function ControlShell({
             </div>
           </div>
 
-          <div className="relative flex items-center gap-3">
-            <label className="inline-flex items-center gap-2 rounded-sm bg-primary-tint px-3 py-1.5 text-label-sm text-on-primary-tint">
+          <div className="relative flex shrink-0 items-center gap-2 sm:gap-3">
+            <label className="inline-flex min-w-0 max-w-[124px] items-center gap-1.5 rounded-sm bg-primary-tint px-2 py-1.5 text-label-sm text-on-primary-tint sm:max-w-none sm:gap-2 sm:px-3">
               <Shield className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Vai trò:</span>
               <select
                 aria-label="Chọn vai trò quản trị"
                 value={role}
                 onChange={(e) => setRole(e.target.value as PlatformRole)}
-                className="cursor-pointer bg-transparent font-semibold text-on-primary-tint focus:outline-none"
+                className="min-w-0 max-w-full cursor-pointer truncate bg-transparent text-xs font-semibold text-on-primary-tint focus:outline-none sm:text-label-sm"
               >
                 <option value="SYS_ADMIN">Quản trị hệ thống</option>
                 <option value="SYS_ACCOUNTANT">Kế toán nền tảng</option>
@@ -322,8 +336,10 @@ export function ControlShell({
             <button
               type="button"
               aria-label="Thông báo hệ thống"
+              aria-expanded={notifOpen}
+              aria-controls="control-notifications-popover"
               onClick={() => setNotifOpen((v) => !v)}
-              className="relative flex h-10 w-10 items-center justify-center rounded-md border border-border-default bg-surface hover:bg-surface-subtle"
+              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border-default bg-surface hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
             >
               <Bell className="h-5 w-5 text-text-main" aria-hidden="true" />
               {liveNotifications.length > 0 ? (
@@ -334,7 +350,12 @@ export function ControlShell({
             </button>
 
             {notifOpen ? (
-              <div className="absolute right-0 top-12 z-40 w-80 rounded-xl border border-border-default bg-surface p-4 shadow-lg">
+              <div
+                id="control-notifications-popover"
+                role="region"
+                aria-label="Danh sách cảnh báo vận hành"
+                className="absolute right-0 top-12 z-40 w-[min(20rem,calc(100vw-1.5rem))] rounded-xl border border-border-default bg-surface p-4 shadow-lg"
+              >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-title text-sm font-semibold text-text-main">
                     Cảnh báo vận hành ({liveNotifications.length})
@@ -372,7 +393,7 @@ export function ControlShell({
         </header>
 
         {/* Main Content — Stitch V22 Breadcrumb + Page Header + Content (khung cuộn độc lập) */}
-        <main className="flex min-h-0 flex-1 flex-col gap-6 p-6 xl:overflow-y-auto">
+        <main className="flex min-h-0 flex-1 flex-col gap-6 p-4 sm:p-6 xl:overflow-y-auto">
           {livePolicies?.announcementActive && livePolicies.systemAnnouncement ? (
             <div className="rounded-lg border border-action-blue/25 bg-primary-tint px-4 py-2.5 text-xs font-medium text-on-primary-tint">
               <strong>Thông báo nền tảng:</strong> {livePolicies.systemAnnouncement}

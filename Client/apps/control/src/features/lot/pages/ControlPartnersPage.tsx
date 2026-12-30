@@ -1,14 +1,23 @@
 "use client";
 
 // SRS Traceability: S03 (Partner KYC & Approval), S18-S20 (Partner 360, Strict Admin Onboarding & Suspend)
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
-import { CreatePartnerKycForm } from "@/features/lot/components/CreatePartnerKycForm";
-import { PartnerKycReviewModal } from "@/features/lot/components/PartnerKycReviewModal";
 import { useControlRole } from "@/providers/RoleContext";
 import type { PartnerItem } from "@/lib/mock-data";
+
+const CreatePartnerKycForm = dynamic(
+  () => import("@/features/lot/components/CreatePartnerKycForm").then((mod) => mod.CreatePartnerKycForm),
+  { ssr: false }
+);
+
+const PartnerKycReviewModal = dynamic(
+  () => import("@/features/lot/components/PartnerKycReviewModal").then((mod) => mod.PartnerKycReviewModal),
+  { ssr: false }
+);
 
 export default function ControlPartnersPage() {
   const { role, backendConnected, livePartners, updatePartnerStatusLive } = useControlRole();
