@@ -14,9 +14,15 @@ const TELEMETRY_LABEL: Record<string, string> = {
 };
 
 export default function PartnerDevicesPage() {
-  const { role, currentLot, liveDevices, performDeviceActionLive } = usePartner();
+  const { role, currentLot, liveDevices, loadState, reloadCurrentLot, performDeviceActionLive } = usePartner();
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const status = loadState.lots === "ready" ? loadState.devices : loadState.lots;
+  const hasDeviceResult = loadState.lots === "ready" &&
+    (status === "ready" || status === "empty") && liveDevices !== null;
+  const isLoading = status === "idle" || status === "loading";
+  const noLots = loadState.lots === "empty";
 
   const canManage = role === "OWNER" || role === "MANAGER";
 
@@ -50,6 +56,30 @@ export default function PartnerDevicesPage() {
         </>
       }
     >
+      {isLoading ? (
+        <section data-testid="partner-devices-loading" role="status" aria-busy="true"
+          className="rounded-xl border border-border-default bg-surface p-6">
+          <h2 className="font-title text-section-title">Đang tải dữ liệu thiết bị</h2>
+          <p className="mt-2 text-sm text-text-secondary">Đang kiểm tra trạng thái thiết bị của bãi xe.</p>
+        </section>
+      ) : noLots ? (
+        <section role="status" className="rounded-xl border border-border-default bg-surface p-6">
+          <h2 className="font-title text-section-title">Chưa có bãi xe được cấp quyền</h2>
+          <button type="button" onClick={() => void reloadCurrentLot()}
+            className="mt-3 min-h-[44px] rounded-md border border-action-blue px-4 text-action-blue font-semibold">Thử lại</button>
+        </section>
+      ) : status === "forbidden" ? (
+        <AlertBanner tone="warning" title="Bạn không có quyền xem thiết bị">
+          Hãy kiểm tra bãi xe và quyền được cấp. Liên hệ chủ bãi nếu cần quyền truy cập.
+        </AlertBanner>
+      ) : !hasDeviceResult ? (
+        <AlertBanner tone="error" title="Không tải được dữ liệu thiết bị">
+          <p>Chưa xác nhận được trạng thái thiết bị. Vui lòng thử tải lại.</p>
+          <button type="button" onClick={() => void reloadCurrentLot()}
+            className="mt-3 min-h-[44px] rounded-md bg-action-blue px-4 font-semibold text-white">Thử lại</button>
+        </AlertBanner>
+      ) : (
+      <>
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard
           label="Tổng thiết bị cổng tại bãi"
@@ -65,7 +95,7 @@ export default function PartnerDevicesPage() {
         />
         <KpiCard
           label="Nguồn đo độ trễ"
-          value={liveDevices?.hasLiveHardwareTelemetry ? "Phần cứng thật" : "Chưa có phần cứng"}
+          value={liveDevices?.hasLiveHardwareTelemetry ? "Phần cứng thật" : "Chưa có tín hiệu phần cứng thật"}
           hint="Không giả lập số liệu độ trễ"
           tone="default"
         />
@@ -75,7 +105,7 @@ export default function PartnerDevicesPage() {
 
       {!liveDevices || liveDevices.devices.length === 0 ? (
         <section className="rounded-xl border border-border-default bg-surface p-6 text-sm text-text-secondary">
-          Bãi xe này hiện chưa gắn thiết bị phần cứng (chế độ vận hành thủ công / tùy chọn phần cứng).
+          Chưa có thiết bị tại bãi xe. Danh sách đã được máy chủ xác nhận là trống.
         </section>
       ) : (
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -153,6 +183,8 @@ export default function PartnerDevicesPage() {
             </div>
           ))}
         </section>
+      )}
+      </>
       )}
     </PartnerShell>
   );

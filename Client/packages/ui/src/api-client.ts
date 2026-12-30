@@ -11,6 +11,8 @@ export interface ApiResult<T> {
   data?: T;
   etag?: string | null;
   errorMessage?: string;
+  /** Canonical backend error code only when its JSON envelope and request ID agree. */
+  errorCode?: string;
 }
 
 export interface AuthLoginResponse {
@@ -731,7 +733,19 @@ export async function smartParkFetch<T>(
         parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message?: unknown }).message === "string"
           ? (parsed as { message: string }).message
           : `Yêu cầu thất bại (HTTP ${response.status})`;
-      return { ok: false, status: response.status, etag, errorMessage: msg };
+      // Browser/proxy errors can have the same status or even a partial {code,message}.
+      // Only expose a canonical Spring envelope with the echoed request ID.
+      const requestId = response.headers.get("X-Request-Id");
+      const contentType = response.headers.get("content-type");
+      const error = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+      const canonicalCode = error && typeof error.code === "string" && /^[A-Z][A-Z0-9_]*$/.test(error.code) &&
+        typeof error.message === "string" && error.message.trim() &&
+        Array.isArray(error.fieldErrors) && error.fieldErrors.every(item => item && typeof item === "object" &&
+          typeof item.field === "string" && typeof item.message === "string") &&
+        requestId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId) &&
+        error.requestId === requestId && contentType?.toLowerCase().split(";")[0]?.trim() === "application/json"
+        ? error.code : undefined;
+      return { ok: false, status: response.status, etag, errorMessage: msg, ...(canonicalCode ? { errorCode: canonicalCode } : {}) };
     }
 
     return { ok: true, status: response.status, etag, data: parsed as T };

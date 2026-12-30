@@ -76,6 +76,8 @@ export function PartnerShell({
     selectedLotId,
     setSelectedLotId,
     currentLot,
+    backendConnected,
+    loadState,
     offlineMode,
     offlineQueueCount,
     recordVehicleEntry,
@@ -116,6 +118,15 @@ export function PartnerShell({
   const [vehicleType, setVehicleType] = useState("Xe máy");
   const [entryFeedback, setEntryFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
+
+  const statuses = Object.values(loadState);
+  const dataFailed = statuses.some(status => status === "error" || status === "forbidden");
+  const dataLoading = statuses.some(status => status === "idle" || status === "loading");
+  const dataLabel = !backendConnected ? "Chưa kết nối dữ liệu"
+    : dataFailed ? "Dữ liệu chưa tải đầy đủ"
+    : loadState.lots === "empty" ? "Chưa có bãi xe được cấp quyền"
+    : dataLoading ? "Đang tải dữ liệu"
+    : "Đã tải dữ liệu";
 
   const displayName = currentUser?.fullName ?? "Chưa đăng nhập";
   const displayInitials = getInitials(displayName);
@@ -246,7 +257,7 @@ export function PartnerShell({
 
             <span
               className={`inline-flex items-center gap-2 rounded-sm px-3 py-1.5 text-label-sm ${
-                offlineMode
+                offlineMode || !backendConnected || dataFailed || dataLoading || loadState.lots === "empty"
                   ? "bg-warning-bg text-on-warning-bg"
                   : "bg-success-bg text-on-success-bg"
               }`}
@@ -259,7 +270,7 @@ export function PartnerShell({
               ) : (
                 <>
                   <Clock className="h-4 w-4" aria-hidden="true" />
-                  <span>Ca sáng 06:00–14:00 • Đã đồng bộ</span>
+                  <span role="status">{dataLabel}</span>
                 </>
               )}
             </span>

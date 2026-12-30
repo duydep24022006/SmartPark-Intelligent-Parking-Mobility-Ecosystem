@@ -98,6 +98,37 @@ export interface PartnerUserInfo {
   grants: Array<{ role: PartnerRole; lotId: string | null }>;
 }
 
+export type PartnerLoadStatus = "idle" | "loading" | "ready" | "empty" | "forbidden" | "error" | "skipped";
+export type PartnerLoadSlice = "lots" | "publicLots" | "sessions" | "capabilities" | "residents" | "services" | "staff" | "finance" | "devices" | "support";
+type PartnerLoadState = Record<PartnerLoadSlice, PartnerLoadStatus>;
+
+const INITIAL_LOAD_STATE: PartnerLoadState = {
+  lots: "idle", publicLots: "idle", sessions: "idle", capabilities: "idle", residents: "idle",
+  services: "idle", staff: "idle", finance: "idle", devices: "idle", support: "idle",
+};
+
+function loadResult<T>(res: ApiResult<T>, valid: boolean, empty = false): PartnerLoadStatus {
+  if (res.status === 403) return "forbidden";
+  if (!res.ok || res.data == null || !valid) return "error";
+  return empty ? "empty" : "ready";
+}
+
+export interface AssistedTopupInput {
+  recipientSmartId: string;
+  amount: number;
+  note?: string;
+  idempotencyKey?: string;
+  expectedLotId?: string;
+  expectedOperatorId?: string;
+}
+
+export interface AssistedTopupResult {
+  ok: boolean;
+  message: string;
+  data?: LiveAssistedTopupResponse;
+  outcome: "confirmed" | "rejected" | "unknown";
+}
+
 interface PartnerStateValue {
   role: PartnerRole;
   setRole: (role: PartnerRole) => void;
@@ -116,6 +147,8 @@ interface PartnerStateValue {
   liveFinance: LivePartnerFinanceOverview | null;
   liveDevices: LivePartnerDevicesOverview | null;
   liveSupportTickets: LivePartnerSupportTicket[];
+  loadState: PartnerLoadState;
+  reloadCurrentLot: () => Promise<void>;
   offlineMode: boolean;
   setOfflineMode: (v: boolean) => void;
   offlineQueueCount: number;
@@ -175,11 +208,7 @@ interface PartnerStateValue {
     roleGrantId: string,
     status: "ACTIVE" | "SUSPENDED"
   ) => Promise<{ ok: boolean; message: string }>;
-  assistedTopupLive: (payload: {
-    recipientSmartId: string;
-    amount: number;
-    note?: string;
-  }) => Promise<{ ok: boolean; message: string; data?: LiveAssistedTopupResponse }>;
+  assistedTopupLive: (payload: AssistedTopupInput) => Promise<AssistedTopupResult>;
   performDeviceActionLive: (
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE",
@@ -215,7 +244,12 @@ const PartnerContext = createContext<PartnerStateValue | null>(null);
 
 export function PartnerProvider({ children }: { children: ReactNode }) {
   const [role, setRoleState] = useState<PartnerRole>("OWNER");
-  const [currentUser, setCurrentUser] = useState<PartnerUserInfo | null>(null);
+  const [currentUser, setCurrentUserState] = useState<PartnerUserInfo | null>(null);
+  const currentUserRef = useRef<PartnerUserInfo | null>(null);
+  const setCurrentUser = useCallback((user: PartnerUserInfo | null) => {
+    currentUserRef.current = user;
+    setCurrentUserState(user);
+  }, []);
   const [backendConnected, setBackendConnected] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
@@ -229,6 +263,10 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [selectedLotId, setSelectedLotIdState] = useState<string>("");
   const selectedLotRef = useRef("");
   const lotGeneration = useRef(0);
+  const lotScopeEpoch = useRef(0);
+  // Network-wide list requests are independent of individual lot detail generations.
+  const listRequestRef = useRef<{ token: string; epoch: number; operatorId: string | undefined } | null>(null);
+  const [loadState, setLoadState] = useState<PartnerLoadState>(INITIAL_LOAD_STATE);
   const [sessions, setSessions] = useState<PartnerSession[]>([]);
   const [liveCapabilities, setLiveCapabilities] = useState<LiveCapabilitiesResponse | null>(null);
   const [liveResidents, setLiveResidents] = useState<LiveResidentRoom[]>([]);
@@ -241,6 +279,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
 
   const clearLotDetails = useCallback(() => {
+    setLoadState(prev => ({ ...INITIAL_LOAD_STATE, lots: prev.lots, publicLots: prev.publicLots }));
     setSessions([]);
     setLiveCapabilities(null);
     setLiveResidents([]);
@@ -253,6 +292,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const setSelectedLotId = useCallback((id: string) => {
     if (selectedLotRef.current !== id) {
       selectedLotRef.current = id;
+      lotScopeEpoch.current++;
       lotGeneration.current++;
       lastLoadedLotKeyRef.current = "";
       clearLotDetails();
@@ -261,6 +301,15 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   }, [clearLotDetails]);
 
   const saveToken = useCallback((token: string | null) => {
+    if (tokenRef.current !== token) lastLoadedLotKeyRef.current = "";
+    if (!token && listRequestRef.current) {
+      listRequestRef.current = null;
+      setLoadState(prev => ({
+        ...prev,
+        lots: prev.lots === "loading" ? "error" : prev.lots,
+        publicLots: prev.publicLots === "loading" ? "error" : prev.publicLots,
+      }));
+    }
     tokenRef.current = token;
     setAccessToken(token);
   }, []);
@@ -292,6 +341,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
   const setRole = useCallback((nextRole: PartnerRole) => {
     if (nextRole === role) return;
+    lotScopeEpoch.current++;
     lotGeneration.current++;
     lastLoadedLotKeyRef.current = "";
     clearLotDetails();
@@ -319,7 +369,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     lastLoadedLotKeyRef.current = "";
       return null;
     },
-    [extractUserFromAuth, saveToken]
+    [extractUserFromAuth, saveToken, setCurrentUser]
   );
 
   const authedFetch = useCallback(
@@ -364,6 +414,13 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token &&
       selectedLotRef.current === lotId && lotGeneration.current === generation;
     if (!current()) return;
+    const report = (slice: PartnerLoadSlice, status: PartnerLoadStatus) => {
+      if (current()) setLoadState(prev => current() ? { ...prev, [slice]: status } : prev);
+    };
+    setLoadState(prev => current() ? {
+      ...prev, sessions: "loading", capabilities: activeRole === "GUARD" ? "skipped" : "loading",
+      residents: "loading", services: "loading", staff: "loading", finance: "loading", devices: "loading", support: "loading",
+    } : prev);
     // Wave 1 (max 2 concurrent requests): active parking sessions + lot capabilities (eliminates sequential waterfall).
     const [sessRes, capRes] = await Promise.all([
       smartParkFetch<LivePartnerSession[]>(`/api/v1/partner/lots/${lotId}/sessions`, { token }),
@@ -372,7 +429,8 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         : Promise.resolve(null),
     ]);
     if (!current()) return;
-    if (sessRes.ok && sessRes.data) {
+    report("sessions", loadResult(sessRes, Array.isArray(sessRes.data), sessRes.data?.length === 0));
+    if (sessRes.ok && Array.isArray(sessRes.data)) {
       setSessions(
         sessRes.data.map((s) => ({
           id: s.id,
@@ -390,6 +448,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         }))
       );
     }
+    if (capRes) report("capabilities", loadResult(capRes, Boolean(capRes.data)));
     if (capRes && capRes.ok && capRes.data) {
       setLiveCapabilities(capRes.data);
     } else if (activeRole !== "OWNER" && activeRole !== "MANAGER") {
@@ -402,32 +461,42 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         async () => {
           if (!current()) return;
           const resRes = await smartParkFetch<LiveResidentRoom[]>(`/api/v1/partner/lots/${lotId}/residents`, { token });
-          if (current() && resRes.ok && resRes.data) setLiveResidents(resRes.data);
+          report("residents", loadResult(resRes, Array.isArray(resRes.data), resRes.data?.length === 0));
+          if (current() && resRes.ok && Array.isArray(resRes.data)) setLiveResidents(resRes.data);
         },
         async () => {
           if (!current()) return;
           const finRes = await smartParkFetch<LivePartnerFinanceOverview>(`/api/v1/partner/lots/${lotId}/finance`, { token });
+          report("finance", loadResult(finRes, Boolean(finRes.data)));
           if (current() && finRes.ok && finRes.data) setLiveFinance(finRes.data);
         },
         async () => {
           if (!current()) return;
           const svcRes = await smartParkFetch<LiveServicePlan[]>(`/api/v1/partner/lots/${lotId}/services`, { token });
-          if (current() && svcRes.ok && svcRes.data) setLiveServices(svcRes.data);
+          report("services", loadResult(svcRes, Array.isArray(svcRes.data), svcRes.data?.length === 0));
+          if (current() && svcRes.ok && Array.isArray(svcRes.data)) setLiveServices(svcRes.data);
         },
         async () => {
           if (!current()) return;
           const stfRes = await smartParkFetch<LiveStaffMember[]>(`/api/v1/partner/lots/${lotId}/staff`, { token });
-          if (current() && stfRes.ok && stfRes.data) setLiveStaff(stfRes.data);
+          report("staff", loadResult(stfRes, Array.isArray(stfRes.data), stfRes.data?.length === 0));
+          if (current() && stfRes.ok && Array.isArray(stfRes.data)) setLiveStaff(stfRes.data);
         },
         async () => {
           if (!current()) return;
           const devRes = await smartParkFetch<LivePartnerDevicesOverview>(`/api/v1/partner/lots/${lotId}/devices`, { token });
-          if (current() && devRes.ok && devRes.data) setLiveDevices(devRes.data);
+          const valid = Array.isArray(devRes.data?.devices);
+          report("devices", loadResult(devRes, valid, devRes.data?.devices?.length === 0));
+          if (current()) {
+            if (devRes.ok && devRes.data && valid) setLiveDevices(devRes.data);
+            else setLiveDevices(null);
+          }
         },
         async () => {
           if (!current()) return;
           const supRes = await smartParkFetch<LivePartnerSupportTicket[]>(`/api/v1/partner/lots/${lotId}/support`, { token });
-          if (current() && supRes.ok && supRes.data) setLiveSupportTickets(supRes.data);
+          report("support", loadResult(supRes, Array.isArray(supRes.data), supRes.data?.length === 0));
+          if (current() && supRes.ok && Array.isArray(supRes.data)) setLiveSupportTickets(supRes.data);
         },
       ],
       3
@@ -436,17 +505,46 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
   const refreshLotsAndSessions = useCallback(
     async (token: string, preferredLotId: string | null, activeRole: PartnerRole) => {
-      const generation = lotGeneration.current;
-      const epoch = sessionEpoch.current;
-      const [lotsRes, pubRes] = await Promise.all([
-        smartParkFetch<LivePartnerLot[]>("/api/v1/partner/lots", { token }),
-        smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
-      ]);
-      if (authTransition.current || sessionEpoch.current !== epoch || loggedOutRef.current || tokenRef.current !== token || generation !== lotGeneration.current) return;
-      if (pubRes.ok && pubRes.data) {
+      if (authTransition.current || loggedOutRef.current || tokenRef.current !== token) return;
+      const request = { token, epoch: sessionEpoch.current, operatorId: currentUserRef.current?.userId };
+      listRequestRef.current = request;
+      const current = () => listRequestRef.current === request && !authTransition.current &&
+        sessionEpoch.current === request.epoch && !loggedOutRef.current &&
+        tokenRef.current === token && currentUserRef.current?.userId === request.operatorId;
+      setLoadState(prev => current() ? { ...prev, lots: "loading", publicLots: "loading" } : prev);
+      let lotsRes: ApiResult<LivePartnerLot[]>;
+      let pubRes: ApiResult<LiveLotSummary[]>;
+      try {
+        [lotsRes, pubRes] = await Promise.all([
+          smartParkFetch<LivePartnerLot[]>("/api/v1/partner/lots", { token }),
+          smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
+        ]);
+      } catch {
+        if (current()) {
+          listRequestRef.current = null;
+          setLoadState(prev => ({ ...prev, lots: "error", publicLots: "error" }));
+        }
+        return;
+      }
+      // A token-rotated request remains marked unresolved until its replacement owns
+      // the state. A superseded request never clears the newer request marker.
+      if (!current()) return;
+      listRequestRef.current = null;
+      const publicStatus = loadResult(pubRes, Array.isArray(pubRes.data), pubRes.data?.length === 0);
+      if (pubRes.ok && Array.isArray(pubRes.data)) {
         setPublicLots(pubRes.data);
       }
-      if (!lotsRes.ok || !lotsRes.data || lotsRes.data.length === 0) return;
+      const lotsStatus = loadResult(lotsRes, Array.isArray(lotsRes.data), lotsRes.data?.length === 0);
+      // This result owns the current request. Selection of the returned lot below
+      // changes the detail generation, not the already-confirmed lots result.
+      setLoadState(prev => ({ ...prev, lots: lotsStatus, publicLots: publicStatus }));
+      if (!lotsRes.ok || !Array.isArray(lotsRes.data)) return;
+      if (lotsRes.data.length === 0) {
+        setLots([]);
+        setSelectedLotId("");
+        clearLotDetails();
+        return;
+      }
       const mapped: PartnerLot[] = lotsRes.data.map((l) => ({
         id: l.id,
         name: l.name,
@@ -460,13 +558,21 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         lotType: LOT_TYPE_VI[l.lotType] ?? l.lotType,
       }));
       setLots(mapped);
-      const nextLotId =
-        preferredLotId && mapped.some((m) => m.id === preferredLotId) ? preferredLotId : mapped[0]!.id;
+      // Respect a newer user selection while the network-wide list was loading.
+      const latestLotId = selectedLotRef.current;
+      const nextLotId = [latestLotId, preferredLotId].find(id => id && mapped.some(m => m.id === id)) || mapped[0]!.id;
+      const nextRole = currentUserRef.current ? resolveRoleForLot(currentUserRef.current, nextLotId) : activeRole;
+      const detailKey = `${nextLotId}:${nextRole}`;
+      const changedWhileLoading = Boolean(latestLotId && preferredLotId && latestLotId !== preferredLotId);
+      const alreadyLoadingCurrentDetails = changedWhileLoading && lastLoadedLotKeyRef.current === detailKey;
       setSelectedLotId(nextLotId);
-      lastLoadedLotKeyRef.current = `${nextLotId}:${activeRole}`;
-      await loadLotDetails(token, nextLotId, activeRole);
+      setRoleState(nextRole);
+      if (!alreadyLoadingCurrentDetails) {
+        lastLoadedLotKeyRef.current = detailKey;
+        await loadLotDetails(token, nextLotId, nextRole);
+      }
     },
-    [loadLotDetails, setSelectedLotId]
+    [loadLotDetails, setSelectedLotId, clearLotDetails, resolveRoleForLot]
   );
 
   useEffect(() => {
@@ -535,10 +641,17 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(keepAlive);
     };
-  }, [extractUserFromAuth, resolveRoleForLot, refreshLotsAndSessions, saveToken, refreshOrReauthenticate]);
+  }, [extractUserFromAuth, resolveRoleForLot, refreshLotsAndSessions, saveToken, refreshOrReauthenticate, setCurrentUser]);
 
   useEffect(() => {
-    if (!backendConnected || !accessToken || !selectedLotId) return;
+    if (!backendConnected || !accessToken || !currentUser || tokenRef.current !== accessToken || authTransition.current || loggedOutRef.current) return;
+    const pendingList = listRequestRef.current;
+    if (pendingList && (pendingList.token !== accessToken || pendingList.epoch !== sessionEpoch.current || pendingList.operatorId !== currentUser.userId)) {
+      const currentLotId = selectedLotRef.current || null;
+      void refreshLotsAndSessions(accessToken, currentLotId, resolveRoleForLot(currentUser, currentLotId));
+      return;
+    }
+    if (!selectedLotId) return;
     const lotRole = resolveRoleForLot(currentUser, selectedLotId);
     if (lotRole !== role) {
       setRoleState(lotRole);
@@ -547,13 +660,16 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     if (lastLoadedLotKeyRef.current === key) return;
     lastLoadedLotKeyRef.current = key;
     void loadLotDetails(accessToken, selectedLotId, lotRole);
-  }, [backendConnected, accessToken, selectedLotId, currentUser, role, resolveRoleForLot, loadLotDetails]);
+  }, [backendConnected, accessToken, selectedLotId, currentUser, role, resolveRoleForLot, loadLotDetails, refreshLotsAndSessions]);
 
   const clearPrivateSession = useCallback(() => {
     loggedOutRef.current = true;
+    listRequestRef.current = null;
+    lotScopeEpoch.current++;
     lotGeneration.current++;
     saveToken(null);
     lastLoadedLotKeyRef.current = "";
+    setLoadState(INITIAL_LOAD_STATE);
     clearLotDetails();
     setCurrentUser(null);
     setRoleState("GUARD");
@@ -567,7 +683,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     } catch {
       // Ignore storage errors.
     }
-  }, [saveToken, setSelectedLotId, clearLotDetails]);
+  }, [saveToken, setSelectedLotId, clearLotDetails, setCurrentUser]);
 
   const loginWithCredentials = useCallback(
     async (payload: {
@@ -605,7 +721,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
       return { ok: true, role: nextRole, message: "Đăng nhập thành công." };
     },
-    [extractUserFromAuth, resolveRoleForLot, saveToken, refreshLotsAndSessions, clearPrivateSession]
+    [extractUserFromAuth, resolveRoleForLot, saveToken, refreshLotsAndSessions, clearPrivateSession, setCurrentUser]
   );
 
   const logoutPartner = useCallback(async () => {
@@ -621,13 +737,16 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
   const currentLot = lots.find((l) => l.id === selectedLotId) ?? lots[0] ?? EMPTY_LOT;
 
-  async function reloadCurrentLot() {
+  const reloadCurrentLot = useCallback(async () => {
+    const epoch = sessionEpoch.current;
+    const lotId = selectedLotRef.current || null;
     const token = tokenRef.current ?? (await refreshOrReauthenticate());
-    if (token && currentLot.id) {
-      const lotRole = resolveRoleForLot(currentUser, currentLot.id);
-      await refreshLotsAndSessions(token, currentLot.id, lotRole);
+    if (token && !authTransition.current && !loggedOutRef.current && sessionEpoch.current === epoch &&
+        (selectedLotRef.current || null) === lotId) {
+      const lotRole = resolveRoleForLot(currentUser, lotId);
+      await refreshLotsAndSessions(token, lotId, lotRole);
     }
-  }
+  }, [currentUser, refreshOrReauthenticate, resolveRoleForLot, refreshLotsAndSessions]);
 
   function recordVehicleEntry(plate: string, vehicleType: string): { ok: boolean; message: string } {
     const norm = plate.trim().toUpperCase();
@@ -949,35 +1068,73 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  async function assistedTopupLive(payload: {
-    recipientSmartId: string;
-    amount: number;
-    note?: string;
-  }): Promise<{ ok: boolean; message: string; data?: LiveAssistedTopupResponse }> {
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
-    const idemKey = `PT-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const res = await authedFetch<LiveAssistedTopupResponse>(
-      `/api/v1/partner/lots/${currentLot.id}/finance/assisted-topup`,
-      {
-        method: "POST",
-        idempotencyKey: idemKey,
-        body: {
-          recipientSmartId: payload.recipientSmartId.trim().toUpperCase(),
-          amount: payload.amount,
-          idempotencyKey: idemKey,
-          note: payload.note?.trim() || undefined,
-        },
-      }
-    );
-    if (!res.ok || !res.data) {
-      return { ok: false, message: res.errorMessage ?? "Nạp hộ ví thất bại" };
+  async function assistedTopupLive(payload: AssistedTopupInput): Promise<AssistedTopupResult> {
+    const lotId = selectedLotRef.current;
+    const operatorId = currentUserRef.current?.userId;
+    const token = tokenRef.current;
+    const epoch = sessionEpoch.current;
+    const scopeEpoch = lotScopeEpoch.current;
+    const current = () => !authTransition.current && !loggedOutRef.current &&
+      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
+      selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId;
+    const rejectBeforeSend = (message: string): AssistedTopupResult => ({ ok: false, outcome: "rejected", message });
+    const unknown = (message: string): AssistedTopupResult => ({ ok: false, outcome: "unknown", message });
+    const recipientSmartId = payload.recipientSmartId.trim().toUpperCase();
+    if (!lotId || !operatorId || !token || !current()) {
+      return rejectBeforeSend("Chưa xác nhận được phiên làm việc và bãi xe. Không gửi yêu cầu.");
     }
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      data: res.data,
-      message: `Đã nạp hộ ${res.data.amount.toLocaleString("vi-VN")} ₫ vào Ví chính của ${res.data.recipientName} (${res.data.recipientSmartId}). Mã đơn: ${res.data.orderCode}.`,
-    };
+    if (payload.idempotencyKey !== undefined &&
+        (!/^PT-[0-9a-f-]{36}$/i.test(payload.idempotencyKey) ||
+          payload.expectedLotId !== lotId || payload.expectedOperatorId !== operatorId)) {
+      return rejectBeforeSend("Mã yêu cầu hoặc phạm vi bãi xe, nhân viên không khớp. Không gửi yêu cầu.");
+    }
+    const idemKey = payload.idempotencyKey ?? `PT-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      // Do not silently refresh/retry a financial mutation under another authenticated identity.
+      const res = await smartParkFetch<LiveAssistedTopupResponse>(
+        `/api/v1/partner/lots/${lotId}/finance/assisted-topup`,
+        {
+          method: "POST",
+          token,
+          idempotencyKey: idemKey,
+          body: {
+            recipientSmartId,
+            amount: payload.amount,
+            idempotencyKey: idemKey,
+            note: payload.note?.trim() || undefined,
+          },
+        }
+      );
+      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc gửi yêu cầu. Chưa xác nhận được kết quả.");
+      if (!res.ok || !res.data) {
+        // The assisted-top-up transaction rejects missing recipients or invalid fields before
+        // crediting; both are canonical business errors, not generic proxy/transport statuses.
+        // The form still preserves an existing unresolved attempt even after such a rejection.
+        const definitive = !res.offline && ((res.status === 404 && res.errorCode === "NOT_FOUND") ||
+          (res.status === 422 && res.errorCode === "VALIDATION_ERROR"));
+        const message = res.errorMessage ?? "Chưa xác nhận được kết quả nạp hộ.";
+        return definitive ? { ok: false, outcome: "rejected", message } : unknown(message);
+      }
+      const data = res.data;
+      if (typeof data.recipientSmartId !== "string" || data.recipientSmartId.toUpperCase() !== recipientSmartId ||
+          data.amount !== payload.amount || typeof data.orderCode !== "string" || !data.orderCode.trim() ||
+          typeof data.paymentId !== "string" || !data.paymentId.trim() ||
+          typeof data.topupOrderId !== "string" || !data.topupOrderId.trim() ||
+          typeof data.recipientName !== "string" || typeof data.idempotentReplay !== "boolean") {
+        return { ...unknown("Kết quả trả về không khớp yêu cầu. Cần đối soát."), data };
+      }
+      // Refresh is presentation only. An authenticated matching receipt is already confirmed.
+      try { await reloadCurrentLot(); } catch { /* Keep the confirmed receipt independent from a failed list refresh. */ }
+      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc cập nhật danh sách. Kiểm tra lại cùng mã yêu cầu.");
+      return {
+        ok: true,
+        outcome: "confirmed",
+        data,
+        message: `Đã nạp hộ ${data.amount.toLocaleString("vi-VN")} đ vào Ví chính của ${data.recipientName} (${data.recipientSmartId}). Mã đơn: ${data.orderCode}.`,
+      };
+    } catch {
+      return unknown("Không nhận được kết quả giao dịch. Kiểm tra lại cùng mã yêu cầu.");
+    }
   }
 
   async function performDeviceActionLive(
@@ -1070,6 +1227,8 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       liveFinance,
       liveDevices,
       liveSupportTickets,
+      loadState,
+      reloadCurrentLot,
       offlineMode,
       setOfflineMode,
       offlineQueueCount,
@@ -1113,6 +1272,8 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       liveFinance,
       liveDevices,
       liveSupportTickets,
+      loadState,
+      reloadCurrentLot,
       offlineMode,
       offlineQueueCount,
       loginWithCredentials,

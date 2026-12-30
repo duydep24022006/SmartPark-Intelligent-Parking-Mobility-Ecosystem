@@ -1,35 +1,18 @@
 "use client";
 
 // SRS Traceability: A20-A27 (Partner Finance, Settlements, Assisted Top-Up A26)
-import { useState, type FormEvent } from "react";
-import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
+import { KpiCard, StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
+import { AssistedTopupForm } from "../components/AssistedTopupForm";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerFinancePage() {
-  const { currentLot, liveFinance, assistedTopupLive } = usePartner();
-  const [recipientId, setRecipientId] = useState("SP-DRV-0001");
-  const [amount, setAmount] = useState(200000);
-  const [note, setNote] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-
-  async function handleAssistedTopup(e: FormEvent) {
-    e.preventDefault();
-    setSubmitting(true);
-    const res = await assistedTopupLive({ recipientSmartId: recipientId, amount, note });
-    setSubmitting(false);
-    setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
-    if (res.ok) {
-      setNote("");
-    }
-  }
-
+  const { currentLot, currentUser, backendConnected, loadState, offlineMode, liveFinance, assistedTopupLive } = usePartner();
   const totalRevenue = (liveFinance?.parkingRevenueVnd ?? 0) + (liveFinance?.residentRevenueVnd ?? 0);
 
   return (
     <PartnerShell title={`Tài chính, Đối soát & Nạp hộ Ví — ${currentLot.name}`}>
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section className="order-2 grid grid-cols-1 gap-4 sm:grid-cols-2 min-[1280px]:order-1 min-[1280px]:grid-cols-4">
         <KpiCard
           label="Tổng doanh thu ghi nhận"
           value={formatVnd(totalRevenue)}
@@ -56,61 +39,10 @@ export default function PartnerFinancePage() {
         />
       </section>
 
-      {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+      <div className="order-1 grid min-w-0 grid-cols-1 gap-6 min-[1280px]:order-2 min-[1280px]:grid-cols-12">
+        <AssistedTopupForm key={`${currentLot.id}:${currentUser?.userId ?? ""}`} lotId={currentLot.id} lotName={currentLot.name} operatorId={currentUser?.userId ?? ""} connected={backendConnected && loadState.lots === "ready" && !offlineMode} submitTopup={assistedTopupLive} />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-border-default bg-surface p-6 lg:col-span-5">
-          <h2 className="font-title text-section-title text-text-main">Nạp hộ Ví Khách hàng tại quầy</h2>
-          <p className="mt-1 text-body-sm text-text-secondary">
-            Thu tiền mặt từ tài xế, cộng trực tiếp vào Ví chính SmartPark và ghi nhận sổ cái chống trùng lặp.
-          </p>
-          <form onSubmit={handleAssistedTopup} className="mt-4 flex flex-col gap-4">
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-semibold">SmartID người nhận</span>
-              <input
-                type="text"
-                required
-                value={recipientId}
-                onChange={(e) => setRecipientId(e.target.value)}
-                placeholder="SP-DRV-0001"
-                className="min-h-[44px] rounded-md border border-border-strong px-3 font-mono"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-semibold">Mệnh giá nạp hộ</span>
-              <select
-                value={amount}
-                onChange={(e) => setAmount(Number(e.target.value))}
-                className="min-h-[44px] rounded-md border border-border-strong bg-surface px-3 font-mono"
-              >
-                <option value={50000}>50.000 ₫</option>
-                <option value={100000}>100.000 ₫</option>
-                <option value={200000}>200.000 ₫</option>
-                <option value={500000}>500.000 ₫</option>
-                <option value={1000000}>1.000.000 ₫</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-semibold">Ghi chú ca trực (tùy chọn)</span>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Ví dụ: Thu tiền mặt ca sáng tại cổng 1"
-                className="min-h-[44px] rounded-md border border-border-strong px-3"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="min-h-[48px] rounded-md bg-action-blue px-4 font-label text-label-md text-on-action-blue hover:bg-action-blue-hover disabled:opacity-60"
-            >
-              {submitting ? "Đang xử lý giao dịch..." : "Xác nhận Đã thu tiền & Cộng ví"}
-            </button>
-          </form>
-        </section>
-
-        <section className="rounded-xl border border-border-default bg-surface p-6 lg:col-span-7">
+        <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6 min-[1280px]:col-span-7">
           <h2 className="font-title text-section-title text-text-main">Lịch sử nạp hộ tại bãi</h2>
           {!liveFinance || liveFinance.recentAssistedTopups.length === 0 ? (
             <p className="mt-3 text-sm text-text-secondary">
@@ -152,7 +84,7 @@ export default function PartnerFinancePage() {
         </section>
       </div>
 
-      <section className="rounded-xl border border-border-default bg-surface p-6">
+      <section className="order-3 min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6">
         <h2 className="font-title text-section-title text-text-main">Lịch sử kỳ đối soát với SmartPark</h2>
         {!liveFinance || liveFinance.settlements.length === 0 ? (
           <p className="mt-3 text-sm text-text-secondary">
