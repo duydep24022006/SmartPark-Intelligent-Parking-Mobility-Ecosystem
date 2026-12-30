@@ -62,7 +62,7 @@ public class GoWalletExtensionsService {
                 ? "go-repay-main-" + principal.userId() + "-" + normalizedKey
                 : "go-repay-main-" + UUID.randomUUID();
         if (normalizedKey != null && entryKeyExists(mainEntryKey)) {
-            return goCustomerService.getDashboard();
+            return goCustomerService.dashboardForMutation();
         }
 
         if (creditUsed <= 0) {
@@ -108,7 +108,7 @@ public class GoWalletExtensionsService {
                 Map.of("mainBalance", nextMain, "creditUsed", nextDebt, "creditStatus", nextStatus),
                 "Khách hàng thanh toán dư nợ ví trả sau " + payAmount + "đ"
         );
-        return goCustomerService.getDashboard();
+        return goCustomerService.dashboardForMutation();
     }
 
     @Transactional(readOnly = true)

@@ -376,6 +376,70 @@ class GoModuleIntegrationTest {
                 Integer.class, lotId)).isEqualTo(expected);
     }
 
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private java.time.Clock clock;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void deadlineReleasesOnce(boolean checkedIn) throws Exception {
+        String token = loginGo("driver.a@smartpark.local");
+        var now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        org.mockito.Mockito.doReturn(now).when(clock).instant();
+        jdbcTemplate.update("UPDATE lot_capacities SET capacity = 2, reservation_quota = 1 WHERE lot_id = ? AND vehicle_type = 'MOTORBIKE'", lotId);
+        mockMvc.perform(post("/api/v1/me/reservations")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("lotId", lotId, "vehicleId", vehicleAId, "arrivalInMinutes", 60))))
+                .andExpect(status().isOk());
+        UUID id = jdbcTemplate.queryForObject("""
+                SELECT id FROM reservations WHERE vehicle_id = ? AND hold_until = arrival_at + interval '30 minutes'
+                AND arrival_at = ?
+                """, UUID.class, vehicleAId, java.sql.Timestamp.from(now.plusSeconds(3600)));
+        var deadline = now.plusSeconds(1);
+        jdbcTemplate.update("UPDATE reservations SET arrival_at = ?, hold_until = ? WHERE id = ?",
+                java.sql.Timestamp.from(deadline.minusSeconds(1800)), java.sql.Timestamp.from(deadline), id);
+        jdbcTemplate.update("UPDATE capacity_holds SET expires_at = ? WHERE reservation_id = ?",
+                java.sql.Timestamp.from(deadline), id);
+        if (checkedIn) {
+            jdbcTemplate.update("UPDATE reservations SET status = 'CHECKED_IN' WHERE id = ?", id);
+            jdbcTemplate.update("UPDATE capacity_holds SET status = 'CONSUMED' WHERE reservation_id = ?", id);
+            org.mockito.Mockito.doReturn(deadline.plusSeconds(1)).when(clock).instant();
+            mockMvc.perform(get("/api/v1/me/dashboard").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.reservations[0].status").value("CHECKED_IN"));
+            assertThat(jdbcTemplate.queryForObject("SELECT status FROM capacity_holds WHERE reservation_id = ?",
+                    String.class, id)).isEqualTo("CONSUMED");
+            return;
+        }
+        String version = null;
+        for (int seconds : new int[]{-1, 0, 1}) {
+            org.mockito.Mockito.doReturn(deadline.plusSeconds(seconds)).when(clock).instant();
+            if (seconds == 0) {
+                // A mutation response must leave unrelated expired rows for dashboard access.
+                mockMvc.perform(patch("/api/v1/me/wallet/auto-pay")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of("enabled", true))))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.reservations[0].status").value("CONFIRMED"));
+                assertThat(jdbcTemplate.queryForObject("SELECT status FROM capacity_holds WHERE reservation_id = ?",
+                        String.class, id)).isEqualTo("HELD");
+            }
+            checkCapacity(seconds < 0 ? 1 : 0, seconds < 0 ? 0 : 1);
+            mockMvc.perform(get("/api/v1/me/dashboard").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.reservations[0].status")
+                            .value(seconds < 0 ? "CONFIRMED" : "EXPIRED"));
+            if (seconds < 0) continue;
+            String current = jdbcTemplate.queryForObject("""
+                    SELECT h.xmin::text FROM capacity_holds h JOIN reservations r ON r.id = h.reservation_id
+                    WHERE r.id = ? AND r.status = 'EXPIRED' AND h.status = 'EXPIRED'
+                    """, String.class, id);
+            if (version != null) assertThat(current).isEqualTo(version);
+            version = current;
+        }
+        mockMvc.perform(delete("/api/v1/me/reservations/" + id)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)).andExpect(status().isConflict());
+    }
+
     @Test
     void expiredHoldReleasesLastSlotAndAllowsRebooking() throws Exception {
         String token = loginGo("driver.a@smartpark.local");

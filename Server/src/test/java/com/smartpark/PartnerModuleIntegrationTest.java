@@ -407,6 +407,61 @@ class PartnerModuleIntegrationTest {
         assertThat(CapacitySnapshot.remaining(1, cars.present(), cars.held())).isZero();
     }
 
+    @Test
+    void expiredReservationReleasesLastSlotWhileEntryWaits() throws Exception {
+        String owner = login("owner.a@smartpark.local", "PARTNER", null);
+        String driver = login("driver.p@smartpark.local", "GO", null);
+        UUID vehicle = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO vehicles (id, owner_user_id, plate_normalized, vehicle_type, is_verified, theft_locked)
+                VALUES (?, ?, '30K11122', 'CAR', TRUE, FALSE)
+                """, vehicle, driverId);
+        mockMvc.perform(post("/api/v1/me/reservations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("lotId", lotAlphaId, "vehicleId", vehicle))))
+                .andExpect(status().isOk());
+        assertThat(occupancy.findOccupancyByLot(lotAlphaId).get(VehicleType.CAR).held()).isOne();
+
+        try (var pool = Executors.newSingleThreadExecutor();
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var lock = connection.prepareStatement("""
+                     SELECT capacity FROM lot_capacities WHERE lot_id = ? AND vehicle_type = 'CAR' FOR UPDATE
+                     """)) {
+            connection.setAutoCommit(false);
+            lock.setObject(1, lotAlphaId);
+            lock.execute();
+            try {
+                var entry = pool.submit(() -> mockMvc.perform(
+                        post("/api/v1/partner/lots/{lotId}/sessions/entry", lotAlphaId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"plate\":\"30K-111.22\",\"vehicleType\":\"CAR\"}")));
+                awaitCapacityWaiters(1);
+                jdbcTemplate.update("""
+                        UPDATE reservations SET arrival_at = now() - interval '31 minutes',
+                        hold_until = now() - interval '1 minute' WHERE vehicle_id = ?
+                        """, vehicle);
+                jdbcTemplate.update("""
+                        UPDATE capacity_holds h SET expires_at = r.hold_until FROM reservations r
+                        WHERE h.reservation_id = r.id AND r.vehicle_id = ?
+                        """, vehicle);
+                mockMvc.perform(get("/api/v1/me/dashboard").header(HttpHeaders.AUTHORIZATION, "Bearer " + driver))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.reservations[0].status").value("EXPIRED"));
+                connection.commit();
+                entry.get(10, TimeUnit.SECONDS).andExpect(status().isOk());
+            } finally {
+                connection.rollback();
+            }
+        }
+        var cars = occupancy.findOccupancyByLot(lotAlphaId).get(VehicleType.CAR);
+        assertThat(cars.present()).isOne();
+        assertThat(cars.held()).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM parking_sessions WHERE vehicle_id = ? AND reservation_id IS NULL
+                """, Integer.class, vehicle)).isOne();
+    }
+
     private void awaitCapacityWaiters(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         do {

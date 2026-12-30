@@ -81,11 +81,32 @@ public class GoCustomerService {
         this.sandboxTopupAllowed = sandboxProperties != null && sandboxProperties.isSandboxAllowed(environment);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public GoDashboardResponse getDashboard() {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         UUID userId = principal.userId();
 
+        // UC23: occupancy already ignores expired holds. Persist the same boundary on access.
+        // Only the transaction winning CONFIRMED -> EXPIRED can release the hold.
+        jdbcTemplate.update("""
+                WITH expired AS (
+                    UPDATE reservations SET status = 'EXPIRED'
+                    WHERE user_id = ? AND status = 'CONFIRMED' AND hold_until <= ?
+                    RETURNING id
+                )
+                UPDATE capacity_holds h SET status = 'EXPIRED'
+                FROM expired e WHERE h.reservation_id = e.id AND h.status = 'HELD'
+                """, userId, Timestamp.from(clock.instant()));
+
+        return assembleDashboard(userId);
+    }
+
+    // Write transactions may already hold row locks. Never expire unrelated reservations here.
+    GoDashboardResponse dashboardForMutation() {
+        return assembleDashboard(tenantAuthorizationService.requireGoUser().userId());
+    }
+
+    private GoDashboardResponse assembleDashboard(UUID userId) {
         Map<String, Object> user = jdbcTemplate.queryForMap(
                 "SELECT id, smart_id, full_name, email, phone FROM users WHERE id = ?",
                 userId
@@ -240,7 +261,7 @@ public class GoCustomerService {
                         || ((Number) entry.get("delta")).longValue() != request.amount()) {
                     throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT);
                 }
-                return getDashboard();
+                return dashboardForMutation();
             }
         }
 
@@ -297,7 +318,7 @@ public class GoCustomerService {
                 "Nạp tiền vào ví SmartPark +" + request.amount() + "đ"
                         + (bonusAmount > 0 ? " (thưởng +" + bonusAmount + "đ)" : "")
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -325,7 +346,7 @@ public class GoCustomerService {
                 Map.of("oneTapEnabled", next),
                 next ? "Bật tự động trừ ví khi ra cổng (Auto-Pay)" : "Tắt tự động trừ ví khi ra cổng (Auto-Pay)"
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -354,7 +375,7 @@ public class GoCustomerService {
                 ? "go-pay-" + sessionId + "-" + normalizedKey
                 : "pay-session-" + sessionId + "-" + UUID.randomUUID();
         if (normalizedKey != null && (entryKeyExists(payEntryKey) || entryKeyExists(payEntryKey + "-bonus") || entryKeyExists(payEntryKey + "-credit"))) {
-            return getDashboard();
+            return dashboardForMutation();
         }
 
         if ("PAID".equals(status) || "COMPLETED".equals(status)) {
@@ -438,7 +459,7 @@ public class GoCustomerService {
                 Map.of("status", "PAID", "usePostpaid", usePostpaid, "fee", fee),
                 "Khách tự thanh toán phí gửi xe " + plate + (usePostpaid ? " qua Ví trả sau" : " qua Ví SmartPark")
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -456,7 +477,7 @@ public class GoCustomerService {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Ghi chú vị trí đỗ tối đa 200 ký tự");
         }
         jdbcTemplate.update("UPDATE parking_sessions SET parking_note = ? WHERE id = ?", note.isEmpty() ? null : note, sessionId);
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -545,14 +566,14 @@ public class GoCustomerService {
                 Map.of("vehicleType", vehicleTypeStr, "status", "CONFIRMED"),
                 "Đặt chỗ trước theo sức chứa tổng (+1 held)"
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
     public GoDashboardResponse cancelReservation(UUID reservationId) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, lot_id, status FROM reservations WHERE id = ? AND user_id = ? FOR UPDATE",
+                "SELECT id, lot_id, status, hold_until FROM reservations WHERE id = ? AND user_id = ? FOR UPDATE",
                 reservationId, principal.userId()
         );
         if (rows.isEmpty()) {
@@ -560,6 +581,10 @@ public class GoCustomerService {
         }
         String status = (String) rows.getFirst().get("status");
         UUID lotId = (UUID) rows.getFirst().get("lot_id");
+        if ("CONFIRMED".equals(status)
+                && !clock.instant().isBefore(((Timestamp) rows.getFirst().get("hold_until")).toInstant())) {
+            throw new ApiException(ErrorCode.VERSION_CONFLICT, "Suất đã hết hạn. Vui lòng cập nhật danh sách đặt chỗ.");
+        }
         if (!"CONFIRMED".equals(status) && !"PENDING".equals(status)) {
             throw new ApiException(ErrorCode.VERSION_CONFLICT, "Chỉ có thể hủy đặt chỗ đang ở trạng thái chờ/đã xác nhận");
         }
@@ -582,7 +607,7 @@ public class GoCustomerService {
                 Map.of("status", "CANCELLED"),
                 "Khách hàng hủy đặt chỗ và giải phóng suất giữ (-1 held)"
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -622,7 +647,7 @@ public class GoCustomerService {
                 Map.of("plate", plate, "vehicleType", vt),
                 "Khách hàng đăng ký phương tiện mới " + plate + " (chờ duyệt KYC)"
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -647,7 +672,7 @@ public class GoCustomerService {
                 Map.of("theftLocked", nextLock),
                 (nextLock ? "Bật khóa chống trộm cho xe " : "Tắt khóa chống trộm cho xe ") + rows.getFirst().get("plate_normalized")
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional
@@ -678,7 +703,7 @@ public class GoCustomerService {
                 Map.of("deleted", true),
                 "Khách hàng gỡ phương tiện " + rows.getFirst().get("plate_normalized")
         );
-        return getDashboard();
+        return dashboardForMutation();
     }
 
     @Transactional

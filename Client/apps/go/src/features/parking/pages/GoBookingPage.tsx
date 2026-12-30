@@ -1,7 +1,7 @@
 "use client";
 
 // SRS Traceability: U18-U24 (Booking, Capacity Hold & Cancellation)
-import { Suspense, useEffect, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import { AlertBanner, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
@@ -19,7 +19,7 @@ const RES_STATUS_VI: Record<string, { label: string; tone: "success" | "warning"
 function GoBookingContent() {
   const searchParams = useSearchParams();
   const initialLotId = searchParams.get("lotId") ?? "";
-  const { publicLots, vehicles, reservations, createReservationLive, cancelReservationLive } = useGo();
+  const { publicLots, publicLotsStatus, reloadPublicLots, refreshExtrasLive, vehicles, reservations, createReservationLive, cancelReservationLive } = useGo();
   const [selectedLotId, setSelectedLotId] = useState(initialLotId);
   const [selectedVehicleId, setSelectedVehicleId] = useState("");
   const [timeSlot, setTimeSlot] = useState("30");
@@ -28,17 +28,8 @@ function GoBookingContent() {
   const [result, setResult] = useState<{ tone: "success" | "error"; title: string; text: string } | null>(null);
 
   useEffect(() => {
-    if (publicLots.length === 0) return;
-    if (initialLotId && publicLots.some((l) => l.id === initialLotId) && !selectedLotId) {
-      setSelectedLotId(initialLotId);
-      return;
-    }
-    if (!publicLots.some((l) => l.id === selectedLotId)) {
-      setSelectedLotId(
-        initialLotId && publicLots.some((l) => l.id === initialLotId) ? initialLotId : publicLots[0]!.id
-      );
-    }
-  }, [publicLots, selectedLotId, initialLotId]);
+    if (!selectedLotId && publicLots[0]) setSelectedLotId(publicLots[0].id);
+  }, [publicLots, selectedLotId]);
 
   useEffect(() => {
     if (vehicles.length > 0 && !vehicles.some((v) => v.id === selectedVehicleId)) {
@@ -46,22 +37,52 @@ function GoBookingContent() {
     }
   }, [vehicles, selectedVehicleId]);
 
+  const type = vehicles.find((v) => v.id === selectedVehicleId)?.vehicleType;
+  const vehicleLabel = type === "CAR" ? "ô tô" : type === "MOTORBIKE" ? "xe máy" : "xe đã chọn";
+  function available(lot?: (typeof publicLots)[number]) {
+    if (type === "CAR") return lot?.carAvailable;
+    if (type === "MOTORBIKE") return lot?.motorbikeAvailable;
+    return undefined;
+  }
+  const selectedLot = publicLots.find((lot) => lot.id === selectedLotId);
+  const spaces = available(selectedLot);
+  const disabled = submitting || !selectedLotId || !selectedLot || !type || (type !== "EBIKE" && (spaces == null || spaces <= 0)) || publicLotsStatus !== "ready";
+  const [now, setNow] = useState<number | null>(null);
+  const refreshed = useRef(new Set<string>());
+  useEffect(() => {
+    const active = reservations.filter((r) => r.status === "CONFIRMED");
+    if (!active.length) return;
+    function tick() {
+      const time = Date.now();
+      setNow(time);
+      const due = active.filter((r) => Date.parse(r.holdUntil) <= time && !refreshed.current.has(r.id));
+      if (due.length) {
+        due.forEach((r) => refreshed.current.add(r.id));
+        void refreshExtrasLive();
+      }
+    }
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [reservations, refreshExtrasLive]);
+
   async function handleBook(e: FormEvent) {
     e.preventDefault();
-    if (!selectedLotId) return;
+    if (disabled) return;
     setSubmitting(true);
-    const matchedLot = publicLots.find((l) => l.id === selectedLotId);
+    setResult(null);
     const res = await createReservationLive(selectedLotId, Number(timeSlot), selectedVehicleId || undefined);
     setSubmitting(false);
     if (!res.ok) {
-      setResult({ tone: "error", title: "Không thể giữ suất", text: res.message });
+      setResult({ tone: "error", title: "Không thể giữ suất", text: res.message + " Kiểm tra suất đang giữ hoặc chọn bãi khác." });
+      void refreshExtrasLive();
       return;
     }
-    const lotLabel = matchedLot ? matchedLot.name : selectedLotId;
+    const lotLabel = publicLots.find((l) => l.id === selectedLotId)?.name ?? "Bãi đã chọn";
     setResult({
       tone: "success",
       title: "Đã giữ suất thành công",
-      text: `${res.message} Bãi: ${lotLabel} (dự kiến vào sau ${timeSlot} phút).`,
+      text: `${lotLabel} · Dự kiến vào sau ${timeSlot} phút. Xem giờ hẹn và hạn giữ suất bên dưới.`,
     });
   }
 
@@ -69,6 +90,7 @@ function GoBookingContent() {
     setCancellingId(reservationId);
     const res = await cancelReservationLive(reservationId);
     setCancellingId(null);
+    if (!res.ok) void refreshExtrasLive();
     setResult({
       tone: res.ok ? "success" : "error",
       title: res.ok ? "Đã hủy đặt chỗ" : "Không thể hủy đặt chỗ",
@@ -79,7 +101,7 @@ function GoBookingContent() {
   return (
     <GoShell
       headerTitle="Đặt chỗ giữ suất"
-      headerSubtitle="Giữ suất theo sức chứa bãi xe"
+      headerSubtitle="Suất hết hạn 30 phút sau giờ hẹn nếu chưa vào bãi"
       backHref="/discover"
       showBottomNav={false}
     >
@@ -96,18 +118,19 @@ function GoBookingContent() {
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="font-semibold">Bãi gửi xe</span>
           <select
-            value={selectedLotId}
-            onChange={(e) => setSelectedLotId(e.target.value)}
+            value={selectedLot?.id ?? ""}
+            onChange={(e) => { setSelectedLotId(e.target.value); setResult(null); }}
             className="min-h-[48px] rounded-lg border border-border-strong bg-surface px-3"
           >
+            {!selectedLot && publicLots.length > 0 && <option value="" disabled>Chọn bãi xe</option>}
             {publicLots.length > 0 ? (
               publicLots.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.name} (Còn {l.available}/{l.capacity} chỗ)
+                  {l.name}{available(l) != null ? ` · ${available(l)} chỗ ${vehicleLabel}` : ""}
                 </option>
               ))
             ) : (
-              <option value="">Đang tải danh sách bãi xe...</option>
+              <option value="">{publicLotsStatus === "loading" ? "Đang tải bãi xe…" : "Chưa có bãi khả dụng"}</option>
             )}
           </select>
         </label>
@@ -116,7 +139,7 @@ function GoBookingContent() {
           <span className="font-semibold">Phương tiện giữ suất</span>
           <select
             value={selectedVehicleId}
-            onChange={(e) => setSelectedVehicleId(e.target.value)}
+            onChange={(e) => { setSelectedVehicleId(e.target.value); setResult(null); }}
             className="min-h-[48px] rounded-lg border border-border-strong bg-surface px-3"
           >
             {vehicles.length > 0 ? (
@@ -138,15 +161,25 @@ function GoBookingContent() {
             onChange={(e) => setTimeSlot(e.target.value)}
             className="min-h-[48px] rounded-lg border border-border-strong bg-surface px-3"
           >
-            <option value="30">Sau 30 phút (hôm nay)</option>
-            <option value="60">Sau 1 giờ (hôm nay)</option>
-            <option value="120">Sau 2 giờ (hôm nay)</option>
+            <option value="30">Sau 30 phút</option>
+            <option value="60">Sau 1 giờ</option>
+            <option value="120">Sau 2 giờ</option>
           </select>
         </label>
 
+        <div aria-live="polite" className="text-sm font-semibold">
+          {publicLotsStatus === "error" ? "Không tải được bãi xe." : !type ? "Chọn xe đã đăng ký để đặt chỗ."
+            : !selectedLot ? "Chọn bãi xe khả dụng để đặt chỗ."
+            : spaces === 0 ? `Hết chỗ ${vehicleLabel}. Đổi bãi hoặc chọn xe khác.`
+            : type === "EBIKE" ? "Bãi sẽ kiểm tra chỗ cho xe này khi xác nhận."
+            : spaces == null ? "Chưa có thông tin số chỗ. Hãy cập nhật chỗ."
+            : `Còn ${spaces} chỗ ${vehicleLabel} tại lần cập nhật gần nhất.`}
+          <button type="button" disabled={publicLotsStatus === "loading"} className="ml-2 min-h-10 text-action-blue underline"
+            onClick={() => void reloadPublicLots()}>Cập nhật chỗ</button>
+        </div>
         <button
           type="submit"
-          disabled={submitting || !selectedLotId || vehicles.length === 0}
+          disabled={disabled}
           className="min-h-[52px] rounded-xl bg-action-blue font-title text-card-title text-on-action-blue disabled:opacity-50"
         >
           {submitting ? "Đang giữ suất..." : "Xác nhận giữ suất"}
@@ -161,6 +194,7 @@ function GoBookingContent() {
           <div className="flex flex-col gap-2.5">
             {reservations.map((r) => {
               const meta = RES_STATUS_VI[r.status] ?? { label: r.status, tone: "neutral" as const };
+              const seconds = now === null ? null : Math.ceil((Date.parse(r.holdUntil) - now) / 1000);
               const canCancel = r.status === "CONFIRMED" || r.status === "PENDING";
               return (
                 <div key={r.id} className="flex flex-col gap-2 rounded-xl bg-surface-bg p-3">
@@ -171,10 +205,16 @@ function GoBookingContent() {
                         {r.plate} • Dự kiến: {formatShortVnTime(r.arrivalAt)}
                       </div>
                       <div className="text-xs text-text-secondary">
-                        Giữ suất đến: {formatShortVnTime(r.holdUntil)}
+                        Hạn giữ suất: {formatShortVnTime(r.holdUntil)}
+                        {r.status === "CONFIRMED" && seconds !== null && (
+                          seconds > 0 ? <p>Ước tính còn {Math.floor(seconds / 60)} phút {seconds % 60} giây</p>
+                            : <button type="button" className="block min-h-10 text-action-blue underline"
+                                onClick={() => void refreshExtrasLive()}>Kiểm tra lại trạng thái</button>
+                        )}
+                        {(r.status === "EXPIRED" || r.status === "NO_SHOW") && <p>Suất đã được trả lại. Bạn có thể đặt lại.</p>}
                       </div>
                     </div>
-                    <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+                    <StatusBadge tone={meta.tone}>{r.status === "CONFIRMED" && seconds !== null && seconds <= 0 ? "Cần cập nhật" : meta.label}</StatusBadge>
                   </div>
                   {canCancel ? (
                     <button
