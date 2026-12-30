@@ -87,7 +87,15 @@ async function proxyRequest(
     );
   }
 
+  // Staging perimeter is a server-to-server credential, never a browser header.
+  const stagingEnabled = process.env.SMARTPARK_STAGING_GATE_ENABLED === "true";
+  const stagingKey = process.env.SMARTPARK_STAGING_ACCESS_TOKEN;
+  if (stagingEnabled && (!stagingKey || !/^[a-f0-9]{64}$/.test(stagingKey) ||
+      targetUrl.protocol !== "https:" || baseUrl.username || baseUrl.password)) {
+    return NextResponse.json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
+  }
   const forwardHeaders = new Headers();
+  if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
   for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
@@ -117,6 +125,7 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
+      ...(stagingEnabled ? { redirect: "error" as const } : {}),
     });
 
     const respText = await upstream.text();
