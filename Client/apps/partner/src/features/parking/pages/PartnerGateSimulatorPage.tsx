@@ -3,7 +3,7 @@
 // SRS Traceability: G01 (Live Gate Control Station — Real PG Entry/Exit, 2-Factor Plate+QR, ISO Ticket QR, Visual Barrier & G02 Sync)
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -25,6 +25,9 @@ import {
   formatVnd,
 } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
+import { useGateEvidence } from "../hooks/useGateEvidence";
+import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
+import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
 import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
 
 const LiveCameraScanner = dynamic(
@@ -67,7 +70,7 @@ export default function GateSimulatorPage() {
     recordVehicleEntryLive,
     markSessionPaidLive,
     confirmVehicleExitedLive,
-    saveEvidence,
+    currentUser, role, backendConnected,
   } = usePartner();
 
   const [direction, setDirection] = useState<"ENTRY" | "EXIT">("ENTRY");
@@ -85,6 +88,7 @@ export default function GateSimulatorPage() {
   const [autoBarrierEnabled, setAutoBarrierEnabled] = useState(true);
   const [barrierState, setBarrierState] = useState<"CLOSED" | "OPEN" | "LOCKED_ALERT">("CLOSED");
   const [busy, setBusy] = useState(false);
+  const busyRef=useRef(false);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "warning" | "info"; text: string } | null>(null);
   const [logs, setLogs] = useState<GateLogItem[]>([
     {
@@ -100,6 +104,19 @@ export default function GateSimulatorPage() {
   const activeSessions = sessions.filter((s) => s.state !== "EXITED");
   const selectedExitSession =
     activeSessions.find((s) => s.id === selectedExitSessionId) ?? activeSessions[0] ?? null;
+  const evidence=useGateEvidence(direction,direction==="EXIT"?selectedExitSession?.id??"":"",direction==="ENTRY"?entryPlate:exitPlate);
+  const ownerKey=`${currentUser?.userId??""}|${selectedLotId}|${role}|${evidence.authorized?"online":"blocked"}`;
+  const [scannerRevision,setScannerRevision]=useState(0);
+  const scannerScopeKey=`${ownerKey}|${direction}|${direction==="EXIT"?selectedExitSession?.id??"":""}|${scannerRevision}`;
+  const scannerScopeRef=useRef(scannerScopeKey);scannerScopeRef.current=scannerScopeKey;
+  const canUseScanner=()=>!busyRef.current&&scannerScopeRef.current===scannerScopeKey;
+  function clearScannerPreview(){scannerScopeRef.current="";setScannerRevision(prev=>prev+1);}
+  const [viewer,setViewer]=useState<{key:string;id:string;plate:string}|null>(null);
+  useEffect(()=>{setViewer(null);},[ownerKey,backendConnected]);
+  function openEvidence(session:{id:string;plate:string}){if(!evidence.authorized){setFeedback({tone:"warning",text:"Chưa có quyền hoặc kết nối để xem ảnh."});return;}setViewer({key:ownerKey,...session});}
+  function beginOperation(){if(busyRef.current)return false;busyRef.current=true;setBusy(true);return true;}
+  function finishOperation(){busyRef.current=false;setBusy(false);}
+
 
   useEffect(() => {
     if (direction === "EXIT" && selectedExitSession) {
@@ -149,10 +166,11 @@ export default function GateSimulatorPage() {
       setFeedback({ tone: "error", text: "Vui lòng nhập biển số xe cần cho vào bãi." });
       return;
     }
-    setBusy(true);
+    if(!beginOperation())return;
+    const captured=evidence.snapshotForCommit();
     setFeedback(null);
-    const res = await recordVehicleEntryLive(entryPlate, vehicleType);
-    setBusy(false);
+    let res: Awaited<ReturnType<typeof recordVehicleEntryLive>>;
+    try{res=await recordVehicleEntryLive(entryPlate,vehicleType);}catch{setFeedback({tone:"error",text:"Chưa xác nhận được phiên xe vào. Kiểm tra phiên trước khi thử lại."});return;}finally{finishOperation();}
 
     if (!res.ok) {
       setBarrierState("LOCKED_ALERT");
@@ -172,6 +190,8 @@ export default function GateSimulatorPage() {
     }
 
     const created = res.session;
+    evidence.afterCommit(captured,created);
+    clearScannerPreview();
     const ticketQr = created?.ticketQrCode ?? "";
     const normalizedPlate = created?.plate ?? entryPlate.trim().toUpperCase();
     const entryTimeText = created?.entryAt ? formatShortVnTime(created.entryAt) : "Vừa vào";
@@ -213,6 +233,7 @@ export default function GateSimulatorPage() {
   }
 
   function handleCameraQrScanned(code: string) {
+    if(!canUseScanner())return;
     const trimmed = code.trim();
     if (!trimmed) return;
     setExitQrToken(trimmed);
@@ -261,15 +282,14 @@ export default function GateSimulatorPage() {
       setFeedback({ tone: "warning", text: "Không có phiên xe đang gửi nào để xử lý ra cổng." });
       return;
     }
-    setBusy(true);
+    if(!beginOperation())return;
     setFeedback(null);
-    saveEvidence(selectedExitSession.id);
-    const res = await markSessionPaidLive(selectedExitSession.id, {
+    let res: Awaited<ReturnType<typeof markSessionPaidLive>>;
+    try{res=await markSessionPaidLive(selectedExitSession.id, {
       exitPlate,
       qrToken: manualOverride ? undefined : exitQrToken,
       manualOverrideReason: manualOverride ? overrideReason : undefined,
-    });
-    setBusy(false);
+    });}catch{setFeedback({tone:"error",text:"Chưa xác nhận được kết quả thanh toán. Kiểm tra phiên trước khi thử lại."});return;}finally{finishOperation();}
 
     if (!res.ok) {
       setBarrierState("LOCKED_ALERT");
@@ -308,14 +328,15 @@ export default function GateSimulatorPage() {
       setFeedback({ tone: "warning", text: "Không có phiên xe nào được chọn để xác nhận ra bãi." });
       return;
     }
-    setBusy(true);
+    if(!beginOperation())return;
+    const captured=evidence.snapshotForCommit();
     setFeedback(null);
-    const res = await confirmVehicleExitedLive(selectedExitSession.id, {
+    let res: Awaited<ReturnType<typeof confirmVehicleExitedLive>>;
+    try{res=await confirmVehicleExitedLive(selectedExitSession.id, {
       exitPlate,
       qrToken: manualOverride ? undefined : exitQrToken,
       manualOverrideReason: manualOverride ? overrideReason : undefined,
-    });
-    setBusy(false);
+    });}catch{setFeedback({tone:"error",text:"Chưa xác nhận được xe ra. Kiểm tra phiên trước khi thử lại."});return;}finally{finishOperation();}
 
     if (!res.ok) {
       setBarrierState("LOCKED_ALERT");
@@ -334,6 +355,8 @@ export default function GateSimulatorPage() {
       return;
     }
 
+    evidence.afterCommit(captured,res.session);
+    clearScannerPreview();
     setBarrierState("CLOSED");
     setExitQrToken("");
     setManualOverride(false);
@@ -377,7 +400,8 @@ export default function GateSimulatorPage() {
               <span className="sr-only">Chọn bãi xe trực cổng</span>
               <select
                 value={selectedLotId}
-                onChange={(e) => setSelectedLotId(e.target.value)}
+                disabled={busy}
+                onChange={(e) => {clearScannerPreview();setSelectedLotId(e.target.value);}}
                 aria-label="Chọn bãi xe trực cổng"
                 className="min-h-[44px] rounded-lg border border-white/25 bg-primary-navy-hover px-3 text-xs font-semibold text-white"
               >
@@ -417,7 +441,10 @@ export default function GateSimulatorPage() {
             <div className="inline-flex rounded-lg border border-border-default bg-surface-bg p-1">
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => {
+                  if(busyRef.current)return;
+                  clearScannerPreview();
                   setDirection("ENTRY");
                   setGateCode("Cổng vào 01 — Làn xe máy");
                   setFeedback(null);
@@ -430,7 +457,10 @@ export default function GateSimulatorPage() {
               </button>
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => {
+                  if(busyRef.current)return;
+                  clearScannerPreview();
                   setDirection("EXIT");
                   setGateCode("Cổng ra 01 — Làn hỗn hợp");
                   setFeedback(null);
@@ -447,6 +477,7 @@ export default function GateSimulatorPage() {
           {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
 
           <LiveCameraScanner
+            key={scannerScopeKey}
             title="Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)"
             openButtonLabel="Mở Camera quét QR / Đọc biển số"
             enableQrScan
@@ -454,6 +485,7 @@ export default function GateSimulatorPage() {
             compact
             onQrDetected={handleCameraQrScanned}
             onPlateDetected={(detectedPlate, confidence) => {
+              if(!canUseScanner())return;
               const cleanNorm = detectedPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
               if (direction === "ENTRY") {
                 setEntryPlate(detectedPlate);
@@ -488,13 +520,15 @@ export default function GateSimulatorPage() {
                 appendLog("SUCCESS", `OCR nhận diện biển số ra ${detectedPlate} (${confidence}%).`);
               }
             }}
-            onSnapshot={() => {
-              if (direction === "EXIT" && selectedExitSession) {
-                saveEvidence(selectedExitSession.id);
-              }
-              appendLog("SUCCESS", "Đã chụp ảnh bằng chứng thật từ camera thiết bị.");
+            onSnapshot={(dataUrl) => {
+              if(!canUseScanner())return;
+              void evidence.capture(dataUrl);
             }}
           />
+          <GateEvidenceDraftPanel flow={evidence} busy={busy}/>
+          <GateEvidenceUploadStatus flow={evidence} onView={openEvidence}/>
+          {evidence.authorized&&viewer?.key===ownerKey&&<SessionEvidenceDialog key={`${ownerKey}|${viewer.id}`} session={viewer} scope={{lotId:selectedLotId,operatorId:currentUser?.userId??""}} onClose={()=>setViewer(null)}/>}
+
 
           {direction === "ENTRY" ? (
             <div className="flex flex-col gap-4">
@@ -504,6 +538,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="text"
                     value={entryPlate}
+                    disabled={busy}
                     onChange={(e) => setEntryPlate(e.target.value)}
                     placeholder="VD: 29B1-678.90"
                     className="min-h-[44px] rounded-lg border border-border-strong px-3 font-mono uppercase"
@@ -513,6 +548,7 @@ export default function GateSimulatorPage() {
                   <span className="font-semibold">Loại phương tiện</span>
                   <select
                     value={vehicleType}
+                    disabled={busy}
                     onChange={(e) => setVehicleType(e.target.value)}
                     className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3"
                   >
@@ -568,8 +604,10 @@ export default function GateSimulatorPage() {
                 <span className="font-semibold">Phiên xe đang trong bãi cần cho ra</span>
                 <select
                   value={selectedExitSession?.id ?? ""}
+                  disabled={busy}
                   onChange={(e) => {
                     const found = activeSessions.find((x) => x.id === e.target.value);
+                    clearScannerPreview();
                     setSelectedExitSessionId(e.target.value);
                     if (found) {
                       setExitPlate(found.plate);
@@ -603,6 +641,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="text"
                     value={exitPlate}
+                    disabled={busy}
                     onChange={(e) => setExitPlate(e.target.value)}
                     placeholder="Nhập biển số xe ra"
                     className="min-h-[42px] rounded-lg border border-border-strong px-3 font-mono text-sm uppercase"
@@ -616,7 +655,7 @@ export default function GateSimulatorPage() {
                   </span>
                   <input
                     type="text"
-                    disabled={manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
+                    disabled={busy || manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
                     value={selectedExitSession?.exitQrVerified ? "ĐÃ XÁC THỰC QR ✓" : exitQrToken}
                     onChange={(e) => setExitQrToken(e.target.value)}
                     placeholder={
@@ -634,6 +673,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="checkbox"
                     checked={manualOverride}
+                    disabled={busy}
                     onChange={(e) => setManualOverride(e.target.checked)}
                     className="h-4 w-4 rounded border-border-strong"
                   />
@@ -643,6 +683,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="text"
                     value={overrideReason}
+                    disabled={busy}
                     onChange={(e) => setOverrideReason(e.target.value)}
                     placeholder="Nhập lý do ngoại lệ >= 10 ký tự (VD: Đã kiểm tra CCCD và đăng ký xe gốc)"
                     className="mt-2 min-h-[40px] w-full rounded-lg border border-warning bg-warning-bg/25 px-3 text-xs"
@@ -677,6 +718,7 @@ export default function GateSimulatorPage() {
             </span>
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
                 const next = !offlineMode;
                 setOfflineMode(next);

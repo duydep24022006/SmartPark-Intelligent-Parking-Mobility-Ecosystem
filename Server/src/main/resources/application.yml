@@ -71,6 +71,12 @@ springdoc:
     operations-sorter: alpha
 
 smartpark:
+  gate-evidence:
+    enabled: ${SMARTPARK_GATE_EVIDENCE_ENABLED:false}
+    cleanup-enabled: ${SMARTPARK_GATE_EVIDENCE_CLEANUP_ENABLED:false}
+    project-ref: ${SMARTPARK_GATE_EVIDENCE_SUPABASE_PROJECT_REF:}
+    secret-key: ${SMARTPARK_GATE_EVIDENCE_SUPABASE_SECRET_KEY:}
+    quota-bytes: ${SMARTPARK_GATE_EVIDENCE_QUOTA_BYTES:786432000}
   security:
     sandbox:
       enabled: false

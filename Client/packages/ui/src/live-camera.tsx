@@ -83,6 +83,7 @@ export function LiveCameraScanner({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraGenerationRef = useRef(0);
   const scanTimerRef = useRef<number | null>(null);
   const lastCodeRef = useRef<string>("");
   const scanTickRef = useRef<number>(0);
@@ -103,6 +104,8 @@ export function LiveCameraScanner({
   } | null>(null);
 
   const stopCamera = useCallback(() => {
+    // Cancel any unresolved permission request as well as an attached stream.
+    cameraGenerationRef.current += 1;
     if (scanTimerRef.current !== null) {
       window.clearInterval(scanTimerRef.current);
       scanTimerRef.current = null;
@@ -115,6 +118,7 @@ export function LiveCameraScanner({
       videoRef.current.srcObject = null;
     }
     setIsOpen(false);
+    setStarting(false);
     setQrScanActive(false);
   }, []);
 
@@ -202,6 +206,7 @@ export function LiveCameraScanner({
       }
 
       stopCamera();
+      const generation = ++cameraGenerationRef.current;
       setStarting(true);
       setInfoMessage(null);
 
@@ -217,12 +222,18 @@ export function LiveCameraScanner({
             audio: false,
           });
         } catch {
+          // A scope change/unmount must not trigger a second permission prompt.
+          if (cameraGenerationRef.current !== generation) return;
           stream = await navigator.mediaDevices.getUserMedia({
             video: true,
             audio: false,
           });
         }
 
+        if (cameraGenerationRef.current !== generation) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
         streamRef.current = stream;
         setIsOpen(true);
         setStarting(false);
@@ -299,6 +310,7 @@ export function LiveCameraScanner({
           }, 300);
         }
       } catch (err: unknown) {
+        if (cameraGenerationRef.current !== generation) return;
         setStarting(false);
         const name = err instanceof Error ? err.name : "";
         if (name === "NotAllowedError" || name === "PermissionDeniedError") {

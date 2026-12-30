@@ -23,6 +23,7 @@ import {
   type PartnerRole,
   type SessionLifecycleState,
 } from "@smartpark/ui";
+import { evidenceFailure, listGateEvidence, readGateEvidence, uploadGateEvidence, type EvidenceDirection, type EvidenceMeta, type EvidenceResult, type EvidenceScope } from "@/features/parking/api/gate-evidence";
 
 export interface PartnerLot {
   id: string;
@@ -45,7 +46,6 @@ export interface PartnerSession {
   entryTime: string;
   fee: number;
   state: SessionLifecycleState;
-  evidenceSaved: boolean;
   ticketQrCode: string;
   theftLocked: boolean;
   requiresSmartPassQr: boolean;
@@ -171,8 +171,10 @@ interface PartnerStateValue {
   confirmVehicleExitedLive: (
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ) => Promise<{ ok: boolean; message: string }>;
-  saveEvidence: (id: string) => void;
+  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
+  listEvidenceLive: (scope: EvidenceScope, sessionId: string) => Promise<EvidenceResult<EvidenceMeta[]>>;
+  readEvidenceLive: (scope: EvidenceScope, sessionId: string, imageId: string) => Promise<EvidenceResult<Blob>>;
+  uploadEvidenceLive: (scope: EvidenceScope, sessionId: string, direction: EvidenceDirection, photo: Blob, requestId: string) => Promise<EvidenceResult<EvidenceMeta>>;
   updateLotOperatingMode: (lotId: string, mode: PartnerLot["mode"]) => void;
   updateCapabilitiesLive: (payload: {
     operatingMode: PartnerLot["mode"];
@@ -276,6 +278,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   const [liveDevices, setLiveDevices] = useState<LivePartnerDevicesOverview | null>(null);
   const [liveSupportTickets, setLiveSupportTickets] = useState<LivePartnerSupportTicket[]>([]);
   const [offlineMode, setOfflineMode] = useState<boolean>(false);
+  const offlineModeRef=useRef(offlineMode);offlineModeRef.current=offlineMode;
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
 
   const clearLotDetails = useCallback(() => {
@@ -440,7 +443,6 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
           entryTime: formatShortVnTime(s.entryAt),
           fee: s.totalFee,
           state: mapApiSessionState(s.status),
-          evidenceSaved: Boolean(s.parkingNote),
           ticketQrCode: s.ticketQrCode ?? `SP-TKT-${s.id.slice(0, 6).toUpperCase()}`,
           theftLocked: Boolean(s.theftLocked),
           requiresSmartPassQr: Boolean(s.requiresSmartPassQr),
@@ -780,7 +782,6 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
         entryTime: "Hôm nay • Vừa vào",
         fee: vehicleType === "Ô tô con" ? 30000 : 10000,
         state: "ACTIVE",
-        evidenceSaved: false,
         ticketQrCode: `SP-TKT-${Math.floor(100000 + Math.random() * 900000)}`,
         theftLocked: false,
         requiresSmartPassQr: false,
@@ -879,7 +880,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
   async function confirmVehicleExitedLive(
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ): Promise<{ ok: boolean; message: string }> {
+  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
     const res = await authedFetch<LivePartnerSession>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`,
@@ -899,6 +900,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     return {
       ok: true,
       message: `Bước 2 hoàn tất: Đã đối chiếu an ninh, xác nhận xe ${verification.exitPlate.trim().toUpperCase()} qua cổng và giải phóng sức chứa.`,
+      session: res.data,
     };
   }
 
@@ -929,9 +931,20 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  function saveEvidence(id: string) {
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, evidenceSaved: true } : s)));
-  }
+  // Evidence requests never silently refresh/replay under an identity or lot change.
+  const withEvidenceScope = useCallback(async <T,>(scope: EvidenceScope, action: (token: string) => Promise<EvidenceResult<T>>): Promise<EvidenceResult<T>> => {
+    const token=tokenRef.current, epoch=sessionEpoch.current, scopeEpoch=lotScopeEpoch.current;
+    const current=()=>!authTransition.current && !loggedOutRef.current && Boolean(tokenRef.current) && sessionEpoch.current===epoch && lotScopeEpoch.current===scopeEpoch &&
+      selectedLotRef.current===scope.lotId && currentUserRef.current?.userId===scope.operatorId &&
+      Boolean(currentUserRef.current?.grants.some(grant=>grant.lotId===scope.lotId && ["OWNER","MANAGER","GUARD"].includes(grant.role)));
+    if(offlineModeRef.current)return evidenceFailure(503,"Đang ở chế độ ngoại tuyến. Không gửi hoặc tải ảnh.");
+    if(!token || !current())return evidenceFailure(403,"Chưa xác nhận quyền, bãi xe hoặc phiên đăng nhập. Không gửi ảnh.");
+    const result=await action(token);
+    return current()&&!offlineModeRef.current?result:evidenceFailure(401,"Phạm vi phiên thay đổi. Không hiển thị kết quả ảnh của bãi hoặc tài khoản khác.");
+  },[]);
+  const listEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string)=>withEvidenceScope(scope,token=>listGateEvidence(token,scope,sessionId)),[withEvidenceScope]);
+  const readEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,imageId:string)=>withEvidenceScope(scope,token=>readGateEvidence(token,scope,sessionId,imageId)),[withEvidenceScope]);
+  const uploadEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,direction:EvidenceDirection,photo:Blob,requestId:string)=>withEvidenceScope(scope,token=>uploadGateEvidence(token,scope,sessionId,direction,photo,requestId)),[withEvidenceScope]);
 
   function updateLotOperatingMode(lotId: string, mode: PartnerLot["mode"]) {
     setLots((prev) => prev.map((l) => (l.id === lotId ? { ...l, mode } : l)));
@@ -1240,7 +1253,9 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       confirmVehicleExited,
       markSessionPaidLive,
       confirmVehicleExitedLive,
-      saveEvidence,
+      listEvidenceLive,
+      readEvidenceLive,
+      uploadEvidenceLive,
       updateLotOperatingMode,
       updateCapabilitiesLive,
       createResidentLive,
@@ -1278,6 +1293,9 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       offlineQueueCount,
       loginWithCredentials,
       logoutPartner,
+      listEvidenceLive,
+      readEvidenceLive,
+      uploadEvidenceLive,
     ]
   );
 

@@ -4,6 +4,7 @@ const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
 const REFRESH_COOKIE_NAME = "sp_refresh_partner";
 const REFRESH_COOKIE_PATH = "/api";
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+const MAX_EVIDENCE_BYTES = 512 * 1024;
 const ALLOWED_PREFIXES = ["api/v1/auth/", "api/v1/partner/", "api/v1/public/"] as const;
 
 function hasUnsafeSegment(segments: string[]): boolean {
@@ -25,6 +26,18 @@ function isAllowedPath(relPath: string): boolean {
   return ALLOWED_PREFIXES.some(
     (prefix) => relPath.startsWith(prefix) || relPath === prefix.slice(0, -1)
   );
+}
+
+// Only the three approved gate-evidence routes use image/binary handling.
+const UUID_SEGMENT = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const EVIDENCE_ROUTE = new RegExp(`^api/v1/partner/lots/${UUID_SEGMENT}/sessions/${UUID_SEGMENT}/evidence(?:/(ENTRY|EXIT)|/(${UUID_SEGMENT})/content)?$`);
+async function readLimitedBytes(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<ArrayBuffer | null> {
+  if(!stream) return new ArrayBuffer(0);
+  const reader=stream.getReader();const chunks:Uint8Array[]=[];let size=0;
+  try {
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();return null;}chunks.push(value);}
+    const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return bytes.buffer;
+  } finally {reader.releaseLock();}
 }
 
 function rewriteSetCookie(rawCookie: string): string {
@@ -60,28 +73,43 @@ async function proxyRequest(
     );
   }
 
+  const evidenceRoute = EVIDENCE_ROUTE.exec(cleanRelPath);
+  const evidence = evidenceRoute !== null;
+  const binaryUpload = Boolean(evidenceRoute?.[1]);
+  const binaryContent = Boolean(evidenceRoute?.[2]);
+  const json = (body: unknown, init: ResponseInit) => {
+    if(!evidence)return NextResponse.json(body,init);
+    const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
+    return NextResponse.json(body,{...init,headers});
+  };
+  if(evidence && ((binaryUpload && request.method!=="POST") || (!binaryUpload && request.method!=="GET"))) {
+    return json({code:"METHOD_NOT_ALLOWED"},{status:405});
+  }
+  if(binaryUpload && request.headers.get("content-type")?.trim().toLowerCase()!=="image/jpeg") {
+    return json({code:"UNSUPPORTED_MEDIA_TYPE"},{status:415});
+  }
   let baseUrl: URL;
   let targetUrl: URL;
   try {
     baseUrl = new URL(BACKEND_BASE);
     targetUrl = new URL(`/${cleanRelPath}${request.nextUrl.search}`, baseUrl);
   } catch {
-    return NextResponse.json(
+    return json(
       { code: "VALIDATION_ERROR", message: "Không thể phân giải đường dẫn đích" },
       { status: 400 }
     );
   }
 
   if (targetUrl.origin !== baseUrl.origin || targetUrl.pathname !== `/${cleanRelPath}`) {
-    return NextResponse.json(
+    return json(
       { code: "FORBIDDEN", message: "Phát hiện đường dẫn vượt phạm vi cho phép" },
       { status: 403 }
     );
   }
 
   const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader && Number(contentLengthHeader) > MAX_BODY_BYTES) {
-    return NextResponse.json(
+  if (contentLengthHeader && Number(contentLengthHeader) > (binaryUpload ? MAX_EVIDENCE_BYTES : MAX_BODY_BYTES)) {
+    return json(
       { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
       { status: 413 }
     );
@@ -92,7 +120,7 @@ async function proxyRequest(
   const stagingKey = process.env.SMARTPARK_STAGING_ACCESS_TOKEN;
   if (stagingEnabled && (!stagingKey || !/^[a-f0-9]{64}$/.test(stagingKey) ||
       targetUrl.protocol !== "https:" || baseUrl.username || baseUrl.password)) {
-    return NextResponse.json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
+    return json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
   }
   const forwardHeaders = new Headers();
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
@@ -109,11 +137,16 @@ async function proxyRequest(
   }
 
   try {
-    let body: string | undefined = undefined;
-    if (request.method !== "GET" && request.method !== "HEAD") {
+    let body: string | ArrayBuffer | undefined;
+    if (binaryUpload) {
+      const bytes=await readLimitedBytes(request.body,MAX_EVIDENCE_BYTES);
+      if(!bytes)return json({code:"PAYLOAD_TOO_LARGE"},{status:413});
+      if(!bytes.byteLength)return json({code:"VALIDATION_ERROR"},{status:400});
+      body=bytes;
+    } else if (request.method !== "GET" && request.method !== "HEAD") {
       body = await request.text();
       if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
-        return NextResponse.json(
+        return json(
           { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
           { status: 413 }
         );
@@ -125,11 +158,24 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || evidence ? { redirect: "error" as const } : {}),
     });
 
-    const respText = await upstream.text();
     const resHeaders = new Headers();
+    if(evidence)resHeaders.set("Cache-Control","no-store");
+    let responseBody: string | ArrayBuffer;
+    if(binaryContent && upstream.ok){
+      const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      const length=upstream.headers.get("content-length");
+      if(contentType!=="image/jpeg" || (length && Number(length)>MAX_EVIDENCE_BYTES))return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
+      const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
+      if(!bytes || !bytes.byteLength)return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
+      responseBody=bytes;
+    } else if(evidence){
+      const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
+      if(!bytes)return json({code:"EVIDENCE_RESPONSE_TOO_LARGE"},{status:502});
+      responseBody=new TextDecoder().decode(bytes);
+    } else responseBody=await upstream.text();
     const ct = upstream.headers.get("content-type");
     if (ct) resHeaders.set("content-type", ct);
     const etag = upstream.headers.get("etag");
@@ -142,9 +188,9 @@ async function proxyRequest(
       resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
     }
 
-    return new NextResponse(respText, { status: upstream.status, headers: resHeaders });
+    return new NextResponse(responseBody, { status: upstream.status, headers: resHeaders });
   } catch {
-    return NextResponse.json(
+    return json(
       { offline: true, message: "Dịch vụ hệ thống tạm thời chưa phản hồi" },
       { status: 503, headers: { "X-SmartPark-Backend": "offline" } }
     );

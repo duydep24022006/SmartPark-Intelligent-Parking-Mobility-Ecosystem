@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Camera, Search } from "lucide-react";
+import { Image as ImageIcon, Search } from "lucide-react";
 import { StatusBadge, formatVnd } from "@smartpark/ui";
 import type { PartnerSession } from "@/providers/PartnerContext";
 
@@ -51,14 +51,13 @@ function Plate({ s }: { s: PartnerSession }) {
 function Customer({ s }: { s: PartnerSession }) {
   return <>
     <span className="block break-words font-medium text-text-main">{s.customer}</span>
-    <span className="block text-xs text-text-secondary">{s.requiresSmartPassQr ? "SmartPark Go" : "Khách vãng lai"}{s.evidenceSaved ? " • Có ảnh" : ""}</span>
+    <span className="block text-xs text-text-secondary">{s.requiresSmartPassQr ? "SmartPark Go" : "Khách vãng lai"}</span>
   </>;
 }
 function Actions({ s, onSelect, onEvidence }: { s: PartnerSession } & Pick<Props, "onSelect" | "onEvidence">) {
-  if (s.state === "EXITED") return <span className="text-xs text-text-secondary">Phiên đã đóng</span>;
   return <div className="flex flex-wrap items-center justify-end gap-1">
-    {!s.evidenceSaved && <button type="button" onClick={() => onEvidence(s)} title="Lưu ảnh bằng chứng" aria-label={`Lưu ảnh bằng chứng ${s.plate}`} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border-strong text-text-main hover:bg-surface-bg"><Camera className="h-4 w-4" aria-hidden="true" /></button>}
-    <button type="button" onClick={() => onSelect(s)} aria-haspopup="dialog" className="min-h-11 rounded-md bg-primary-navy px-3 text-xs font-semibold text-white hover:bg-primary-navy-hover">Xử lý ra cổng</button>
+    <button type="button" onClick={() => onEvidence(s)} title="Xem ảnh vào/ra" aria-label={`Xem ảnh vào/ra ${s.plate}`} aria-haspopup="dialog" className="inline-flex min-h-11 items-center justify-center gap-1 rounded-md border border-border-strong px-2 text-xs text-text-main hover:bg-surface-bg"><ImageIcon className="h-4 w-4" aria-hidden="true"/>Ảnh</button>
+    {s.state === "EXITED" ? <span className="text-xs text-text-secondary">Phiên đã đóng</span> : <button type="button" onClick={() => onSelect(s)} aria-haspopup="dialog" className="min-h-11 rounded-md bg-primary-navy px-3 text-xs font-semibold text-white hover:bg-primary-navy-hover">Xử lý ra cổng</button>}
   </div>;
 }
 

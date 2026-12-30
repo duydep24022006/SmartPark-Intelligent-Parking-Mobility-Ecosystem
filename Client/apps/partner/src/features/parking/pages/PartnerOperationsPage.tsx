@@ -6,6 +6,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Monitor, QrCode, ShieldAlert, WifiOff, X } from "lucide-react";
 import { AlertBanner, formatVnd } from "@smartpark/ui";
+import { useGateEvidence } from "../hooks/useGateEvidence";
+import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
+import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
 import { PartnerSessionList } from "../components/PartnerSessionList";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
@@ -22,7 +25,7 @@ export default function PartnerOperationsPage() {
     setOfflineMode,
     markSessionPaidLive,
     confirmVehicleExitedLive,
-    saveEvidence,
+    currentUser, selectedLotId, role, backendConnected,
   } = usePartner();
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
@@ -39,6 +42,13 @@ export default function PartnerOperationsPage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const hasSelection = selectedSession !== null;
+  const evidence = useGateEvidence("EXIT",selectedSession?.id??"",exitPlate);
+  const viewerKey=`${currentUser?.userId??""}|${selectedLotId}|${role}|${evidence.authorized?"online":"blocked"}`;
+  const scannerAccessRef=useRef(viewerKey);scannerAccessRef.current=viewerKey;
+  const [viewer,setViewer]=useState<{key:string;id:string;plate:string}|null>(null);
+  const showViewer=evidence.authorized&&viewer?.key===viewerKey;
+  function openEvidence(session:{id:string;plate:string}){if(!evidence.authorized){setFeedback({tone:"error",text:"Chưa có quyền hoặc kết nối để xem ảnh."});return;}setViewer({key:viewerKey,id:session.id,plate:session.plate});}
+  useEffect(()=>{setViewer(null);},[viewerKey,backendConnected]);
   // Ref guards are synchronous, including asynchronous camera callbacks from older renders.
   const busyRef = useRef(false);
   const selectionRef = useRef("");
@@ -92,7 +102,7 @@ export default function PartnerOperationsPage() {
   }
 
   function canUseScanner(sessionId: string) {
-    return !busyRef.current && selectionRef.current === sessionId && scannerEpochRef.current === scannerEpoch;
+    return !busyRef.current && scannerAccessRef.current===viewerKey && selectionRef.current === sessionId && scannerEpochRef.current === scannerEpoch;
   }
 
   function beginOperation() {
@@ -127,6 +137,7 @@ export default function PartnerOperationsPage() {
 
   async function handleStep2Exit() {
     if (!selectedSession || !beginOperation()) return;
+    const captured=evidence.snapshotForCommit();
     try {
       const res = await confirmVehicleExitedLive(selectedSession.id, {
         exitPlate,
@@ -135,6 +146,7 @@ export default function PartnerOperationsPage() {
       });
       setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
       if (res.ok) {
+        evidence.afterCommit(captured,res.session);
         dialogRef.current?.close();
         resetSelection();
       }
@@ -176,12 +188,11 @@ export default function PartnerOperationsPage() {
         sessions={sessions}
         selectedSessionId={selectedSessionId}
         onSelect={(session) => selectSessionForExit(session.id, session.plate, session.ticketQrCode, session.requiresSmartPassQr)}
-        onEvidence={(session) => {
-          saveEvidence(session.id);
-          setFeedback({ tone: "success", text: `Đã lưu ảnh bằng chứng cho xe ${session.plate}.` });
-        }}
+        onEvidence={openEvidence}
       />
       {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+      <GateEvidenceUploadStatus flow={evidence} onView={openEvidence}/>
+      {showViewer&&viewer&&<SessionEvidenceDialog key={`${viewerKey}|${viewer.id}`} session={viewer} scope={{lotId:selectedLotId,operatorId:currentUser?.userId??""}} onClose={()=>setViewer(null)}/>}
 
       <dialog
         ref={dialogRef}
@@ -268,6 +279,7 @@ export default function PartnerOperationsPage() {
               </div>
 
               <LiveCameraScanner
+                key={`${viewerKey}|${selectedSession.id}`}
                 title="Camera cổng (Quét QR + Đọc biển số OCR)"
                 openButtonLabel="Mở Camera quét QR / Đọc biển số"
                 enableQrScan
@@ -295,15 +307,12 @@ export default function PartnerOperationsPage() {
                     text: `OCR đã đọc được biển số ${detectedPlate} (${confidence}%) — đã tự điền vào ô biển số cổng ra!`,
                   });
                 }}
-                onSnapshot={() => {
+                onSnapshot={(dataUrl) => {
                   if (!canUseScanner(selectedSession.id)) return;
-                  saveEvidence(selectedSession.id);
-                  setFeedback({
-                    tone: "success",
-                    text: `Đã chụp ảnh bằng chứng từ camera cho xe ${selectedSession.plate}.`,
-                  });
+                  void evidence.capture(dataUrl);
                 }}
               />
+              <GateEvidenceDraftPanel flow={evidence} busy={busy}/>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 min-[1280px]:col-span-5">
