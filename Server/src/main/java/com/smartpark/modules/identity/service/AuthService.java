@@ -6,6 +6,7 @@ import com.smartpark.common.domain.PortalType;
 import com.smartpark.common.security.JwtService;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TokenHasher;
+import com.smartpark.common.security.TotpService;
 import com.smartpark.config.SandboxSecurityProperties;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.identity.dto.AuthDtos;
@@ -48,6 +49,7 @@ public class AuthService {
     private final AuditService auditService;
     private final Clock clock;
     private final boolean sandboxStaticTwoFaAllowed;
+    private final TotpService totpService;
 
     public AuthService(UserRepository userRepository,
                        UserRoleRepository userRoleRepository,
@@ -57,7 +59,20 @@ public class AuthService {
                        AuditService auditService,
                        Clock clock) {
         this(userRepository, userRoleRepository, authSessionRepository, passwordEncoder, jwtService, auditService, clock,
-                new SandboxSecurityProperties(true, false), null);
+                new SandboxSecurityProperties(true, false), null, new TotpService(""));
+    }
+
+    public AuthService(UserRepository userRepository,
+                       UserRoleRepository userRoleRepository,
+                       AuthSessionRepository authSessionRepository,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       AuditService auditService,
+                       Clock clock,
+                       SandboxSecurityProperties sandboxProperties,
+                       Environment environment) {
+        this(userRepository, userRoleRepository, authSessionRepository, passwordEncoder, jwtService, auditService, clock,
+                sandboxProperties, environment, new TotpService(""));
     }
 
     @Autowired
@@ -69,7 +84,8 @@ public class AuthService {
                        AuditService auditService,
                        Clock clock,
                        SandboxSecurityProperties sandboxProperties,
-                       Environment environment) {
+                       Environment environment,
+                       TotpService totpService) {
         this.userRepository = userRepository;
         this.userRoleRepository = userRoleRepository;
         this.authSessionRepository = authSessionRepository;
@@ -78,6 +94,7 @@ public class AuthService {
         this.auditService = auditService;
         this.clock = clock;
         this.sandboxStaticTwoFaAllowed = sandboxProperties != null && sandboxProperties.isSandboxAllowed(environment);
+        this.totpService = totpService != null ? totpService : new TotpService("");
     }
 
     public record LoginResult(AuthDtos.AuthTokenResponse response, String rawRefreshToken) {
@@ -114,19 +131,26 @@ public class AuthService {
             throw new ApiException(ErrorCode.FORBIDDEN, "Tài khoản không có quyền truy cập cổng " + request.portal().name());
         }
 
-        // SRS FR-M1-06 / BE-03: Control portal requires 2FA; invalid TOTP attempts count toward 5-attempt lockout
-        // TODO(SEC-2FA-PROD): Replace sandbox static BCrypt 2FA check with RFC 6238 dynamic TOTP (AES-GCM secret + +-30s window + replay guard) for production.
+        // SRS FR-M1-06 / BE-03: Control portal requires 2FA; invalid TOTP attempts count toward 5-attempt lockout.
+        // Production enforces dynamic RFC 6238 TOTP (AES-256-GCM encrypted secret + +-30s skew + replay guard).
+        // Legacy static BCrypt 2FA hashes are strictly restricted to non-production dev/test sandboxes.
         if (request.portal() == PortalType.CONTROL) {
-            if (!sandboxStaticTwoFaAllowed) {
-                throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Môi trường production yêu cầu xác thực TOTP động chuẩn RFC 6238");
-            }
-            if (!user.isTwoFaEnabled() || user.getTwoFaSecretHash() == null) {
+            if (!user.isTwoFaEnabled() || user.getTwoFaSecretHash() == null || user.getTwoFaSecretHash().isBlank()) {
                 throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Tài khoản quản trị bắt buộc kích hoạt xác thực 2 bước (2FA)");
             }
             if (request.totpCode() == null || request.totpCode().isBlank()) {
                 throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Mã xác thực 2FA không hợp lệ hoặc bị thiếu");
             }
-            if (!passwordEncoder.matches(request.totpCode().trim(), user.getTwoFaSecretHash())) {
+            boolean totpValid;
+            if (totpService.isEncryptedTotpSecret(user.getTwoFaSecretHash())) {
+                totpValid = totpService.verifyCode(user.getId(), user.getTwoFaSecretHash(), request.totpCode().trim(), now);
+            } else {
+                if (!sandboxStaticTwoFaAllowed) {
+                    throw new ApiException(ErrorCode.TWO_FA_REQUIRED, "Môi trường production yêu cầu xác thực TOTP động chuẩn RFC 6238");
+                }
+                totpValid = passwordEncoder.matches(request.totpCode().trim(), user.getTwoFaSecretHash());
+            }
+            if (!totpValid) {
                 user.recordFailedLogin(now, MAX_FAILED_LOGIN_ATTEMPTS, LOCKOUT_MINUTES);
                 userRepository.save(user);
                 auditService.record(user.getId(), null, "AUTH_LOGIN_FAILED", "USER", user.getId(),

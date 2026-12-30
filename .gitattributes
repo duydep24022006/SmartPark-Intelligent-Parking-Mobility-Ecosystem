@@ -1,0 +1,6 @@
+# SmartPark V4.2 — Cross-platform Git line-ending normalization
+* text=auto
+mvnw text eol=lf
+*.sh text eol=lf
+mvnw.cmd text eol=crlf
+*.bat text eol=crlf

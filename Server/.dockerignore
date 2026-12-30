@@ -1,0 +1,11 @@
+# Exclude build outputs, local secrets, IDE configs, and non-runtime files from Docker context
+target/
+.git/
+.gitignore
+.env
+.env.*
+*.log
+.idea/
+.vscode/
+docker-compose.yml
+README.md

@@ -21,8 +21,22 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: Verify Maven Wrapper LF line endings
+        run: |
+          if grep -q $'\r' mvnw; then
+            echo "ERROR: Server/mvnw contains CRLF line endings"
+            exit 1
+          fi
       - name: Run Maven Verify & Full Test Suite
         run: chmod +x mvnw && ./mvnw -B test
+
+  backend-docker-check:
+    name: Backend Docker Image Build Check (Java 21 Alpine)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build SmartPark Server Docker image
+        run: docker build -t smartpark-server:ci Server
 
   frontend-quality-gates:
     name: Frontend Monorepo Typecheck, Lint & Build (Control, Partner, Go)

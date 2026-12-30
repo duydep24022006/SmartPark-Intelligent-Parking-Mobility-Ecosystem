@@ -1,0 +1,48 @@
+# SmartPark V4.2 — Production Cloud Profile (Render Free 512MB + Neon PostgreSQL)
+spring:
+  autoconfigure:
+    exclude:
+      # Redis dependency is retained in pom.xml for future horizontal scaling;
+      # exclude auto-configuration on single-instance free-tier deployments without Redis.
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+  datasource:
+    hikari:
+      # Sized for Render 512MB RAM and Neon Free Tier auto-suspend (scale-to-zero after 5 min idle)
+      maximum-pool-size: ${HIKARI_MAX_POOL_SIZE:5}
+      minimum-idle: ${HIKARI_MIN_IDLE:0}
+      idle-timeout: 120000
+      max-lifetime: 600000
+      keepalive-time: 0
+      connection-timeout: 20000
+
+server:
+  forward-headers-strategy: framework
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:30}
+      min-spare: ${TOMCAT_MIN_SPARE_THREADS:4}
+
+management:
+  health:
+    redis:
+      enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+smartpark:
+  security:
+    sandbox:
+      enabled: false
+      swagger-enabled: false
+    jwt:
+      refresh-cookie-secure: true
+    cors:
+      # Fail-closed in production: no localhost origins allowed; must be set via SMARTPARK_CORS_ALLOWED_ORIGINS
+      allowed-origins: ${SMARTPARK_CORS_ALLOWED_ORIGINS:}
+  seed:
+    enabled: false
