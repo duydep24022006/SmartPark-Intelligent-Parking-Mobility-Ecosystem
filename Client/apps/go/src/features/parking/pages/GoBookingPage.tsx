@@ -7,6 +7,7 @@ import { AlertBanner } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
 import { BookingArrivalCard } from "../components/BookingArrivalCard";
+import { BookingDeadlineReminder, confirmedHoldDeadline } from "../components/BookingDeadlineReminder";
 
 function GoBookingContent() {
   const searchParams = useSearchParams();
@@ -51,9 +52,13 @@ function GoBookingContent() {
     function tick() {
       const time = Date.now();
       setNow(time);
-      const due = active.filter((r) => Date.parse(r.holdUntil) <= time && !refreshed.current.has(r.id));
+      const due = active.flatMap((r) => {
+        const hold = confirmedHoldDeadline(r);
+        const key = `${r.id}:${hold}`;
+        return hold !== null && hold <= time && !refreshed.current.has(key) ? [key] : [];
+      });
       if (due.length) {
-        due.forEach((r) => refreshed.current.add(r.id));
+        due.forEach((key) => refreshed.current.add(key));
         void refreshExtrasLive();
       }
     }
@@ -106,6 +111,8 @@ function GoBookingContent() {
           {result.text}
         </AlertBanner>
       ) : null}
+
+      <BookingDeadlineReminder reservations={hasDashboard ? reservations : []} now={now} />
 
       <form
         onSubmit={handleBook}
