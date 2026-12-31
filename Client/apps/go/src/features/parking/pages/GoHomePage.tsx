@@ -135,7 +135,7 @@ export default function GoHomePage() {
               Chi tiết &amp; Vị trí
             </Link>
             <Link
-              href="/payment"
+              href={sessionPaid ? `/receipt?sessionId=${encodeURIComponent(activeSession.id)}` : "/payment"}
               className="flex min-h-[48px] items-center justify-center rounded-lg bg-action-blue font-label text-label-sm text-on-action-blue"
             >
               {sessionPaid ? "Xem biên nhận" : "Thanh toán"}
