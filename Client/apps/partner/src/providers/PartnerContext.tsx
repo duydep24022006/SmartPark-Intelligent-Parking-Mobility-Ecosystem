@@ -1,5 +1,7 @@
 "use client";
 
+import { sendTariffRequest, type TariffScope, type TariffAction } from "@/features/tariff/api/partner-tariff-api";
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   computeAvailableCapacity,
@@ -121,6 +123,7 @@ interface PartnerStateValue {
   liveSupportTickets: LivePartnerSupportTicket[];
   loadState: PartnerLoadState;
   reloadCurrentLot: () => Promise<void>;
+  tariffRequestLive: (scope: TariffScope, action: TariffAction) => Promise<ApiResult<unknown>>;
   offlineMode: boolean;
   setOfflineMode: (v: boolean) => void;
   offlineQueueCount: number;
@@ -950,6 +953,22 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     };
   }
 
+  // Pricing commands are scoped to a confirmed lot and owner/manager. Never replay a
+  // mutation after an expired session, a scope change, or an unknown network result.
+  const tariffRequestLive = useCallback(async (scope: TariffScope, action: TariffAction): Promise<ApiResult<unknown>> => {
+    const token = tokenRef.current, epoch = sessionEpoch.current, scopeEpoch = lotScopeEpoch.current;
+    const current = () => !authTransition.current && !loggedOutRef.current && Boolean(tokenRef.current) &&
+      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
+      selectedLotRef.current === scope.lotId && currentUserRef.current?.userId === scope.operatorId &&
+      lotLoadStatusRef.current === "ready" &&
+      (scope.role === "OWNER" || scope.role === "MANAGER") &&
+      Boolean(currentUserRef.current?.grants.some(g => g.lotId === scope.lotId && g.role === scope.role));
+    if (offlineModeRef.current) return { ok:false, status:503, errorMessage:"Không thể thao tác biểu phí khi ngoại tuyến." };
+    if (!token || !current()) return { ok:false, status:403, errorMessage:"Chưa xác nhận quyền quản lý biểu phí." };
+    const result = await sendTariffRequest(token, scope, action);
+    return current() && !offlineModeRef.current ? result : { ok:false, status:401, errorMessage:"Phạm vi phiên đã thay đổi." };
+  }, []);
+
   // Evidence requests never silently refresh/replay under an identity or lot change.
   const withEvidenceScope = useCallback(async <T,>(scope: EvidenceScope, action: (token: string) => Promise<EvidenceResult<T>>): Promise<EvidenceResult<T>> => {
     const token=tokenRef.current, epoch=sessionEpoch.current, scopeEpoch=lotScopeEpoch.current;
@@ -1264,6 +1283,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       liveSupportTickets,
       loadState,
       reloadCurrentLot,
+      tariffRequestLive,
       offlineMode,
       setOfflineMode,
       offlineQueueCount,
@@ -1314,6 +1334,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       liveSupportTickets,
       loadState,
       reloadCurrentLot,
+      tariffRequestLive,
       offlineMode,
       offlineQueueCount,
       loginWithCredentials,

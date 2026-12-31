@@ -34,6 +34,7 @@ const PARTNER_NAV = [
   { href: "/services", label: "5. Dịch vụ và kinh doanh", breadcrumb: "Dịch vụ & kinh doanh", icon: Sparkles },
   { href: "/staff", label: "6. Nhân sự và ca trực", breadcrumb: "Nhân sự & ca trực", icon: UsersRound },
   { href: "/settings", label: "7. Thiết lập bãi", breadcrumb: "Thiết lập bãi", icon: Settings },
+  { href: "/tariffs", label: "Biểu phí & lịch sử giá", breadcrumb: "Biểu phí", icon: Banknote },
   { href: "/devices", label: "8. Thiết bị và bảo mật", breadcrumb: "Thiết bị & bảo mật", icon: Cctv },
   { href: "/support", label: "9. Hỗ trợ", breadcrumb: "Hỗ trợ", icon: LifeBuoy },
 ];
@@ -88,9 +89,12 @@ export function PartnerShell({
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
   const moreDialog = useRef<HTMLDialogElement>(null);
+  const tariffNavAllowed = backendConnected && !offlineMode && loadState.lots === "ready" &&
+    Boolean(selectedLotId && currentLot.id === selectedLotId && currentUser?.grants.some(g =>
+      g.lotId === selectedLotId && g.role === role && (g.role === "OWNER" || g.role === "MANAGER")));
   const moreItems = PARTNER_NAV.filter(item =>
     !MOBILE_BOTTOM_NAV.some(primary => primary.href === item.href) &&
-    (item.href !== "/settings" || role !== "GUARD")
+    (item.href !== "/settings" || role !== "GUARD") && (item.href !== "/tariffs" || tariffNavAllowed)
   );
   const closeMore = useCallback(() => {
     if (moreDialog.current?.open) {
@@ -168,7 +172,7 @@ export function PartnerShell({
           aria-label="Điều hướng SmartPark Partner"
           className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-4"
         >
-          {PARTNER_NAV.map((item) => {
+          {PARTNER_NAV.filter(item => item.href !== "/tariffs" || tariffNavAllowed).map((item) => {
             const Icon = item.icon;
             const active = isItemActive(item.href);
             const pending = isItemPending(item.href);
