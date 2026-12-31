@@ -33,7 +33,7 @@ class BookedSettlementPrerequisitesIntegrationTest {
     static JdbcTemplate jdbc;
     static final Instant QUOTE=Instant.parse("2026-12-30T02:00:00Z"), ENTRY=QUOTE.minusSeconds(3600);
     UUID lot,other,driver,guard,foreign,vehicle,reservation,gate,tariff,session,wallet;
-    BookedInitialSettlementService settlements; BookedCompletePriceClaimService claims; BookedPaymentPinVerifier pins; BCryptPasswordEncoder bcrypt;
+    BookedLateDifferentialPreviewService latePreview; BookedInitialSettlementService settlements; BookedCompletePriceClaimService claims; BookedPaymentPinVerifier pins; BCryptPasswordEncoder bcrypt;
     BookedBaseQuoteService service; TransactionTemplate tx; AtomicReference<Instant> time;
     @BeforeAll static void start()throws Exception{pg=EmbeddedPostgres.builder().start();ds=pg.getPostgresDatabase();
         Flyway.configure().dataSource(ds).load().migrate();jdbc=new JdbcTemplate(ds);}
@@ -70,6 +70,7 @@ class BookedSettlementPrerequisitesIntegrationTest {
         claims=new BookedCompletePriceClaimService(jdbc,auth,eligible,service);
         bcrypt=new BCryptPasswordEncoder(10);pins=new BookedPaymentPinVerifier(jdbc,manager,auth,bcrypt,clock);
         settlements=new BookedInitialSettlementService(jdbc,manager,auth,claims,pins,clock);
+        latePreview=new BookedLateDifferentialPreviewService(jdbc,manager,auth,catalog,new ParkingTariffQuoteService(catalog),clock);
         principal(driver,RoleName.DRIVER,null);
     }
     void principal(UUID user,RoleName role,UUID scope){
@@ -275,5 +276,107 @@ class BookedSettlementPrerequisitesIntegrationTest {
             }finally{writer.rollback();}
         }finally{jdbc.execute("ALTER DATABASE postgres RESET lock_timeout");}
         assertThat(failures()).isZero();assertThat(warnings()).isZero();unclaimed(q.id());
+    }
+    BookedInitialSettlementService.Receipt paidReceipt(){configurePin();var q=issue();return settlements.settleWalletPin(session,q.id(),UUID.randomUUID(),"528419".toCharArray()).receipt();}
+    void assertNoAdditionalPayment(BookedInitialSettlementService.Receipt receipt){
+        assertThat(count("SELECT count(*) FROM payments WHERE session_id=?",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM booked_initial_settlements WHERE session_id=?",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM booked_base_quotes WHERE session_id=?",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM wallet_transactions WHERE payment_id=?",receipt.paymentId())).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM outbox_events WHERE event_key=?",receipt.id())).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM audit_logs WHERE entity_id=? AND action='BOOKED_WALLET_PAID'",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND status='PAID' AND pricing_status='FINALIZED' AND total_fee=? AND paid_at IS NOT NULL AND exit_at IS NULL",session,receipt.amountVnd())).isEqualTo(1);
+    }
+    @Test void latePreviewUsesArchivedPinAndClockWithInclusiveGraceAndNoWrites(){
+        var receipt=paidReceipt();assertThat(receipt.amountVnd()).isEqualTo(2468);
+        jdbc.update("UPDATE tariffs SET status='ARCHIVED',effective_to=? WHERE id=?",Timestamp.from(QUOTE.plusSeconds(1)),tariff);
+        UUID newTariff=UUID.randomUUID();jdbc.update("INSERT INTO tariffs(id,lot_id,vehicle_type,version,status,effective_from) VALUES(?,?,'CAR',2,'PUBLISHED',?)",newTariff,lot,Timestamp.from(QUOTE.plusSeconds(1)));
+        jdbc.update("INSERT INTO tariff_rules(tariff_id,rule_type,block_minutes,price) VALUES(?,'ELAPSED_BLOCK',30,9999)",newTariff);
+        Instant boundary=QUOTE.plusSeconds(600);time.set(boundary);var at=latePreview.previewForGo(session);
+        assertThat(at.receiptId()).isEqualTo(receipt.id());assertThat(at.tariffId()).isEqualTo(tariff);assertThat(at.tariffVersion()).isEqualTo(1);
+        assertThat(at.paidThroughAt()).isEqualTo(QUOTE);assertThat(at.graceUntil()).isEqualTo(boundary);assertThat(at.asOf()).isEqualTo(boundary);
+        assertThat(at.withinGrace()).isTrue();assertThat(at.recomputedBaseVnd()).isEqualTo(3702);assertThat(at.additionalBaseVnd()).isZero();
+        time.set(boundary.plusNanos(1000));var late=latePreview.previewForGo(session);assertThat(late.withinGrace()).isFalse();
+        assertThat(late.asOf()).isEqualTo(boundary.plusNanos(1000));assertThat(late.confirmedPaidBaseVnd()).isEqualTo(2468);assertThat(late.additionalBaseVnd()).isEqualTo(1234);
+        assertThat(late.paymentAuthorized()).isFalse();assertThat(late.exitAuthorized()).isFalse();
+        assertNoAdditionalPayment(receipt);assertThat(jdbc.queryForObject("SELECT main_balance FROM wallets WHERE id=?",Long.class,wallet)).isEqualTo(97532L);
+    }
+    @Test void latePreviewRejectsForeignRevokedAndMalformedClaimPinPaymentLedger(){
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));
+        principal(foreign,RoleName.DRIVER,null);reject(()->latePreview.previewForGo(session),ErrorCode.NOT_FOUND);
+        principal(guard,RoleName.GUARD,lot);reject(()->latePreview.previewForGo(session),ErrorCode.FORBIDDEN);
+        principal(driver,RoleName.DRIVER,null);jdbc.update("UPDATE user_roles SET status='REVOKED' WHERE user_id=?",driver);reject(()->latePreview.previewForGo(session),ErrorCode.FORBIDDEN);
+        jdbc.update("UPDATE user_roles SET status='ACTIVE' WHERE user_id=?",driver);
+        UUID key=jdbc.queryForObject("SELECT claim_key FROM booked_base_quotes WHERE id=?",UUID.class,receipt.quoteId());
+        jdbc.update("UPDATE booked_base_quotes SET claim_key=? WHERE id=?",UUID.randomUUID(),receipt.quoteId());reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE booked_base_quotes SET claim_key=? WHERE id=?",key,receipt.quoteId());
+        jdbc.update("UPDATE tariff_rules SET price=7777 WHERE tariff_id=?",tariff);reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE tariff_rules SET price=1234 WHERE tariff_id=?",tariff);
+        jdbc.update("UPDATE payments SET amount=2469 WHERE id=?",receipt.paymentId());reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE payments SET amount=2468 WHERE id=?",receipt.paymentId());assertThat(latePreview.previewForGo(session).additionalBaseVnd()).isEqualTo(1234);
+        // Append-only ledger cannot be rewritten; an unexpected additional row instead proves denial.
+        jdbc.update("INSERT INTO wallet_transactions(wallet_id,payment_id,balance_type,type,delta,balance_after,entry_key) VALUES(?,?,'MAIN','PARKING_FEE',-1,97531,?)",wallet,receipt.paymentId(),"synthetic-extra-"+UUID.randomUUID());
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertThat(count("SELECT count(*) FROM payments WHERE session_id=?",session)).isEqualTo(1);
+    }
+    @Test void latePreviewRejectsDisputeRefundAndDuplicatePayment(){
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));
+        jdbc.update("UPDATE payments SET status='DISPUTED' WHERE id=?",receipt.paymentId());reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE payments SET status='PAID' WHERE id=?",receipt.paymentId());
+        UUID duplicate=UUID.randomUUID();jdbc.update("INSERT INTO payments(id,lot_id,user_id,session_id,purpose,amount,provider,auth_method,status,idempotency_key) VALUES(?,?,?,?,'PARKING_FEE',1,'WALLET','PIN','PAID',?)",duplicate,lot,driver,session,duplicate.toString());
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);jdbc.update("DELETE FROM payments WHERE id=?",duplicate);
+        jdbc.update("INSERT INTO refunds(payment_id,amount,method,reason,requested_by,request_key) VALUES(?,1,'WALLET','Synthetic dispute proof',?,?)",receipt.paymentId(),driver,UUID.randomUUID());
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewRejectsNewRelevantBenefitAndUncertainPolicyButNotOtherLot(){
+        var receipt=paidReceipt();Instant asOf=QUOTE.plusSeconds(601);time.set(asOf);
+        UUID unrelated=UUID.randomUUID();jdbc.update("INSERT INTO promotions(id,lot_id,scope,title,code,discount_type,discount_value,valid_from,valid_until) VALUES(?,?,'LOT','Synthetic other lot',?,'FIXED_VND',100,?,?)",unrelated,other,unrelated.toString(),Timestamp.from(asOf),Timestamp.from(asOf.plusSeconds(300)));
+        assertThat(latePreview.previewForGo(session).additionalBaseVnd()).isEqualTo(1234);
+        UUID promo=UUID.randomUUID();jdbc.update("INSERT INTO promotions(id,lot_id,scope,title,code,discount_type,discount_value,valid_from,valid_until) VALUES(?,?,'LOT','Synthetic exact current benefit',?,'FIXED_VND',100,?,?)",promo,lot,promo.toString(),Timestamp.from(asOf),Timestamp.from(asOf.plusSeconds(300)));
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE promotions SET active=false WHERE id=?",promo);assertThat(latePreview.previewForGo(session).additionalBaseVnd()).isEqualTo(1234);
+        jdbc.update("UPDATE lots SET booked_pricing_policy='UNKNOWN',booked_pricing_policy_version=2,booked_pricing_policy_at=? WHERE id=?",Timestamp.from(asOf),lot);
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewRejectsPendingAndNoChargeWithoutInventingGrace(){
+        var q=issue();reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        jdbc.update("UPDATE tariff_rules SET price=0 WHERE tariff_id=?",tariff);var zero=issue();
+        var receipt=settlements.finalizeNoCharge(session,zero.id(),UUID.randomUUID()).receipt();assertThat(receipt.graceUntil()).isNull();
+        time.set(QUOTE.plusSeconds(601));reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        assertThat(count("SELECT count(*) FROM payments WHERE session_id=?",session)).isZero();assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND status='ACTIVE' AND exit_at IS NULL",session)).isEqualTo(1);
+    }
+    @Test void latePreviewRejectsUnsafeAmountAndClockBeforeConfirmedPayment(){
+        long rate=TariffNumericLimits.MAX_SAFE_VND/2;
+        jdbc.update("UPDATE tariff_rules SET price=? WHERE tariff_id=?",rate,tariff);jdbc.update("UPDATE wallets SET main_balance=? WHERE id=?",Long.MAX_VALUE,wallet);
+        var receipt=paidReceipt();assertThat(receipt.amountVnd()).isEqualTo(rate*2);
+        time.set(QUOTE.minusNanos(1000));reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);
+        time.set(QUOTE.plusSeconds(601));reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewRejectsOrphanExactReceiptBonusNamespace(){
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));assertThat(latePreview.previewForGo(session).additionalBaseVnd()).isEqualTo(1234);
+        jdbc.update("INSERT INTO wallet_transactions(wallet_id,balance_type,type,delta,balance_after,entry_key) VALUES(?,'BONUS','PARKING_FEE',-1,0,?)",wallet,"booked:"+receipt.id()+":BONUS");
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewRejectsReceiptNamespaceLinkedToDifferentPayment(){
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));UUID otherPayment=UUID.randomUUID();
+        jdbc.update("INSERT INTO payments(id,user_id,purpose,amount,provider,auth_method,status,idempotency_key) VALUES(?,?,'TOPUP',1,'WALLET','PIN','PAID',?)",otherPayment,driver,otherPayment.toString());
+        jdbc.update("INSERT INTO wallet_transactions(wallet_id,payment_id,balance_type,type,delta,balance_after,entry_key) VALUES(?,?,'BONUS','PARKING_FEE',-1,0,?)",wallet,otherPayment,"booked:"+receipt.id()+":BONUS");
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewRejectsUnknownReceiptSuffixEvenOnForeignWallet(){
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));UUID foreignWallet=UUID.randomUUID();
+        jdbc.update("INSERT INTO wallets(id,user_id,main_balance) VALUES(?,?,100)",foreignWallet,foreign);
+        jdbc.update("INSERT INTO wallet_transactions(wallet_id,balance_type,type,delta,balance_after,entry_key) VALUES(?,'MAIN','PARKING_FEE',-1,99,?)",foreignWallet,"booked:"+receipt.id()+":UNEXPECTED");
+        reject(()->latePreview.previewForGo(session),ErrorCode.VERSION_CONFLICT);assertNoAdditionalPayment(receipt);
+    }
+    @Test void latePreviewAcceptsGenuineSplitAndUnrelatedReceiptNamespaces(){
+        jdbc.update("UPDATE wallets SET bonus_balance=1000 WHERE id=?",wallet);
+        var receipt=paidReceipt();time.set(QUOTE.plusSeconds(601));
+        assertThat(count("SELECT count(*) FROM wallet_transactions WHERE payment_id=? AND entry_key IN (?,?)",receipt.paymentId(),"booked:"+receipt.id()+":MAIN","booked:"+receipt.id()+":BONUS")).isEqualTo(2);
+        jdbc.update("INSERT INTO wallet_transactions(wallet_id,balance_type,type,delta,balance_after,entry_key) VALUES(?,'MAIN','TOPUP',1,98533,?),(?,'MAIN','TOPUP',1,98534,?)",wallet,"booked:"+UUID.randomUUID()+":MAIN",wallet,"booked:"+receipt.id()+"-other:MAIN");
+        var late=latePreview.previewForGo(session);assertThat(late.confirmedPaidBaseVnd()).isEqualTo(2468);assertThat(late.additionalBaseVnd()).isEqualTo(1234);
+        assertThat(late.paymentAuthorized()).isFalse();assertThat(late.exitAuthorized()).isFalse();
+        assertThat(count("SELECT count(*) FROM payments WHERE session_id=?",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM wallet_transactions WHERE payment_id=?",receipt.paymentId())).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND status='PAID' AND exit_at IS NULL",session)).isEqualTo(1);
     }
 }

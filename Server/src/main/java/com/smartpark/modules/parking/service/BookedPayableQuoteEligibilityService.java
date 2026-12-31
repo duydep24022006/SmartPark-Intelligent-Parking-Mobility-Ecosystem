@@ -121,41 +121,49 @@ public final class BookedPayableQuoteEligibilityService {
                 SELECT EXISTS(SELECT 1 FROM wallet_transactions wt JOIN wallets w ON w.id=wt.wallet_id WHERE w.user_id=?
                     AND (wt.entry_key LIKE ? OR wt.entry_key LIKE ?))
                 """,c.user(),"go-pay-"+c.session()+"-%","pay-session-"+c.session()+"-%"))return Reason.PRIOR_PAYMENT;
+        return modeledBenefitConflict(jdbc,c.session(),c.lot(),c.user(),c.vehicle(),c.plate(),c.vehicleType(),c.entry(),c.expires());
+    }
+
+    /** Same conservative modeled-rights predicates for initial and late read snapshots.
+     * Prior-payment and session-component checks remain separate and unchanged. */
+    static Reason modeledBenefitConflict(JdbcTemplate jdbc,UUID session,UUID lot,UUID user,UUID vehicle,String plate,
+                                         String vehicleType,Instant entry,Instant endExclusive){
         // Ambiguous status/partial rights are unsupported, not silently ignored.
         // Evaluate overlaps from entry through validity of the quote, plus all
         // attached redemptions. Never decide an unsupported benefit's value.
-        if(exists("""
+        if(exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM monthly_passes m LEFT JOIN vehicles v ON v.id=m.vehicle_id
                     LEFT JOIN resident_vehicle_links rvl ON rvl.id=m.resident_vehicle_link_id
                     WHERE m.lot_id=? AND m.valid_from<? AND m.valid_until>?
                       AND (m.user_id=? OR m.vehicle_id=? OR v.plate_normalized=? OR rvl.plate_normalized=?
                            OR (m.user_id IS NULL AND m.vehicle_id IS NULL)))
-                """,c.lot(),Timestamp.from(c.expires()),Timestamp.from(c.entry()),c.user(),c.vehicle(),c.plate(),c.plate()))return Reason.MONTHLY_PASS;
-        if(exists("SELECT EXISTS(SELECT 1 FROM combo_redemptions WHERE session_id=?)",c.session())||exists("""
+                """,lot,Timestamp.from(endExclusive),Timestamp.from(entry),user,vehicle,plate,plate))return Reason.MONTHLY_PASS;
+        if(exists(jdbc,"SELECT EXISTS(SELECT 1 FROM combo_redemptions WHERE session_id=?)",session)||exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM user_combos u JOIN combo_plans p ON p.id=u.plan_id
                     WHERE u.user_id=? AND (p.lot_id IS NULL OR p.lot_id=?) AND p.vehicle_type=? AND u.remaining_turns>0 AND u.expires_at>?)
-                """,c.user(),c.lot(),c.vehicleType(),Timestamp.from(c.entry())))return Reason.COMBO;
-        if(exists("SELECT EXISTS(SELECT 1 FROM parking_addons WHERE session_id=?)",c.session()))return Reason.ADDON;
-        if(exists("SELECT EXISTS(SELECT 1 FROM promotion_redemptions WHERE session_id=?)",c.session())||exists("""
+                """,user,lot,vehicleType,Timestamp.from(entry)))return Reason.COMBO;
+        if(exists(jdbc,"SELECT EXISTS(SELECT 1 FROM parking_addons WHERE session_id=?)",session))return Reason.ADDON;
+        if(exists(jdbc,"SELECT EXISTS(SELECT 1 FROM promotion_redemptions WHERE session_id=?)",session)||exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM promotions p WHERE (p.scope='PLATFORM' OR p.lot_id=?) AND p.active AND p.valid_from<? AND p.valid_until>?)
-                """,c.lot(),Timestamp.from(c.expires()),Timestamp.from(c.entry()))||exists("""
+                """,lot,Timestamp.from(endExclusive),Timestamp.from(entry))||exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM user_vouchers v JOIN promotions p ON p.id=v.promotion_id
                   WHERE v.user_id=? AND (p.scope='PLATFORM' OR p.lot_id=?) AND v.expires_at>?)
-                """,c.user(),c.lot(),Timestamp.from(c.entry())))return Reason.PROMOTION_OR_VOUCHER;
+                """,user,lot,Timestamp.from(entry)))return Reason.PROMOTION_OR_VOUCHER;
         // Existing resident/visitor/corporate links require their own verified
         // effective-date/benefit precedence, so reject potentially relevant links.
-        if(exists("""
+        if(exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM resident_profiles p WHERE p.lot_id=? AND p.user_id=?) OR
                        EXISTS(SELECT 1 FROM resident_vehicle_links r WHERE r.lot_id=? AND (r.vehicle_id=? OR r.plate_normalized=?)) OR
                        EXISTS(SELECT 1 FROM visitor_permissions v WHERE v.lot_id=? AND v.valid_from<? AND v.valid_until>?)
-                """,c.lot(),c.user(),c.lot(),c.vehicle(),c.plate(),c.lot(),Timestamp.from(c.expires()),Timestamp.from(c.entry())))return Reason.RESIDENT_OR_VISITOR;
-        if(exists("""
+                """,lot,user,lot,vehicle,plate,lot,Timestamp.from(endExclusive),Timestamp.from(entry)))return Reason.RESIDENT_OR_VISITOR;
+        if(exists(jdbc,"""
                 SELECT EXISTS(SELECT 1 FROM corporate_vehicles v JOIN corporate_contracts cc ON cc.id=v.contract_id
                     WHERE cc.lot_id=? AND (v.vehicle_id=? OR v.plate_normalized=?))
-                """,c.lot(),c.vehicle(),c.plate()))return Reason.CORPORATE;
+                """,lot,vehicle,plate))return Reason.CORPORATE;
         return null;
     }
-    private boolean exists(String sql,Object...args){return Boolean.TRUE.equals(jdbc.queryForObject(sql,Boolean.class,args));}
+    private boolean exists(String sql,Object...args){return exists(jdbc,sql,args);}
+    private static boolean exists(JdbcTemplate jdbc,String sql,Object...args){return Boolean.TRUE.equals(jdbc.queryForObject(sql,Boolean.class,args));}
     private void requireCurrent(Context c,UUID acceptedClaim){Instant now=now();if(c.superseded()||(c.claimKey()!=null&&!c.claimKey().equals(acceptedClaim))||now.isBefore(c.issued())||!now.isBefore(c.expires()))
         throw new ApiException(ErrorCode.VERSION_CONFLICT);}
     private static Assessment blocked(Reason reason){return new Assessment(reason,null);}
