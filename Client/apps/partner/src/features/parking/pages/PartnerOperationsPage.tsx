@@ -5,14 +5,14 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Monitor, QrCode, ShieldAlert, WifiOff, X } from "lucide-react";
-import { AlertBanner, formatVnd } from "@smartpark/ui";
+import { AlertBanner } from "@smartpark/ui";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { useGateLaneState } from "../hooks/useGateLaneState";
 import type { ExitLaneForm, GateLaneFeedback } from "../types/gate-lane-state";
 import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
 import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
 import { PartnerSessionList } from "../components/PartnerSessionList";
-import { isPartnerSessionClosed } from "../types/session-state";
+import { formatPartnerFee, hasConfirmedPricing, isPartnerSessionClosed, pendingPricingMessage } from "../types/session-state";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
@@ -25,7 +25,7 @@ const emptyExitForm: ExitLaneForm = { plate: "", selectedSessionId: "", qrToken:
 
 export default function PartnerOperationsPage() {
   const {
-    sessions, sessionsConfirmed, canActOnSession, loadState, reloadSessions,
+    sessions, sessionsConfirmed, canActOnSession, canSettleSession, loadState, reloadSessions,
     offlineMode,
     setOfflineMode,
     markSessionPaidLive,
@@ -48,6 +48,8 @@ export default function PartnerOperationsPage() {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const hasSelection = selectedSession !== null && (sessionsConfirmed || loadState.sessions === "loading" || loadState.lots === "loading");
   const selectedActionable = sessionsConfirmed && selectedSession !== null && canActOnSession(selectedSession.id);
+  const pricingPending = selectedSession?.pricingStatus === "PENDING_CALCULATION";
+  const selectedSettleReady = selectedActionable && selectedSession !== null && canSettleSession(selectedSession.id);
   const priorRequestPending = lane.state.retired.some(lock => lock.correlation === selectedSessionId);
   const evidence = useGateEvidence("EXIT",selectedSession?.id??"",exitPlate);
   const viewerKey=`${currentUser?.userId??""}|${selectedLotId}|${role}|${evidence.authorized?"online":"blocked"}`;
@@ -78,16 +80,16 @@ export default function PartnerOperationsPage() {
 
   function selectSessionForExit(sessionId: string, plate: string, ticketQr: string, requiresSmartPassQr: boolean) {
     if (isBusy() || !canActOnSession(sessionId)) return;
-    lane.selectForm({ selectedSessionId: sessionId, plate, qrToken: requiresSmartPassQr ? "" : ticketQr,
+    lane.selectForm({ selectedSessionId: sessionId, plate, qrToken: requiresSmartPassQr || !canSettleSession(sessionId) ? "" : ticketQr,
       manualOverride: false, overrideReason: "" });
   }
 
   function canUseScanner(sessionId: string) {
-    return selectedSessionId === sessionId && canActOnSession(sessionId) && lane.canUseCamera(lane.cameraTicket);
+    return selectedSessionId === sessionId && canSettleSession(sessionId) && lane.canUseCamera(lane.cameraTicket);
   }
 
   async function handleStep1Pay() {
-    if (!selectedSession || !canActOnSession(selectedSession.id)) return;
+    if (!selectedSession || !canSettleSession(selectedSession.id)) return;
     const operation = lane.beginOperation("PAY", selectedSession.id);
     if (!operation) return;
     const values = operation.form;
@@ -106,7 +108,7 @@ export default function PartnerOperationsPage() {
   }
 
   async function handleStep2Exit() {
-    if (!selectedSession || !canActOnSession(selectedSession.id)) return;
+    if (!selectedSession || !canSettleSession(selectedSession.id)) return;
     const operation = lane.beginOperation("EXIT", selectedSession.id);
     if (!operation) return;
     const values = operation.form;
@@ -190,6 +192,7 @@ export default function PartnerOperationsPage() {
       </AlertBanner>
 
         {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+        {pricingPending && <AlertBanner tone="warning">{pendingPricingMessage} <button type="button" disabled={busy} onClick={() => void reloadSessions()} className="ml-2 min-h-11 underline">Tải lại phí</button></AlertBanner>}
         {!selectedActionable ? <AlertBanner tone="warning">Đang chờ xác nhận lại phiên xe; chưa thể xử lý cổng ra.</AlertBanner> : null}
         {priorRequestPending ? <AlertBanner tone="warning">Phiên này vẫn đang chờ kết quả thao tác trước. Chưa gửi lại yêu cầu.</AlertBanner> : null}
 
@@ -229,14 +232,15 @@ export default function PartnerOperationsPage() {
                 >
                   {openSessions.filter(s => s.id === selectedSession.id || canActOnSession(s.id)).map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.plate} — {s.customer} ({s.state === "PAID_PENDING_EXIT" ? "Đã thu phí" : "Đang gửi"})
+                      {s.plate} — {s.customer} ({s.pricingStatus === "PENDING_CALCULATION" ? "Chờ tính phí" : s.state === "PAID_PENDING_EXIT" ? "Đã thu phí" : "Đang gửi"})
                     </option>
                   ))}
                 </select>
               </label>
 
               <div className="rounded-lg border border-border-default bg-surface-bg p-3 text-xs">
-                <p className="mb-2 font-semibold text-primary-navy">{selectedSession.state === "PAID_PENDING_EXIT" ? "Đã thanh toán • Chờ xe qua cổng" : "Đang gửi xe"}</p>
+                <p className="mb-2 font-semibold text-primary-navy">{pricingPending ? "Chờ tính phí" : selectedSession.state === "PAID_PENDING_EXIT" ? "Đã thanh toán • Chờ xe qua cổng" : "Đang gửi xe"}</p>
+                <p className="mb-2 font-semibold">Phí gửi xe: {formatPartnerFee(selectedSession)}</p>
                 <div className="flex justify-between">
                   <span className="text-text-secondary">Loại xác thực QR:</span>
                   <span className="font-semibold text-primary-navy">
@@ -257,7 +261,7 @@ export default function PartnerOperationsPage() {
                 </div>
               </div>
 
-              {selectedActionable ? <LiveCameraScanner
+              {selectedSettleReady ? <LiveCameraScanner
                 key={`${viewerKey}|${selectedSession.id}`}
                 title="Camera cổng (Quét QR + Đọc biển số OCR)"
                 openButtonLabel="Mở Camera quét QR / Đọc biển số"
@@ -270,7 +274,7 @@ export default function PartnerOperationsPage() {
                     setFeedback({ tone: "success", text: "Camera đã đọc được mã QR." });
                   }
                 }}
-                analysisContextKey={`${cameraRevision}|${analysisRevision}|${selectedActionable}`}
+                analysisContextKey={`${cameraRevision}|${analysisRevision}|${selectedSettleReady}`}
                 onPlateDetected={(detectedPlate) => {
                   if (!canUseScanner(selectedSession.id) || !lane.canUseAnalysis(lane.analysisTicket) || !evidence.authorized) return;
                   const normalize = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -287,7 +291,7 @@ export default function PartnerOperationsPage() {
                   void evidence.capture(dataUrl);
                 }}
               /> : null}
-              <GateEvidenceDraftPanel flow={evidence} busy={busy || !selectedActionable}/>
+              <GateEvidenceDraftPanel flow={evidence} busy={busy || !selectedSettleReady}/>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 min-[1280px]:col-span-5">
@@ -296,7 +300,7 @@ export default function PartnerOperationsPage() {
                 <input
                   type="text"
                   value={exitPlate}
-                  disabled={busy || !selectedActionable}
+                  disabled={busy || !selectedSettleReady}
                   onChange={(e) => lane.patchForm({ plate: e.target.value })}
                   placeholder="Nhập/quét lại biển số (VD: 29B1-888.99)"
                   className="min-h-[42px] rounded-md border border-border-strong px-3 font-mono text-sm uppercase"
@@ -310,7 +314,7 @@ export default function PartnerOperationsPage() {
                 </span>
                 <input
                   type="text"
-                  disabled={busy || !selectedActionable || manualOverride || selectedSession.exitQrVerified}
+                  disabled={busy || !selectedSettleReady || manualOverride || selectedSession.exitQrVerified}
                   value={selectedSession.exitQrVerified ? "ĐÃ XÁC THỰC QR" : qrToken}
                   onChange={(e) => lane.patchForm({ qrToken: e.target.value })}
                   placeholder={selectedSession.requiresSmartPassQr ? "Dán mã SP-QR-... từ SmartPark Go" : selectedSession.ticketQrCode}
@@ -323,7 +327,7 @@ export default function PartnerOperationsPage() {
                   <input
                     type="checkbox"
                     checked={manualOverride}
-                    disabled={busy || !selectedActionable}
+                    disabled={busy || !selectedSettleReady}
                     onChange={(e) => lane.patchForm({ manualOverride: e.target.checked })}
                     className="h-4 w-4 rounded border-border-strong"
                   />
@@ -333,7 +337,7 @@ export default function PartnerOperationsPage() {
                   <input
                     type="text"
                     value={overrideReason}
-                    disabled={busy || !selectedActionable}
+                    disabled={busy || !selectedSettleReady}
                     onChange={(e) => lane.patchForm({ overrideReason: e.target.value })}
                     placeholder="Nhập lý do ngoại lệ tối thiểu 10 ký tự (VD: Đã đối chiếu CCCD và giấy đăng ký xe gốc)"
                     className="mt-2 min-h-[40px] w-full rounded-md border border-warning bg-warning-bg/30 px-3 text-xs"
@@ -343,19 +347,19 @@ export default function PartnerOperationsPage() {
             </div>
 
             <div className="flex flex-col justify-end gap-2 min-[1280px]:col-span-3">
-              {selectedSession.state === "ACTIVE" && selectedSession.fee > 0 ? (
+              {pricingPending || ((selectedSession.state === "ACTIVE" || selectedSession.state === "AWAITING_PAYMENT") && hasConfirmedPricing(selectedSession) && selectedSession.fee > 0) ? (
                 <button
                   type="button"
-                  disabled={busy || !selectedActionable || priorRequestPending}
+                  disabled={busy || !selectedSettleReady || priorRequestPending}
                   onClick={handleStep1Pay}
                   className="min-h-[44px] w-full rounded-md bg-brand-yellow px-4 text-xs font-bold text-on-brand-yellow hover:opacity-90 disabled:opacity-50"
                 >
-                  {busy ? "Đang xác thực..." : `Bước 1: Xác thực & Thu phí (${formatVnd(selectedSession.fee)})`}
+                  {busy ? "Đang xác thực..." : `Bước 1: Xác thực & Thu phí (${formatPartnerFee(selectedSession)})`}
                 </button>
               ) : null}
               <button
                 type="button"
-                disabled={busy || !selectedActionable || priorRequestPending}
+                disabled={busy || !selectedSettleReady || priorRequestPending}
                 onClick={handleStep2Exit}
                 className="min-h-[44px] w-full rounded-md bg-action-blue px-4 text-xs font-bold text-white hover:bg-action-blue-hover disabled:opacity-50"
               >

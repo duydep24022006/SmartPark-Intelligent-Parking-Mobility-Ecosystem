@@ -16,14 +16,13 @@ import {
   type LivePartnerFinanceOverview,
   type LiveLotSummary,
   type LivePartnerLot,
-  type LivePartnerSession,
   type LivePartnerSupportTicket,
   type LiveResidentRoom,
   type LiveServicePlan,
   type LiveStaffMember,
   type PartnerRole,
 } from "@smartpark/ui";
-import { isPartnerSessionClosed, parsePartnerSessions, type PartnerSession } from "@/features/parking/types/session-state";
+import { hasConfirmedPricing, isPartnerSessionClosed, parsePartnerSessions, pendingPricingMessage, type PartnerSession, type PartnerSessionApi } from "@/features/parking/types/session-state";
 import { gatePresentation, parseGateWorkspace, type GateWorkspace } from "@/features/parking/types/gate-workspace";
 export type { PartnerSession } from "@/features/parking/types/session-state";
 import { verifyPartnerOtp, partnerOtpError } from "@/features/identity/partner-otp-api";
@@ -114,6 +113,7 @@ interface PartnerStateValue {
   sessions: PartnerSession[];
   sessionsConfirmed: boolean;
   canActOnSession: (id: string) => boolean;
+  canSettleSession: (id: string) => boolean;
   reloadSessions: () => Promise<void>;
   liveCapabilities: LiveCapabilitiesResponse | null;
   gateWorkspaceRevision: string;
@@ -141,17 +141,17 @@ interface PartnerStateValue {
   recordVehicleEntryLive: (
     plate: string,
     vehicleType: string
-  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   markSessionPaid: (id: string) => { ok: boolean; message: string };
   confirmVehicleExited: (id: string) => { ok: boolean; message: string };
   markSessionPaidLive: (
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ) => Promise<{ ok: boolean; message: string }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   confirmVehicleExitedLive: (
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   listEvidenceLive: (scope: EvidenceScope, sessionId: string) => Promise<EvidenceResult<EvidenceMeta[]>>;
   readEvidenceLive: (scope: EvidenceScope, sessionId: string, imageId: string) => Promise<EvidenceResult<Blob>>;
   uploadEvidenceLive: (scope: EvidenceScope, sessionId: string, direction: EvidenceDirection, photo: Blob, requestId: string) => Promise<EvidenceResult<EvidenceMeta>>;
@@ -773,6 +773,11 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     return Boolean(target && !isPartnerSessionClosed(target.state));
   }, [sessionScopeConfirmed]);
 
+  const canSettleSession = useCallback((id: string) => {
+    if (!canActOnSession(id)) return false;
+    return hasConfirmedPricing(verifiedSessionsRef.current?.rows.find(s => s.id === id));
+  }, [canActOnSession]);
+
   const reloadSessions = useCallback(async () => {
     if (lotLoadStatusRef.current !== "ready") { await reloadCurrentLot(); return; }
     const token = tokenRef.current, lotId = selectedLotRef.current, user = currentUserRef.current;
@@ -838,7 +843,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         customer: `Khách vào mới (${vehicleType})`,
         smartId: "Vãng lai",
         entryTime: "Hôm nay • Vừa vào",
-        fee: 0, // Local pending record: no confirmed fee or entry ticket.
+        pricingStatus: "PENDING_CALCULATION",
+        fee: null, // Local pending record: no confirmed fee or entry ticket.
         state: "ACTIVE",
         ticketQrCode: "",
         theftLocked: false,
@@ -857,7 +863,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   async function recordVehicleEntryLive(
     plate: string,
     vehicleType: string
-  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     const norm = plate.trim().toUpperCase();
     if (!norm) return { ok: false, message: "Vui lòng nhập biển số phương tiện." };
     const lotId = currentLot.id;
@@ -869,7 +875,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     const canSend = () => Boolean(admissionKey && gateAdmissionKey(lotId, role) === admissionKey &&
       gateEntryStatus(lotId, role) === "allowed" && backendConnected && lotLoadStatusRef.current === "ready" && !offlineModeRef.current);
     if (!canSend()) return { ok: false, message: admissionBlocked };
-    const res = await authedFetch<LivePartnerSession>(
+    const res = await authedFetch<PartnerSessionApi>(
       `/api/v1/partner/lots/${lotId}/sessions/entry`,
       { method: "POST", body: { plate: norm, vehicleType } },
       canSend
@@ -886,6 +892,11 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       }
       return { ok: false, message: res.errorMessage ?? "Không thể ghi nhận xe vào bãi." };
     }
+    const parsed = parsePartnerSessions([res.data], lotId)?.[0];
+    if (!parsed || parsed.state !== "ACTIVE") {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được dữ liệu phiên xe phản hồi. Kiểm tra danh sách trước khi thử lại." };
+    }
     await reloadCurrentLot();
     return {
       ok: true,
@@ -896,6 +907,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
 
   function markSessionPaid(id: string): { ok: boolean; message: string } {
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
     setSessions((prev) =>
@@ -905,7 +917,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
+      }, () => canSettleSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
@@ -916,11 +928,12 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   async function markSessionPaidLive(
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ): Promise<{ ok: boolean; message: string }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const confirmedRead = verifiedSessionsRef.current;
-    const res = await authedFetch<LivePartnerSession>(
+    const res = await authedFetch<PartnerSessionApi>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`,
       {
         method: "POST",
@@ -930,26 +943,34 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
       },
-      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
+      () => verifiedSessionsRef.current === confirmedRead && canSettleSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác thực cổng ra / thu phí thất bại" };
     }
+    const paid = parsePartnerSessions([res.data], currentLot.id)?.[0];
+    if (!paid || paid.id !== id || paid.state !== "PAID_PENDING_EXIT" || !hasConfirmedPricing(paid)) {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được kết quả thu phí. Kiểm tra phiên trước khi thử lại." };
+    }
     await reloadCurrentLot();
     return {
       ok: true,
-      message: `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR và thu phí cho xe ${verification.exitPlate.trim().toUpperCase()}. Tiếp tục Bước 2 để xác nhận xe qua cổng.`,
+      message: paid.fee === 0 ? `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR cho xe ${verification.exitPlate.trim().toUpperCase()}, phí 0 đồng, không phát sinh khoản thu. Tiếp tục Bước 2.` :
+        `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR và thu phí cho xe ${verification.exitPlate.trim().toUpperCase()}. Tiếp tục Bước 2 để xác nhận xe qua cổng.`,
+      session: res.data,
     };
   }
 
   async function confirmVehicleExitedLive(
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const confirmedRead = verifiedSessionsRef.current;
-    const res = await authedFetch<LivePartnerSession>(
+    const res = await authedFetch<PartnerSessionApi>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`,
       {
         method: "POST",
@@ -959,10 +980,15 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
       },
-      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
+      () => verifiedSessionsRef.current === confirmedRead && canSettleSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác nhận xe ra khỏi bãi thất bại" };
+    }
+    const exited = parsePartnerSessions([res.data], currentLot.id)?.[0];
+    if (!exited || exited.id !== id || exited.state !== "EXITED" || !hasConfirmedPricing(exited)) {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được kết quả xe ra. Kiểm tra phiên trước khi thử lại." };
     }
     await reloadCurrentLot();
     return {
@@ -974,8 +1000,10 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
 
   function confirmVehicleExited(id: string): { ok: boolean; message: string } {
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
+    if (!hasConfirmedPricing(target)) return { ok: false, message: pendingPricingMessage };
     if (target.state !== "PAID_PENDING_EXIT" && target.fee > 0) {
       return {
         ok: false,
@@ -992,7 +1020,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
+      }, () => canSettleSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
@@ -1348,6 +1376,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       sessions,
       sessionsConfirmed,
       canActOnSession,
+      canSettleSession,
       reloadSessions,
       liveCapabilities,
       readGateWorkspace,
@@ -1402,6 +1431,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       sessions,
       sessionsConfirmed,
       canActOnSession,
+      canSettleSession,
       reloadSessions,
       liveCapabilities,
       readGateWorkspace,

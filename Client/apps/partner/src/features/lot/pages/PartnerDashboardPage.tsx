@@ -7,7 +7,7 @@ import { ArrowDownCircle, ArrowUpCircle } from "lucide-react";
 import { StatusBadge, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
-import { isPartnerSessionClosed } from "@/features/parking/types/session-state";
+import { formatPartnerFee, isPartnerSessionClosed } from "@/features/parking/types/session-state";
 
 export default function PartnerDashboardPage() {
   const { currentLot, selectedLotId, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
@@ -151,7 +151,7 @@ export default function PartnerDashboardPage() {
                     <div>
                       <span className="font-mono font-semibold">{s.plate}</span> • {s.customer}
                     </div>
-                    <span className="font-mono text-action-blue tabular-nums">{formatVnd(s.fee)}</span>
+                    <span className="font-mono text-action-blue tabular-nums">{formatPartnerFee(s)}</span>
                   </div>
                 ))}
               </div>
@@ -255,11 +255,11 @@ export default function PartnerDashboardPage() {
                         {s.entryTime}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-mono-md tabular-nums text-text-main">
-                        {formatVnd(s.fee)}
+                        {formatPartnerFee(s)}
                       </td>
                       <td className="px-4 py-3">
-                        <StatusBadge tone={s.state === "PAID_PENDING_EXIT" ? "success" : "info"}>
-                          {s.state === "PAID_PENDING_EXIT" ? "Đã thanh toán (Chờ ra)" : "Đang gửi"}
+                        <StatusBadge tone={s.pricingStatus === "PENDING_CALCULATION" ? "warning" : s.state === "PAID_PENDING_EXIT" ? "success" : "info"}>
+                          {s.pricingStatus === "PENDING_CALCULATION" ? "Chờ tính phí" : s.state === "PAID_PENDING_EXIT" ? "Đã thanh toán (Chờ ra)" : "Đang gửi"}
                         </StatusBadge>
                       </td>
                     </tr>

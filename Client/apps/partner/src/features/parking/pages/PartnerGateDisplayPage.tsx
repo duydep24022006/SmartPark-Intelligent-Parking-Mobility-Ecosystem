@@ -91,16 +91,21 @@ export default function GateDisplayPage() {
   const recent = Boolean(liveEvent && !liveEvent.expired && age < GATE_DRIVER_EVENT_MS);
   const signalRecent = Boolean(liveEvent && !liveEvent.expired && age < SIMULATION_SIGNAL_MS);
   const status = recent && liveEvent ? liveEvent.status : "IDLE";
-  const copy = statusCopy[status];
+  const zeroDue = recent && liveEvent?.fee === 0 && (status === "AWAITING_PAYMENT" || status === "PAID_OPEN_BARRIER");
+  const copy = zeroDue ? (status === "PAID_OPEN_BARRIER"
+    ? { badge: "ĐÃ XÁC NHẬN — KHÔNG PHÁT SINH KHOẢN THU", title: "Đã đối chiếu phiên xe", instruction: "Phí đã xác nhận 0 ₫. Nhân viên trực cổng xác nhận việc xe ra." }
+    : { badge: "PHÍ 0 ₫ — KHÔNG PHÁT SINH KHOẢN THU", title: "Chờ đối chiếu phiên xe", instruction: "Phí đã xác nhận 0 ₫. Không quét mã thanh toán; vui lòng để nhân viên đối chiếu phiên xe." })
+    : statusCopy[status];
   const stale = Boolean(liveEvent && !recent);
   const plate = recent ? liveEvent?.plate || "—" : "—";
   const entryTime = recent ? liveEvent?.entryTime || "—" : "—";
-  const fee = recent && liveEvent && (status === "AWAITING_PAYMENT" || status === "PAID_OPEN_BARRIER") ? formatVnd(liveEvent.fee) : "—";
+  const fee = recent && liveEvent && liveEvent.fee !== null && (status === "AWAITING_PAYMENT" || status === "PAID_OPEN_BARRIER") ? formatVnd(liveEvent.fee) : "—";
   const sessionCode = recent ? liveEvent?.sessionCode || "—" : "—";
   const headline = stale ? "Sự kiện trước không còn mới" : copy.title;
   const instruction = stale ? "Chờ sự kiện mới từ trạm cổng; không sử dụng mã hoặc hướng dẫn của phiên trước." : copy.instruction;
-  const qrPayload = recent && (status === "ENTRY_WELCOME" || status === "AWAITING_PAYMENT") ? liveEvent?.qrPayload : undefined;
-  const qrCaption = qrPayload ? liveEvent?.qrCaption : undefined;
+  const qrPayload = recent && (status === "ENTRY_WELCOME" || (status === "AWAITING_PAYMENT" && typeof liveEvent?.fee === "number" && liveEvent.fee > 0)) ? liveEvent?.qrPayload : undefined;
+  const simulatedPaymentQr = Boolean(qrPayload && status === "AWAITING_PAYMENT");
+  const qrCaption = simulatedPaymentQr ? `QR mô phỏng thanh toán • ${fee}` : qrPayload ? liveEvent?.qrCaption : undefined;
   const simulatedOpen = signalRecent && liveEvent?.barrierOpen === true &&
     (status === "ENTRY_WELCOME" || status === "PAID_OPEN_BARRIER");
   const barrierLabel = simulatedOpen ? "MÔ PHỎNG BÁO MỞ" :
@@ -206,6 +211,7 @@ export default function GateDisplayPage() {
               <div className="break-all font-mono text-xs font-bold text-primary-navy">
                 {qrCaption || qrPayload}
               </div>
+              {simulatedPaymentQr && <p className="text-xs font-semibold text-text-secondary">Mã mô phỏng, không dùng để chuyển tiền thật.</p>}
             </div>
           ) : (
             <div className="flex w-full max-w-sm items-center justify-center gap-2 rounded-2xl bg-surface-bg p-5 text-sm font-semibold text-primary-navy">

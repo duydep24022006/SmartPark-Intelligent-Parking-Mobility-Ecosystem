@@ -22,7 +22,7 @@ export interface GateLivePayload {
   status: GateDisplayStatus;
   plate: string;
   entryTime: string;
-  fee: number;
+  fee: number | null;
   sessionCode: string;
   headline: string;
   instruction: string;

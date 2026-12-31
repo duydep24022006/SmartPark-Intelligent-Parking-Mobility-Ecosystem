@@ -2,9 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { Image as ImageIcon, Search } from "lucide-react";
-import { StatusBadge, formatVnd } from "@smartpark/ui";
+import { StatusBadge } from "@smartpark/ui";
 import type { PartnerLoadStatus, PartnerSession } from "@/providers/PartnerContext";
-import { isPartnerSessionClosed } from "../types/session-state";
+import { formatPartnerFee, isPartnerSessionClosed } from "../types/session-state";
 
 type Filter = "all" | "parking" | "paid" | "exited" | "cancelled";
 type Props = {
@@ -38,6 +38,7 @@ function normalizedPlate(value: string) {
 }
 
 function SessionStatus({ s }: { s: PartnerSession }) {
+  if (s.pricingStatus === "PENDING_CALCULATION" && !isPartnerSessionClosed(s.state)) return <StatusBadge tone="warning">Chờ tính phí</StatusBadge>;
   switch (s.state) {
     case "EXITED": return <StatusBadge tone="neutral">Đã ra khỏi bãi</StatusBadge>;
     case "CANCELLED": return <StatusBadge tone="neutral">Đã hủy</StatusBadge>;
@@ -65,7 +66,7 @@ function Customer({ s }: { s: PartnerSession }) {
 function Actions({ s, onSelect, onEvidence, canActOnSession }: { s: PartnerSession } & Pick<Props, "onSelect" | "onEvidence" | "canActOnSession">) {
   return <div className="flex flex-wrap items-center justify-end gap-1">
     <button type="button" onClick={() => onEvidence(s)} title="Xem ảnh vào/ra" aria-label={`Xem ảnh vào/ra ${s.plate}`} aria-haspopup="dialog" className="inline-flex min-h-11 items-center justify-center gap-1 rounded-md border border-border-strong px-2 text-xs text-text-main hover:bg-surface-bg"><ImageIcon className="h-4 w-4" aria-hidden="true"/>Ảnh</button>
-    {isPartnerSessionClosed(s.state) ? <span className="text-xs text-text-secondary">{s.state === "CANCELLED" ? "Phiên đã hủy" : "Phiên đã đóng"}</span> : <button type="button" disabled={!canActOnSession(s.id)} onClick={() => { if (canActOnSession(s.id)) onSelect(s); }} aria-haspopup="dialog" className="min-h-11 rounded-md bg-primary-navy px-3 text-xs font-semibold text-white hover:bg-primary-navy-hover disabled:opacity-50">Xử lý ra cổng</button>}
+    {isPartnerSessionClosed(s.state) ? <span className="text-xs text-text-secondary">{s.state === "CANCELLED" ? "Phiên đã hủy" : "Phiên đã đóng"}</span> : <button type="button" disabled={!canActOnSession(s.id)} onClick={() => { if (canActOnSession(s.id)) onSelect(s); }} aria-haspopup="dialog" className="min-h-11 rounded-md bg-primary-navy px-3 text-xs font-semibold text-white hover:bg-primary-navy-hover disabled:opacity-50">{s.pricingStatus === "PENDING_CALCULATION" ? "Xem chi tiết" : "Xử lý ra cổng"}</button>}
   </div>;
 }
 
@@ -123,7 +124,7 @@ export function PartnerSessionList({ sessions, selectedSessionId, loadStatus, co
             <td className="px-3 py-2 align-middle"><Plate s={s} /></td>
             <td className="px-3 py-2 align-middle"><Customer s={s} /></td>
             <td className="break-words px-3 py-2 align-middle text-xs text-text-secondary">{s.entryTime}</td>
-            <td className="break-words px-3 py-2 text-right font-mono text-sm tabular-nums">{formatVnd(s.fee)}</td>
+            <td className="break-words px-3 py-2 text-right font-mono text-sm tabular-nums">{formatPartnerFee(s)}</td>
             <td className="px-3 py-2"><SessionStatus s={s} /></td>
             <td className="px-3 py-2 text-right"><Actions s={s} onSelect={onSelect} onEvidence={onEvidence} canActOnSession={canActOnSession} /></td>
           </tr>)}</tbody>
@@ -131,7 +132,7 @@ export function PartnerSessionList({ sessions, selectedSessionId, loadStatus, co
         <ul className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 min-[1280px]:hidden">{visible.map(s => (
           <li data-session-row key={s.id} className={`min-w-0 rounded-lg border border-border-default p-3 ${selectedSessionId === s.id ? "bg-primary-tint/30" : "bg-surface"}`}>
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2"><div className="min-w-0"><Plate s={s} /></div><SessionStatus s={s} /></div>
-            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2"><div className="min-w-0 text-sm"><Customer s={s} /></div><span className="font-mono text-sm font-semibold tabular-nums">{formatVnd(s.fee)}</span></div>
+            <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2"><div className="min-w-0 text-sm"><Customer s={s} /></div><span className="font-mono text-sm font-semibold tabular-nums">{formatPartnerFee(s)}</span></div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-1"><span className="text-xs text-text-secondary">Vào: {s.entryTime}</span><Actions s={s} onSelect={onSelect} onEvidence={onEvidence} canActOnSession={canActOnSession} /></div>
           </li>
         ))}</ul>

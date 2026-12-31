@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, ExternalLink, MapPin, QrCode, Ticket, Wifi, WifiOff } from "lucide-react";
 import { AlertBanner, CapacityBar, StatusBadge, computeAvailableCapacity, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
-import { isPartnerSessionClosed, type PartnerSession } from "../types/session-state";
+import { formatPartnerFee, hasConfirmedPricing, isPartnerSessionClosed, pendingPricingMessage, type PartnerSession } from "../types/session-state";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { useGateCameraOwner, useGateLaneState } from "../hooks/useGateLaneState";
 import { normalizeEvidencePlate } from "../api/gate-evidence";
@@ -29,13 +29,13 @@ interface GateLogItem { id: string; time: string; lane: string; status: "SUCCESS
 interface IssuedTicketCard { sessionId: string; plate: string; vehicleType: string; ticketQrCode: string; entryTime: string; lotName: string }
 
 const exitFormFor = (session: PartnerSession): ExitLaneForm => ({
-  selectedSessionId: session.id, plate: session.plate, qrToken: session.requiresSmartPassQr ? "" : session.ticketQrCode,
+  selectedSessionId: session.id, plate: session.plate, qrToken: session.requiresSmartPassQr || !hasConfirmedPricing(session) ? "" : session.ticketQrCode,
   manualOverride: false, overrideReason: "",
 });
 
 export default function GateSimulatorPage() {
   const {
-    lots, selectedLotId, setSelectedLotId, currentLot, sessions, sessionsConfirmed, canActOnSession, loadState, reloadSessions,
+    lots, selectedLotId, setSelectedLotId, currentLot, sessions, sessionsConfirmed, canActOnSession, canSettleSession, loadState, reloadSessions,
     offlineMode, setOfflineMode, offlineQueueCount, recordVehicleEntryLive, markSessionPaidLive, confirmVehicleExitedLive,
     currentUser, role, backendConnected, readGateWorkspace, liveCapabilities, gateWorkspaceRevision, entryAdmission,
   } = usePartner();
@@ -97,6 +97,10 @@ export default function GateSimulatorPage() {
     [sessions, sessionsConfirmed, canActOnSession]);
   const selectedExitSession = activeSessions.find(s => s.id === selectedExitSessionId) ?? null;
   const selectedActionable = Boolean(selectedExitSession && sessionsConfirmed && canActOnSession(selectedExitSession.id));
+  const pricingPending = selectedExitSession?.pricingStatus === "PENDING_CALCULATION";
+  const selectedSettleReady = selectedActionable && selectedExitSession !== null && canSettleSession(selectedExitSession.id);
+  const { setBarrier: setExitBarrier } = exitLane;
+  useEffect(() => { if (pricingPending) setExitBarrier(selectedExitSession?.theftLocked ? "LOCKED_ALERT" : "CLOSED"); }, [pricingPending, selectedExitSession?.theftLocked, setExitBarrier]);
   const entryReady = Boolean(currentLot.id && currentLot.id === selectedLotId && entryAdmission === "allowed" && (offlineMode || (backendConnected && loadState.lots === "ready" && policy.manualEntry)));
   const { resetForm: resetExitForm } = exitLane;
   useEffect(() => {
@@ -121,11 +125,11 @@ export default function GateSimulatorPage() {
   const focusedLane = direction === "ENTRY" ? entryLane : exitLane;
   const focusedEvidence = direction === "ENTRY" ? entryEvidence : exitEvidence;
   const focusedBusy = direction === "ENTRY" ? entryBusy : exitBusy;
-  const scannerScopeKey = `${workspaceScope}|${captureMode}|${cameraOwner.lease.revision}|${direction}|${focusedLane.state.cameraRevision}`;
+  const scannerScopeKey = `${workspaceScope}|${captureMode}|${cameraOwner.lease.revision}|${direction}|${focusedLane.state.cameraRevision}|${direction === "EXIT" ? selectedSettleReady : true}`;
   const liveScannerScope = useRef(scannerScopeKey);
   liveScannerScope.current = scannerScopeKey;
   const canUseScanner = () => liveScannerScope.current === scannerScopeKey && cameraOwner.isCurrent(cameraOwner.lease) && focusedLane.canUseCamera(focusedLane.cameraTicket) &&
-    (direction === "ENTRY" ? entryReady : Boolean(selectedExitSession && canActOnSession(selectedExitSession.id)));
+    (direction === "ENTRY" ? entryReady : Boolean(selectedExitSession && canSettleSession(selectedExitSession.id)));
   const [viewer, setViewer] = useState<{ epoch: number; id: string; plate: string } | null>(null);
   useEffect(() => { setViewer(null); }, [ownerScope]);
   function openEvidence(lane: GateLaneDirection, session: { id: string; plate: string }) {
@@ -146,7 +150,7 @@ export default function GateSimulatorPage() {
 
   function broadcastToKiosk(lane: GateLaneDirection, params: {
     status: "IDLE" | "ENTRY_WELCOME" | "AWAITING_PAYMENT" | "PAID_OPEN_BARRIER" | "EXITED_GOODBYE" | "ALERT_BLOCKED";
-    plate: string; entryTime: string; fee: number; sessionCode: string; headline: string; instruction: string;
+    plate: string; entryTime: string; fee: number | null; sessionCode: string; headline: string; instruction: string;
     qrPayload?: string; qrCaption?: string; barrierOpen: boolean;
   }) {
     // Existing G02 channel shows the latest event, tagged with its originating lane.
@@ -170,7 +174,7 @@ export default function GateSimulatorPage() {
     if (!res.ok) {
       if (!entryLane.finishOperation(operation, { tone: "error", text: res.message })) return;
       entryLane.setBarrier("LOCKED_ALERT"); appendLog("ENTRY", "ERROR", res.message);
-      broadcastToKiosk("ENTRY", { status: "ALERT_BLOCKED", plate: values.plate.trim().toUpperCase(), entryTime: "—", fee: 0,
+      broadcastToKiosk("ENTRY", { status: "ALERT_BLOCKED", plate: values.plate.trim().toUpperCase(), entryTime: "—", fee: null,
         sessionCode: "TỪ CHỐI", headline: "Không thể cho xe vào bãi", instruction: res.message, barrierOpen: false });
       return;
     }
@@ -190,7 +194,7 @@ export default function GateSimulatorPage() {
       if (barrier) window.setTimeout(() => entryLane.closeBarrier(barrier), 4000);
     }
     appendLog("ENTRY", "SUCCESS", `XE VÀO BÃI THẬT: ${normalizedPlate} (${values.vehicleType})${ticketQr ? " • Đã cấp QR vé lượt" : ""}.`);
-    broadcastToKiosk("ENTRY", { status: "ENTRY_WELCOME", plate: normalizedPlate, entryTime: entryTimeText, fee: 0,
+    broadcastToKiosk("ENTRY", { status: "ENTRY_WELCOME", plate: normalizedPlate, entryTime: entryTimeText, fee: null,
       sessionCode: created.id.slice(0,8).toUpperCase(), headline: "Chào mừng quý khách — Mời xe vào bãi",
       instruction: ticketQr ? "Vui lòng chụp/lưu mã QR vé lượt để xuất trình khi ra cổng." : "Phiên gửi xe đã được ghi nhận trên hệ thống SmartPark.",
       qrPayload: ticketQr || undefined, qrCaption: ticketQr ? `MÃ QR VÉ LƯỢT • ${ticketQr}` : undefined, barrierOpen: showEntryBarrier });
@@ -213,19 +217,22 @@ export default function GateSimulatorPage() {
     exitLane.patchForm({ qrToken: trimmed });
     exitLane.setFeedback({ tone: "info", text: "Đã đọc mã QR cho phiên đang chọn. Hãy đối chiếu biển số và xác thực với máy chủ." });
     appendLog("EXIT", "PENDING", "Camera đã đọc mã QR; chưa xác thực với máy chủ.");
-    if (matched) broadcastToKiosk("EXIT", {
-      status: matched.theftLocked ? "ALERT_BLOCKED" : "AWAITING_PAYMENT", plate: matched.plate, entryTime: matched.entryTime,
-      fee: matched.fee, sessionCode: matched.id.slice(0,8).toUpperCase(),
-      headline: matched.theftLocked ? "CẢNH BÁO: XE ĐANG BẬT KHÓA CHỐNG TRỘM" : "Đã nhận diện xe tại làn ra — Chờ xác nhận thanh toán",
-      instruction: matched.theftLocked ? "Hệ thống khóa cứng barrier. Vui lòng chờ nhân viên an ninh xác minh chủ xe." : `Vui lòng thanh toán phí gửi xe ${formatVnd(matched.fee)} để mở barrier.`,
-      qrPayload: `SMARTPARK-PAY|${matched.id.slice(0,8).toUpperCase()}|${matched.fee}`,
-      qrCaption: `VIETQR THANH TOÁN • ${formatVnd(matched.fee)}`, barrierOpen: false,
-    });
+    if (matched && hasConfirmedPricing(matched)) {
+      const owesPayment = !matched.theftLocked && matched.fee > 0;
+      broadcastToKiosk("EXIT", {
+        status: matched.theftLocked ? "ALERT_BLOCKED" : "AWAITING_PAYMENT", plate: matched.plate, entryTime: matched.entryTime,
+        fee: matched.fee, sessionCode: matched.id.slice(0,8).toUpperCase(),
+        headline: matched.theftLocked ? "CẢNH BÁO: XE ĐANG BẬT KHÓA CHỐNG TRỘM" : owesPayment ? "Đã nhận diện xe tại làn ra — Chờ xác nhận thanh toán" : "Phí đã xác nhận 0 đồng — Không phát sinh khoản thu",
+        instruction: matched.theftLocked ? "Vui lòng chờ nhân viên an ninh xác minh chủ xe." : owesPayment ? `Đối chiếu và thanh toán phí gửi xe ${formatVnd(matched.fee)} theo hướng dẫn nhân viên.` : "Không quét mã thanh toán. Vẫn phải đối chiếu biển số và mã vé với máy chủ.",
+        qrPayload: owesPayment ? `SMARTPARK-PAY|${matched.id.slice(0,8).toUpperCase()}|${matched.fee}` : undefined,
+        qrCaption: owesPayment ? `QR mô phỏng thanh toán • ${formatVnd(matched.fee)}` : undefined, barrierOpen: false,
+      });
+    }
   }
 
   async function handleExitStep1PayLive() {
     const session = selectedExitSession;
-    if (!session || !canActOnSession(session.id)) return;
+    if (!session || !hasConfirmedPricing(session) || !canSettleSession(session.id)) return;
     const operation = exitLane.beginOperation("PAY", session.id);
     if (!operation) return;
     const values = operation.form;
@@ -233,24 +240,27 @@ export default function GateSimulatorPage() {
     try { res = await markSessionPaidLive(operation.correlation, { exitPlate: values.plate,
       qrToken: values.manualOverride ? undefined : values.qrToken, manualOverrideReason: values.manualOverride ? values.overrideReason : undefined }); }
     catch { exitLane.finishOperation(operation, { tone: "error", text: "Chưa xác nhận được kết quả thanh toán. Kiểm tra phiên trước khi thử lại." }); return; }
-    if (!exitLane.finishOperation(operation, { tone: res.ok ? "success" : "error", text: res.message })) return;
-    if (!res.ok) {
-      exitLane.setBarrier("LOCKED_ALERT"); appendLog("EXIT", "ERROR", `TỪ CHỐI CỔNG RA: ${res.message}`);
+    const confirmedFee = res.session?.totalFee;
+    const paidConfirmed = res.ok && typeof confirmedFee === "number" && Number.isSafeInteger(confirmedFee) && confirmedFee >= 0;
+    const outcomeMessage = res.ok && !paidConfirmed ? "Chưa xác nhận được số phí thanh toán. Kiểm tra phiên xe trước khi thử lại." : res.message;
+    if (!exitLane.finishOperation(operation, { tone: paidConfirmed ? "success" : "error", text: outcomeMessage })) return;
+    if (!paidConfirmed) {
+      exitLane.setBarrier("LOCKED_ALERT"); appendLog("EXIT", "ERROR", `TỪ CHỐI CỔNG RA: ${outcomeMessage}`);
       broadcastToKiosk("EXIT", { status: "ALERT_BLOCKED", plate: values.plate.trim().toUpperCase() || session.plate,
         entryTime: session.entryTime, fee: session.fee, sessionCode: session.id.slice(0,8).toUpperCase(),
-        headline: "Cổng ra bị chặn — Cần kiểm tra lại", instruction: res.message, barrierOpen: false }); return;
+        headline: "Cổng ra bị chặn — Cần kiểm tra lại", instruction: outcomeMessage, barrierOpen: false }); return;
     }
     const showExitBarrier = exitAutoBarrier && livePolicy.current.barrierSimulation;
     if (showExitBarrier) exitLane.setBarrier("OPEN");
     appendLog("EXIT", "PENDING", res.message);
-    broadcastToKiosk("EXIT", { status: "PAID_OPEN_BARRIER", plate: session.plate, entryTime: session.entryTime, fee: session.fee,
+    broadcastToKiosk("EXIT", { status: "PAID_OPEN_BARRIER", plate: session.plate, entryTime: session.entryTime, fee: confirmedFee,
       sessionCode: session.id.slice(0,8).toUpperCase(), headline: "Xác thực Biển số + QR & Thanh toán thành công",
       instruction: showExitBarrier ? "Mô phỏng thanh chắn mở — Nhân viên xác nhận xe đi qua." : "Đã xác thực thanh toán. Nhân viên xác nhận xe qua cổng.", barrierOpen: showExitBarrier });
   }
 
   async function handleExitStep2ConfirmLive() {
     const session = selectedExitSession;
-    if (!session || !canActOnSession(session.id)) return;
+    if (!session || !hasConfirmedPricing(session) || !canSettleSession(session.id)) return;
     const operation = exitLane.beginOperation("EXIT", session.id);
     if (!operation) return;
     const values = operation.form, captured = policy.photo ? exitEvidence.snapshotForCommit() : { ...exitEvidence.snapshotForCommit(), draft: null };
@@ -270,14 +280,14 @@ export default function GateSimulatorPage() {
     exitLane.resetForm();
     if (!exitLane.finishOperation(operation, { tone: "success", text: res.message })) return;
     exitLane.setBarrier("CLOSED"); appendLog("EXIT", "SUCCESS", res.message);
-    broadcastToKiosk("EXIT", { status: "EXITED_GOODBYE", plate: session.plate, entryTime: session.entryTime, fee: 0,
+    broadcastToKiosk("EXIT", { status: "EXITED_GOODBYE", plate: session.plate, entryTime: session.entryTime, fee: null,
       sessionCode: session.id.slice(0,8).toUpperCase(), headline: "Xe đã ra khỏi bãi — Chúc thượng lộ bình an!",
       instruction: "Sức chứa bãi xe đã được giải phóng. Làn cổng sẵn sàng đón phương tiện tiếp theo.", barrierOpen: false });
   }
 
   // Exactly one physical scanner is mounted; a lease change stops the old stream.
   // The inactive lane keeps its evidence draft and inputs, not its stale OCR suggestion.
-  const scanner = !captureMode ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Không có tính năng camera được xác nhận cho bãi này. Nhập biển số và mã vé trực tiếp; không cần thiết bị cố định.</p> : focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
+  const scanner = direction === "EXIT" && pricingPending ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Phiên đang chờ tính phí; tạm dừng quét mã và xác nhận xe ra.</p> : !captureMode ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Không có tính năng camera được xác nhận cho bãi này. Nhập biển số và mã vé trực tiếp; không cần thiết bị cố định.</p> : focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
     <div className="flex flex-col gap-2">
     {!policy.ocr && policy.qr && policy.photo && <div className="flex flex-wrap gap-2" role="group" aria-label="Chọn mục đích dùng camera">
       <button type="button" aria-pressed={captureMode === "QR"} className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => setCaptureChoice("QR")}>Quét mã QR</button>
@@ -461,7 +471,7 @@ export default function GateSimulatorPage() {
             {exitLane.state.feedback && <AlertBanner tone={exitLane.state.feedback.tone}>{exitLane.state.feedback.text}</AlertBanner>}
             {exitPriorRequestPending && <AlertBanner tone="warning">Phiên này vẫn đang chờ kết quả thao tác trước. Chưa gửi lại yêu cầu.</AlertBanner>}
             {direction === "EXIT" ? <div data-camera-owner="EXIT">{scanner}</div> : <p className="text-xs text-text-secondary">Làn ra giữ nguyên dữ liệu và ảnh tạm khi chuyển làn.</p>}
-            {policy.photo && <GateEvidenceDraftPanel flow={exitEvidence} busy={exitBusy || !selectedActionable}/>}
+            {policy.photo && <GateEvidenceDraftPanel flow={exitEvidence} busy={exitBusy || !selectedSettleReady}/>}
             <GateEvidenceUploadStatus flow={exitEvidence} onView={session => openEvidence("EXIT",session)}/>
             <div className="flex flex-col gap-4">
               <label className="flex flex-col gap-1 text-sm">
@@ -479,7 +489,7 @@ export default function GateSimulatorPage() {
                       <option value="">Chọn phiên xe cần xử lý</option>
                       {activeSessions.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.plate} • {s.customer} • {formatVnd(s.fee)} ({s.state === "PAID_PENDING_EXIT" ? "Đã thu phí" : "Đang gửi"})
+                          {s.plate} • {s.customer} • {formatPartnerFee(s)} ({s.pricingStatus === "PENDING_CALCULATION" ? "Chờ tính phí" : s.state === "PAID_PENDING_EXIT" ? "Đã thu phí" : "Đang gửi"})
                         </option>
                       ))}
                     </>
@@ -492,6 +502,8 @@ export default function GateSimulatorPage() {
                 {loadState.sessions !== "loading" && !offlineMode ? <button type="button" onClick={() => void reloadSessions()} className="ml-2 min-h-11 font-semibold underline">Tải lại danh sách xe</button> : null}
               </AlertBanner> : sessions.length >= 80 ? <p className="text-xs text-warning-text">Chỉ hiển thị các phiên đã tải (tối đa 80 phiên gần đây).</p> : null}
               {sessionsConfirmed && !selectedExitSession && activeSessions.length > 0 && <AlertBanner tone="info">Chọn đúng phiên xe trước khi quét QR hoặc đối chiếu biển số.</AlertBanner>}
+              {pricingPending && <AlertBanner tone="warning">{pendingPricingMessage} <button type="button" disabled={exitBusy} onClick={() => void reloadSessions()} className="ml-2 min-h-11 underline">Tải lại phí</button></AlertBanner>}
+              {selectedSettleReady && selectedExitSession?.fee === 0 && <AlertBanner tone="info">Phí đã xác nhận: 0 ₫, không phát sinh khoản thu. Vẫn phải đối chiếu biển số và mã vé trước khi xác nhận xe ra.</AlertBanner>}
               {selectedExitSession?.theftLocked ? (
                 <AlertBanner tone="error" title="CẢNH BÁO AN NINH: XE ĐANG BẬT KHÓA CHỐNG TRỘM">
                   Phương tiện <strong>{selectedExitSession.plate}</strong> đang bật chế độ Khóa chống trộm từ ứng dụng SmartPark Go. Không được xác nhận cho xe ra khi khóa chống trộm còn hiệu lực.
@@ -504,7 +516,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="text"
                     value={sessionsConfirmed ? exitPlate : ""}
-                    disabled={exitBusy || !selectedActionable}
+                    disabled={exitBusy || !selectedSettleReady}
                     onChange={(e) => exitLane.patchForm({ plate: e.target.value })}
                     placeholder="Nhập biển số xe ra"
                     className="min-h-[42px] rounded-lg border border-border-strong px-3 font-mono text-sm uppercase"
@@ -518,7 +530,7 @@ export default function GateSimulatorPage() {
                   </span>
                   <input
                     type="text"
-                    disabled={exitBusy || !selectedActionable || manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
+                    disabled={exitBusy || !selectedSettleReady || manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
                     value={!sessionsConfirmed ? "" : selectedExitSession?.exitQrVerified ? "ĐÃ XÁC THỰC QR ✓" : exitQrToken}
                     onChange={(e) => exitLane.patchForm({ qrToken: e.target.value })}
                     placeholder={
@@ -536,7 +548,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="checkbox"
                     checked={manualOverride}
-                    disabled={exitBusy || !selectedActionable}
+                    disabled={exitBusy || !selectedSettleReady}
                     onChange={(e) => exitLane.patchForm({ manualOverride: e.target.checked })}
                     className="h-4 w-4 rounded border-border-strong"
                   />
@@ -546,7 +558,7 @@ export default function GateSimulatorPage() {
                   <input
                     type="text"
                     value={overrideReason}
-                    disabled={exitBusy || !selectedActionable}
+                    disabled={exitBusy || !selectedSettleReady}
                     onChange={(e) => exitLane.patchForm({ overrideReason: e.target.value })}
                     placeholder="Nhập lý do ngoại lệ >= 10 ký tự (VD: Đã kiểm tra CCCD và đăng ký xe gốc)"
                     className="mt-2 min-h-[40px] w-full rounded-lg border border-warning bg-warning-bg/25 px-3 text-xs"
@@ -557,15 +569,15 @@ export default function GateSimulatorPage() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  disabled={exitBusy || exitPriorRequestPending || !sessionsConfirmed || !selectedExitSession || !canActOnSession(selectedExitSession.id) || selectedExitSession.state === "PAID_PENDING_EXIT"}
+                  disabled={exitBusy || exitPriorRequestPending || !sessionsConfirmed || !selectedExitSession || !canSettleSession(selectedExitSession.id) || selectedExitSession.state === "PAID_PENDING_EXIT"}
                   onClick={() => void handleExitStep1PayLive()}
                   className="min-h-[48px] rounded-xl bg-brand-yellow px-4 text-sm font-semibold text-on-brand-yellow disabled:opacity-50"
                 >
-                  Bước 1: Xác thực 2 yếu tố &amp; Thu phí
+                  {selectedSettleReady && selectedExitSession?.fee === 0 ? "Bước 1: Xác thực (không thu phí)" : "Bước 1: Xác thực 2 yếu tố & Thu phí"}
                 </button>
                 <button
                   type="button"
-                  disabled={exitBusy || exitPriorRequestPending || !sessionsConfirmed || !selectedExitSession || !canActOnSession(selectedExitSession.id)}
+                  disabled={exitBusy || exitPriorRequestPending || !sessionsConfirmed || !selectedExitSession || !canSettleSession(selectedExitSession.id)}
                   onClick={() => void handleExitStep2ConfirmLive()}
                   className="min-h-[48px] rounded-xl bg-action-blue px-4 text-sm font-semibold text-white hover:bg-action-blue-hover disabled:opacity-50"
                 >
@@ -574,8 +586,8 @@ export default function GateSimulatorPage() {
               </div>
             </div>
 
-            {policy.barrierSimulation && <PartnerLaneBarrier barrierState={exitLane.state.barrier} autoBarrierEnabled={exitAutoBarrier} busy={exitBusy}
-              onToggleAuto={() => setExitAutoBarrier(prev => !prev)} onToggleBarrier={() => exitLane.setBarrier(exitLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN")} />}
+            {policy.barrierSimulation && <PartnerLaneBarrier barrierState={pricingPending ? selectedExitSession?.theftLocked ? "LOCKED_ALERT" : "CLOSED" : exitLane.state.barrier} autoBarrierEnabled={exitAutoBarrier} busy={exitBusy || pricingPending}
+              onToggleAuto={() => { if (!pricingPending) setExitAutoBarrier(prev => !prev); }} onToggleBarrier={() => { if (!pricingPending) exitLane.setBarrier(exitLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN"); }} />}
           </section>
         </div>
         {entryEvidence.authorized && viewer?.epoch === entryLane.state.ownerEpoch && <SessionEvidenceDialog

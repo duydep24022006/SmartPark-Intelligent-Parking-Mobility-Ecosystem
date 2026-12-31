@@ -19,7 +19,7 @@ test("G02 parser only retains allowlisted fields; raw extras cannot modify displ
 test("expired event contains historical scope/tag only, even if unexpected raw keys were supplied",()=>{
   const parsed=parseDisplayEvent(raw,timestamp+100);assert(parsed);
   const stale=redactExpired({...parsed,rawNested:{photo:"SYNTH-RAW-PHOTO"},headline:"SYNTH-UNUSED",instruction:"SYNTH-UNUSED"});
-  assert.equal(stale.expired,true);assert.equal(stale.barrierOpen,null);assert.equal(stale.plate,"");assert.equal(stale.entryTime,"");assert.equal(stale.sessionCode,"");assert.equal(stale.fee,0);
+  assert.equal(stale.expired,true);assert.equal(stale.barrierOpen,null);assert.equal(stale.plate,"");assert.equal(stale.entryTime,"");assert.equal(stale.sessionCode,"");assert.equal(stale.fee,null);
   assert.equal(stale.actorId,raw.actorId);assert.equal(stale.lotId,raw.lotId);assert.equal(stale.publisherId,raw.publisherId);assert.equal(stale.timestamp,timestamp);
   assert.doesNotMatch(JSON.stringify(stale),/SYNTH-RAW|SYNTH-UNUSED|SYNTH-PLATE|SYNTH-ENTRY|SYNTH-SESSION|SYNTH-QR|SYNTH-CAPTION/);
   assert.equal(Object.hasOwn(stale,"qrPayload"),false);assert.equal(Object.hasOwn(stale,"rawNested"),false);
@@ -30,4 +30,12 @@ test("invalid expected types and future timestamps rejected, missing signal stay
     assert.equal(parseDisplayEvent({...raw,...override},timestamp),null);
   }
   const event=parseDisplayEvent({...raw,barrierOpen:"true",qrPayload:{secret:"bad"}},timestamp);assert(event);assert.equal(event.barrierOpen,null);assert.equal(event.qrPayload,undefined);
+});
+
+test("null price only permitted for nonpayment display events; genuine numeric zero remains",()=>{
+  assert.equal(parseDisplayEvent({...raw,fee:null},timestamp)?.fee,null);
+  for(const status of ["AWAITING_PAYMENT","PAID_OPEN_BARRIER"]){
+    assert.equal(parseDisplayEvent({...raw,status,fee:null},timestamp),null);
+    assert.equal(parseDisplayEvent({...raw,status,fee:0},timestamp)?.fee,0);
+  }
 });
