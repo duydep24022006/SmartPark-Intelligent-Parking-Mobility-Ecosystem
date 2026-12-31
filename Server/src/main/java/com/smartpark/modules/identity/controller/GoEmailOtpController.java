@@ -7,6 +7,7 @@ import com.smartpark.config.JwtProperties;
 import com.smartpark.modules.identity.dto.AuthDtos;
 import com.smartpark.modules.identity.dto.GoEmailOtpDtos;
 import com.smartpark.modules.identity.service.GoEmailOtpAccountService;
+import com.smartpark.modules.identity.service.GoStrictEmailOtpPolicy;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
@@ -22,9 +23,10 @@ public final class GoEmailOtpController {
     private final GoEmailOtpAccountService service;
     private final JwtProperties jwt;
     private final CorsProperties cors;
+    private final GoStrictEmailOtpPolicy strict;
 
-    public GoEmailOtpController(GoEmailOtpAccountService service, JwtProperties jwt, CorsProperties cors) {
-        this.service=service; this.jwt=jwt; this.cors=cors;
+    public GoEmailOtpController(GoEmailOtpAccountService service, JwtProperties jwt, CorsProperties cors, GoStrictEmailOtpPolicy strict) {
+        this.service=service; this.jwt=jwt; this.cors=cors; this.strict=strict;
     }
 
     @GetMapping("/api/v1/auth/go/email-otp/registration-policy")
@@ -63,6 +65,22 @@ public final class GoEmailOtpController {
                 .path("/api/v1/auth").maxAge(Duration.ofSeconds(jwt.refreshTtlSeconds())).build();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.SET_COOKIE,cookie.toString())
                 .body(result.response());
+    }
+
+    @PostMapping("/api/v1/auth/go/email-otp/password/request")
+    public ResponseEntity<GoEmailOtpDtos.Accepted> requestPasswordLogin(@Valid @RequestBody GoEmailOtpDtos.PasswordLoginRequest body,HttpServletRequest request){
+        strict.verifyOrigin(request);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(service.requestPasswordLogin(body,request.getRemoteAddr()));
+    }
+
+    @PostMapping("/api/v1/auth/go/email-otp/password/login")
+    public ResponseEntity<AuthDtos.AuthTokenResponse> passwordLogin(@Valid @RequestBody GoEmailOtpDtos.PasswordLoginVerify body,HttpServletRequest request){
+        strict.verifyOrigin(request);
+        var result=service.loginWithPasswordOtp(body,request.getRemoteAddr());
+        var cookie=ResponseCookie.from(jwt.refreshCookieName(),result.rawRefreshToken())
+                .httpOnly(true).secure(jwt.refreshCookieSecure()).sameSite("Lax")
+                .path("/api/v1/auth").maxAge(Duration.ofSeconds(jwt.refreshTtlSeconds())).build();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.SET_COOKIE,cookie.toString()).body(result.response());
     }
 
     @GetMapping("/api/v1/me/email-otp/status")

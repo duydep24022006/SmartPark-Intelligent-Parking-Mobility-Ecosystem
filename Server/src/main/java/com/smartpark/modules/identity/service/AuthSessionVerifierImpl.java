@@ -15,6 +15,10 @@ public class AuthSessionVerifierImpl implements AuthSessionVerifier {
     private final AuthSessionRepository authSessionRepository;
     private final UserRepository userRepository;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    private GoStrictEmailOtpPolicy strict;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.smartpark.modules.identity.repository.GoEmailOtpRepository goOtp;
 
     public AuthSessionVerifierImpl(AuthSessionRepository authSessionRepository,
                                    UserRepository userRepository,
@@ -32,6 +36,9 @@ public class AuthSessionVerifierImpl implements AuthSessionVerifier {
         }
         return authSessionRepository.findById(authSessionId)
                 .filter(session -> session.isActiveAt(clock.instant()))
+                .filter(session -> strict==null || !strict.required() ||
+                        session.getPortal()!=com.smartpark.common.domain.PortalType.GO ||
+                        (session.isGoPasswordEmailVerified() && goOtp.strictDriverEligible(session.getUserId(),clock.instant(),false)))
                 .flatMap(session -> userRepository.findById(session.getUserId()))
                 .map(user -> "ACTIVE".equals(user.getStatus()))
                 .orElse(false);

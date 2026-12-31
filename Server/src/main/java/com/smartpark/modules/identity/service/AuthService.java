@@ -51,6 +51,9 @@ public class AuthService {
     private final boolean sandboxStaticTwoFaAllowed;
     private final TotpService totpService;
     private StagingPrivilegedEmailOtpPolicy stagingEmailPolicy;
+    @Autowired private GoStrictEmailOtpPolicy strict;
+    @Autowired private com.smartpark.modules.identity.repository.GoEmailOtpRepository goOtp;
+    private boolean strictGo(PortalType portal){return portal==PortalType.GO && strict!=null && strict.required();}
 
     public AuthService(UserRepository userRepository,
                        UserRoleRepository userRoleRepository,
@@ -107,6 +110,8 @@ public class AuthService {
 
     @Transactional(noRollbackFor = ApiException.class)
     public LoginResult login(AuthDtos.LoginRequest request) {
+        // Retired strict-GO entry point must not disclose password or account validity.
+        if(strictGo(request.portal())) throw new ApiException(ErrorCode.TWO_FA_REQUIRED);
         Instant now = clock.instant();
         // A password change serializes all portal login attempts under the same account lock.
         UserEntity user = userRepository.findGoByIdentifierForUpdate(request.identifier().trim())
@@ -205,6 +210,11 @@ public class AuthService {
             throw new ApiException(ErrorCode.AUTH_REQUIRED);
         }
 
+        if(strictGo(session.getPortal()) && (!session.isGoPasswordEmailVerified() ||
+                !goOtp.strictDriverEligible(session.getUserId(),now,true))){
+            authSessionRepository.revokeFamily(session.getFamilyId(),now);
+            throw new ApiException(ErrorCode.AUTH_REQUIRED);
+        }
         // SRS BE-03: Refresh token reuse detection -> revoke entire session family immediately
         if (session.getRotatedAt() != null || session.getRevokedAt() != null) {
             authSessionRepository.revokeFamily(session.getFamilyId(), now);
@@ -233,7 +243,7 @@ public class AuthService {
         authSessionRepository.save(session);
 
         String effectiveDevice = (deviceLabel == null || deviceLabel.isBlank()) ? session.getDeviceLabel() : deviceLabel.trim();
-        return createSessionAndIssueTokens(user, session.getPortal(), portalGrants, session.getFamilyId(), effectiveDevice, now);
+        return createSessionAndIssueTokens(user, session.getPortal(), portalGrants, session.getFamilyId(), effectiveDevice, now,session.isGoPasswordEmailVerified());
     }
 
     @Transactional
@@ -279,7 +289,7 @@ public class AuthService {
     // can reach this path. The caller holds the account and grant locks in the same
     // transaction as challenge consumption; no password/TOTP flow is replaced.
     LoginResult issueGoEmailSession(GoEmailOtpAccountService.VerifiedDriver proof, String deviceLabel) {
-        if (proof == null || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+        if (strictGo(PortalType.GO) || proof == null || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
         }
         Instant now = clock.instant();
@@ -294,6 +304,26 @@ public class AuthService {
         userRepository.save(user);
         return createSessionAndIssueTokens(user, PortalType.GO, grants, UUID.randomUUID(),
                 deviceLabel == null || deviceLabel.isBlank() ? "GO-Web" : deviceLabel.trim(), now);
+    }
+
+    LoginResult issueGoPasswordEmailSession(GoEmailOtpAccountService.VerifiedPasswordDriver proof,String deviceLabel){
+        if(!strictGo(PortalType.GO) || proof==null ||
+                !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        Instant now=clock.instant();
+        UserEntity user=userRepository.findById(proof.userId())
+                .filter(u->"ACTIVE".equals(u.getStatus())&&!u.isTemporarilyLocked(now)&&!u.isTwoFaEnabled()
+                        &&u.getTwoFaSecretHash()==null).orElseThrow(()->new ApiException(ErrorCode.INVALID_CREDENTIALS));
+        String email;
+        try{email=EmailOtpService.normalizedEmail(user.getEmail());}
+        catch(IllegalArgumentException e){throw new ApiException(ErrorCode.INVALID_CREDENTIALS);}
+        var grants=loadPortalGrants(user.getId(),PortalType.GO);
+        if(!proof.matches(email,user.getPasswordHash()) || grants.size()!=1 ||
+                grants.getFirst().role()!=com.smartpark.common.domain.RoleName.DRIVER || grants.getFirst().lotId()!=null)
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        user.resetFailedLogins();userRepository.save(user);
+        return createSessionAndIssueTokens(user,PortalType.GO,grants,UUID.randomUUID(),
+                deviceLabel==null||deviceLabel.isBlank()?"GO-Web":deviceLabel.trim(),now,true);
     }
 
     // Only the unforgeable package-local proof from atomic email challenge
@@ -329,6 +359,13 @@ public class AuthService {
                                                     UUID familyId,
                                                     String deviceLabel,
                                                     Instant now) {
+        return createSessionAndIssueTokens(user,portal,grants,familyId,deviceLabel,now,false);
+    }
+
+    private LoginResult createSessionAndIssueTokens(UserEntity user,PortalType portal,
+                                                     List<SmartParkPrincipal.RoleGrant> grants,UUID familyId,
+                                                     String deviceLabel,Instant now,boolean verified) {
+        if(strictGo(portal) && !verified) throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
         String rawRefreshToken = TokenHasher.generateOpaqueToken();
         UUID sessionId = UUID.randomUUID();
         AuthSessionEntity authSession = new AuthSessionEntity(
@@ -339,7 +376,7 @@ public class AuthService {
                 portal,
                 TokenHasher.sha256Hex(rawRefreshToken),
                 deviceLabel,
-                now.plusSeconds(jwtService.refreshTtlSeconds())
+                now.plusSeconds(jwtService.refreshTtlSeconds()),verified
         );
         authSessionRepository.save(authSession);
 
