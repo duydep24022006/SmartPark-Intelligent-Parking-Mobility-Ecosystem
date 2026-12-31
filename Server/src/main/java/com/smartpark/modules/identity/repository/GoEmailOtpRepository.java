@@ -90,6 +90,21 @@ public class GoEmailOtpRepository {
         jdbc.update("INSERT INTO consents(user_id,policy_id,version) VALUES(?,?,?)", userId,policy.id(),policy.version());
     }
 
+    /** Strict sessions only: exact live driver identity and verification, no role expansion. */
+    public boolean strictDriverEligible(UUID userId,Instant now,boolean lock){
+        String email=emailForUser(userId);
+        if(email==null) return false;
+        Driver driver=eligible(email.trim().toLowerCase(java.util.Locale.ROOT),now,lock);
+        return driver!=null && driver.id().equals(userId) && isVerified(userId,driver.email());
+    }
+
+    public void failedPasswordLogin(UUID userId, Instant now) {
+        jdbc.update("""
+                UPDATE users SET failed_login_count=LEAST(failed_login_count+1,5),
+                  locked_until=CASE WHEN failed_login_count>=4 THEN ? ELSE locked_until END WHERE id=?
+                """,Timestamp.from(now.plusSeconds(900)),userId);
+    }
+
     public void resetPassword(UUID userId, String passwordHash, Instant now, UUID challengeId) {
         // The account row and all role rows are locked by eligible(..., true) in the
         // same transaction. AuthService follows the same GO account-before-session order.

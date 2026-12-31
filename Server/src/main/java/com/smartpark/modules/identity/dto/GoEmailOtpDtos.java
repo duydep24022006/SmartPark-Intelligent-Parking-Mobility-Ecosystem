@@ -22,6 +22,12 @@ public final class GoEmailOtpDtos {
     public record Login(@NotNull UUID challengeId, @NotBlank @Size(max=254) String email,
                         @NotBlank @Pattern(regexp="[0-9]{6}") String code,
                         @Size(max=120) String deviceLabel) {}
+    public record PasswordLoginRequest(@NotBlank @Size(max=254) String email,
+                                       @NotBlank @Size(max=128) String password) {}
+    public record PasswordLoginVerify(@NotNull UUID challengeId,@NotBlank @Size(max=254) String email,
+                                      @NotBlank @Size(max=128) String password,
+                                      @NotBlank @Pattern(regexp="[0-9]{6}") String code,
+                                      @Size(max=120) String deviceLabel) {}
     public record EnrollmentRequest(@NotBlank @Size(max=128) String currentPassword) {}
     public record EnrollmentComplete(@NotNull UUID challengeId, @NotBlank @Pattern(regexp="[0-9]{6}") String code,
                                      @NotBlank @Size(max=128) String currentPassword) {}

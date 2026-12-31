@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 @Service
 public final class EmailOtpService {
     public enum Purpose {
-        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT, CONTROL_LOGIN, PARTNER_LOGIN;
+        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT, CONTROL_LOGIN, PARTNER_LOGIN, GO_PASSWORD_LOGIN;
         String stored() { return "EMAIL_" + name(); }
     }
     public enum IssueStatus { ACCEPTED, RATE_LIMITED, UNAVAILABLE }
