@@ -114,6 +114,14 @@ public final class WalkInPricingService {
         return readTx.execute(status->preview(actor,lotId,sessionId));
     }
 
+    /** Internal snapshot reuse only, with the same server clock as base preview.
+     * Public base preview still owns an independent read snapshot. */
+    BasePreview previewInReadSnapshot(UUID lotId,UUID sessionId) {
+        if(lotId==null||sessionId==null)throw invalid("Thiếu thông tin tính thử phí.");
+        var actor=auth.requirePartnerLotAccess(lotId,RoleName.OWNER,RoleName.MANAGER,RoleName.GUARD);
+        return preview(actor,lotId,sessionId);
+    }
+
     private BasePreview preview(SmartParkPrincipal actor,UUID lotId,UUID sessionId) {
         if(!TransactionSynchronizationManager.isActualTransactionActive()||!TransactionSynchronizationManager.isCurrentTransactionReadOnly()
                 ||!TransactionSynchronizationManager.hasResource(jdbc.getDataSource())
