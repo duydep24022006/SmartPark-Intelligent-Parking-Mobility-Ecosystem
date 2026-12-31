@@ -3,6 +3,7 @@ package com.smartpark.modules.parking.service;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.CapacitySnapshot;
+import com.smartpark.common.domain.ParkingPricingStatus;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
@@ -273,7 +274,7 @@ public class PartnerParkingService {
                 lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD
         );
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.user_id, ps.vehicle_id,
+                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.pricing_status, ps.user_id, ps.vehicle_id,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -285,6 +286,8 @@ public class PartnerParkingService {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe tại bãi này");
         }
         Map<String, Object> row = rows.getFirst();
+        if(!ParkingPricingStatus.permitsExistingPayment(row.get("pricing_status")))
+            throw new ApiException(ErrorCode.VERSION_CONFLICT,"Phí gửi xe chưa được chốt; chưa thể thanh toán hoặc xác nhận xe ra.");
         String currentStatus = (String) row.get("status");
         String plate = (String) row.get("plate_normalized");
         if ("COMPLETED".equals(currentStatus) || "CANCELLED".equals(currentStatus)) {
@@ -330,7 +333,7 @@ public class PartnerParkingService {
                 lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD
         );
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.user_id, ps.vehicle_id,
+                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.pricing_status, ps.user_id, ps.vehicle_id,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -342,6 +345,8 @@ public class PartnerParkingService {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe tại bãi này");
         }
         Map<String, Object> row = rows.getFirst();
+        if(!ParkingPricingStatus.permitsExistingPayment(row.get("pricing_status")))
+            throw new ApiException(ErrorCode.VERSION_CONFLICT,"Phí gửi xe chưa được chốt; chưa thể thanh toán hoặc xác nhận xe ra.");
         String currentStatus = (String) row.get("status");
         String plate = (String) row.get("plate_normalized");
         long totalFee = ((Number) row.get("total_fee")).longValue();
