@@ -49,6 +49,7 @@ export interface GoCreditSummary {
 }
 
 type GoSliceLoadState = "idle" | "loading" | "ready" | "error";
+type GoTicketLoadState = GoSliceLoadState | "unauthorized" | "forbidden";
 
 interface GoStateValue {
   backendConnected: boolean;
@@ -100,6 +101,8 @@ interface GoStateValue {
   loyaltyOverview: LiveGoLoyaltyOverview | null;
   loyaltyStatus: GoSliceLoadState;
   tickets: LiveGoSupportTicket[];
+  ticketsStatus: GoTicketLoadState;
+  reloadTickets: () => Promise<void>;
   createTicketLive: (payload: {
     lotId?: string;
     sessionId?: string;
@@ -206,6 +209,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [loyaltyOverview, setLoyaltyOverview] = useState<LiveGoLoyaltyOverview | null>(null);
   const [loyaltyStatus, setLoyaltyStatus] = useState<GoSliceLoadState>("idle");
   const [tickets, setTickets] = useState<LiveGoSupportTicket[]>([]);
+  const [ticketsStatus, setTicketsStatus] = useState<GoTicketLoadState>("idle");
+  const ticketReadGeneration = useRef(0);
   const [notifications, setNotifications] = useState<LiveGoNotification[]>([]);
   const [notificationsStatus, setNotificationsStatus] = useState<GoSliceLoadState>("idle");
 
@@ -217,11 +222,16 @@ export function GoProvider({ children }: { children: ReactNode }) {
       setLoyaltyStatus("idle");
       setNotifications([]);
       setNotificationsStatus("idle");
+      ticketReadGeneration.current++;
+      setTickets([]);
+      setTicketsStatus("idle");
     } else if (tokenRef.current && tokenRef.current !== token) {
       // Old-token responses are ignored by refreshGoLive. Do not leave cancelled loads spinning.
       if (sessionPricingFreshnessRef.current === "loading") setSessionPricingFreshness("error");
       setLoyaltyStatus((status) => status === "loading" ? "error" : status);
       setNotificationsStatus((status) => status === "loading" ? "error" : status);
+      ticketReadGeneration.current++;
+      setTicketsStatus((status) => status === "loading" ? "error" : status);
     }
     tokenRef.current = token;
     setAccessToken(token);
@@ -410,6 +420,45 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return applyPublicLotsResult(lotsRes);
   }, [applyPublicLotsResult]);
 
+  const loadTickets = useCallback(async (token: string, current: () => boolean) => {
+    if (!current()) return;
+    const request = ++ticketReadGeneration.current;
+    const ownsRead = () => current() && ticketReadGeneration.current === request;
+    setTickets([]);
+    setTicketsStatus("loading");
+    try {
+      const res = await smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token });
+      if (!ownsRead()) return;
+      const rows = res.data;
+      if (res.ok && Array.isArray(rows) && rows.every((ticket) => ticket &&
+          typeof ticket.id === "string" && ticket.id.trim().length > 0 &&
+          typeof ticket.subject === "string" && typeof ticket.status === "string" &&
+          typeof ticket.lotName === "string" && (ticket.latestMessage === null || typeof ticket.latestMessage === "string")) &&
+          new Set(rows.map((ticket) => ticket.id.trim())).size === rows.length) {
+        setTickets(rows);
+        setTicketsStatus("ready");
+      } else {
+        setTickets([]);
+        setTicketsStatus(res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : "error");
+      }
+    } catch {
+      if (ownsRead()) {
+        setTickets([]);
+        setTicketsStatus("error");
+      }
+    }
+  }, []);
+
+  const reloadTickets = useCallback(async () => {
+    const token = tokenRef.current;
+    const epoch = sessionEpoch.current;
+    const generation = refreshGeneration.current;
+    const current = () => !authTransition.current && !loggedOutRef.current &&
+      sessionEpoch.current === epoch && tokenRef.current === token && refreshGeneration.current === generation;
+    if (!token || !current()) return;
+    await loadTickets(token, current);
+  }, [loadTickets]);
+
   const refreshGoLive = useCallback(
     async (token: string | null, skipPublicLots = false) => {
       const generation = ++refreshGeneration.current;
@@ -422,6 +471,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
         setNotificationsStatus("loading");
         setLoyaltyOverview(null);
         setLoyaltyStatus("loading");
+        setTickets([]);
+        setTicketsStatus("loading");
       }
       // Wave 1 (max 3 concurrent requests): core Home/Wallet/SmartPass dashboard + Shell notifications + Discover lots.
       const wave1: Promise<unknown>[] = [];
@@ -493,15 +544,14 @@ export function GoProvider({ children }: { children: ReactNode }) {
             },
             async () => {
               if (!current()) return;
-              const ticketsRes = await smartParkFetch<LiveGoSupportTicket[]>("/api/v1/me/tickets", { token });
-              if (current() && ticketsRes.ok && ticketsRes.data) setTickets(ticketsRes.data);
+              await loadTickets(token, current);
             },
           ],
           3
         );
       }
     },
-    [applyDashboard, applyPublicLotsResult, setSessionPricingFreshness]
+    [applyDashboard, applyPublicLotsResult, loadTickets, setSessionPricingFreshness]
   );
 
   useEffect(() => {
@@ -963,6 +1013,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
       loyaltyOverview,
       loyaltyStatus,
       tickets,
+      ticketsStatus,
+      reloadTickets,
       createTicketLive,
       notifications,
       notificationsStatus,
@@ -1017,6 +1069,8 @@ export function GoProvider({ children }: { children: ReactNode }) {
       loyaltyOverview,
       loyaltyStatus,
       tickets,
+      ticketsStatus,
+      reloadTickets,
       notifications,
       notificationsStatus,
       refreshExtrasLive,

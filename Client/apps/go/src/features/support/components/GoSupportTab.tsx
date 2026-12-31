@@ -10,7 +10,7 @@ export function GoSupportTab({
 }: {
   onNotice: (notice: { tone: "success" | "error"; text: string }) => void;
 }) {
-  const { publicLots, tickets, createTicketLive } = useGo();
+  const { publicLots, tickets, ticketsStatus, reloadTickets, createTicketLive } = useGo();
   const [ticketLotId, setTicketLotId] = useState("");
   const [ticketSubject, setTicketSubject] = useState("");
   const [ticketMessage, setTicketMessage] = useState("");
@@ -80,21 +80,39 @@ export function GoSupportTab({
 
       <div className="flex flex-col gap-2 border-t border-border-default pt-3">
         <div className="text-xs font-semibold text-primary-navy">
-          Lịch sử yêu cầu của bạn ({tickets.length})
+          Lịch sử yêu cầu của bạn{ticketsStatus === "ready" ? ` (${tickets.length})` : ""}
         </div>
-        {tickets.length === 0 ? (
-          <p className="text-xs text-text-secondary">Bạn chưa gửi yêu cầu hỗ trợ nào.</p>
+        {ticketsStatus === "loading" ? (
+          <p role="status" className="text-xs text-text-secondary">Đang tải danh sách yêu cầu hỗ trợ…</p>
+        ) : ticketsStatus === "error" ? (
+          <div role="alert" className="flex flex-col items-start gap-2 text-xs text-error">
+            <p>Không thể tải danh sách yêu cầu hỗ trợ. Vui lòng thử lại.</p>
+            <button type="button" onClick={() => void reloadTickets()}
+              className="min-h-11 rounded-lg border border-action-blue px-3 font-semibold text-action-blue focus-visible:ring-2 focus-visible:ring-action-blue">
+              Tải lại danh sách yêu cầu hỗ trợ
+            </button>
+          </div>
+        ) : ticketsStatus === "unauthorized" || ticketsStatus === "forbidden" ? (
+          <p role="alert" className="text-xs text-error">
+            {ticketsStatus === "unauthorized" ? "Chưa thể xác nhận danh sách yêu cầu trong phiên hiện tại." : "Bạn không có quyền xem danh sách yêu cầu hỗ trợ."}
+          </p>
+        ) : ticketsStatus !== "ready" ? (
+          <p role="status" className="text-xs text-text-secondary">Chưa xác nhận dữ liệu yêu cầu hỗ trợ.</p>
+        ) : tickets.length === 0 ? (
+          <p role="status" className="text-xs text-text-secondary">Bạn chưa gửi yêu cầu hỗ trợ nào.</p>
         ) : (
           tickets.map((tk) => (
-            <div key={tk.id} className="rounded-lg bg-surface-bg p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <strong className="text-primary-navy">{tk.subject}</strong>
-                <StatusBadge tone={tk.status === "CLOSED" || tk.status === "RESOLVED" ? "success" : "warning"}>
-                  {tk.status}
-                </StatusBadge>
+            <div key={tk.id} className="min-w-0 rounded-lg bg-surface-bg p-3 text-xs [overflow-wrap:anywhere]">
+              <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                <strong className="min-w-0 max-w-full flex-1 text-primary-navy">{tk.subject}</strong>
+                <div className="min-w-0 max-w-full [&>span]:max-w-full">
+                  <StatusBadge tone={tk.status === "CLOSED" || tk.status === "RESOLVED" ? "success" : "warning"}>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{tk.status}</span>
+                  </StatusBadge>
+                </div>
               </div>
-              <div className="mt-1 text-text-secondary">{tk.lotName}</div>
-              {tk.latestMessage ? <p className="mt-1 text-text-main">{tk.latestMessage}</p> : null}
+              <div className="mt-1 min-w-0 text-text-secondary">{tk.lotName}</div>
+              {tk.latestMessage ? <p className="mt-1 min-w-0 text-text-main">{tk.latestMessage}</p> : null}
             </div>
           ))
         )}
