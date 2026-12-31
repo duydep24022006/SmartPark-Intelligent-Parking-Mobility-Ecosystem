@@ -16,9 +16,9 @@ async function trial(index,refreshDelay){const ctx=await browser.newContext({vie
   if(u.hostname==='fonts.googleapis.com')return r.fulfill({contentType:'text/css',body:''});
   if(u.origin!==origin){external.push(u.hostname);return r.abort();}
   if(!path.startsWith('/api/'))return r.continue();
-  if(path.endsWith('/public/lots')||path.endsWith('/auth/refresh')){const entry={path,start:performance.now()-base,end:null};calls.push(entry);await sleep(path.endsWith('/public/lots')?60:refreshDelay);return r.fulfill({json:path.endsWith('/public/lots')?lots:{accessToken:'synthetic-fixture-only',tokenType:'Bearer'}});}
+  if(path.endsWith('/public/lots')||path.endsWith('/auth/refresh')){const entry={path,start:performance.now()-base,end:null};calls.push(entry);await sleep(path.endsWith('/public/lots')?60:refreshDelay);return r.fulfill({json:path.endsWith('/public/lots')?lots:{accessToken:'synthetic-fixture-only',tokenType:'Bearer',expiresIn:600,userId:'22000000-0000-4000-8000-000000000001',smartId:'synthetic',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}]}});}
   if(q.method()!=='GET'){mutations.push(q.method()+' '+path);return r.abort();}
-  if(path.endsWith('/me/dashboard'))return r.fulfill({json:{userId:'synthetic',smartId:'synthetic',fullName:'Synthetic',email:'',phone:null,wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:'INACTIVE'},vehicles:[],sessions:[],reservations:[],transactions:[]}});
+  if(path.endsWith('/me/dashboard'))return r.fulfill({json:{userId:'22000000-0000-4000-8000-000000000001',smartId:'synthetic',fullName:'Synthetic',email:'',phone:null,wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:'INACTIVE'},vehicles:[],sessions:[],reservations:[],transactions:[]}});
   if(path.endsWith('/me/passes'))return r.fulfill({json:{myPasses:[],availablePlans:[]}});
   if(path.endsWith('/me/residential'))return r.fulfill({json:{units:[],bills:[]}});
   if(path.endsWith('/me/loyalty'))return r.fulfill({json:{tier:'BASIC',pointsBalance:0,lifetimePoints:0,activePromotions:[]}});

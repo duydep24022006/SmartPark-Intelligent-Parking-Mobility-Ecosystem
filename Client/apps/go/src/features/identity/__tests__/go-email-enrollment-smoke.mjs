@@ -6,14 +6,14 @@ import { join } from "node:path";
 const {chromium}=createRequire(import.meta.url)("playwright");
 const origin="http://127.0.0.1:3400", prefix="/api/backend/api/v1/me/email-otp", evidence=process.env.GO_ENROLLMENT_EVIDENCE;
 const email="legacy@example.invalid", password="Synthetic9!", code="135790";
-const dashboard={userId:"legacy-u",smartId:"SP-LEGACY",fullName:"Khách thử",email,phone:null,wallet:{mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[],sessions:[],reservations:[],transactions:[]};
+const dashboard={userId:'22000000-0000-4000-8000-000000000001',smartId:"SP-LEGACY",fullName:"Khách thử",email,phone:null,wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[],sessions:[],reservations:[],transactions:[]};
 const challenge=i=>`00000000-0000-4000-8000-${String(i).padStart(12,"0")}`;
 async function run(browser,width,height){
 const p=await browser.newPage({viewport:{width,height}});p.setDefaultTimeout(15000);await p.clock.install();
 const calls=[],errors=[],unexpected=[];let authenticated=true,unavailable=true,verified=false,serial=0;
 p.on("pageerror",e=>errors.push(e.message));
 await p.route("**/*",async route=>{const req=route.request(),url=new URL(req.url());if(url.origin!==origin)return route.abort();if(!url.pathname.startsWith("/api/"))return route.continue();const path=url.pathname,method=req.method(),body=method==="POST"?req.postDataJSON():null;calls.push({path,method,body});
-if(path.endsWith("/auth/refresh"))return authenticated?route.fulfill({json:{accessToken:"synthetic-token",tokenType:"Bearer"}}):route.fulfill({status:401,json:{}});
+if(path.endsWith("/auth/refresh"))return authenticated?route.fulfill({json:{accessToken:'synthetic-token',tokenType:'Bearer',expiresIn:600,userId:'22000000-0000-4000-8000-000000000001',smartId:'SP-LEGACY',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}]}}):route.fulfill({status:401,json:{}});
 if(path.endsWith("/me/dashboard"))return route.fulfill({json:dashboard});
 if(path===prefix+"/status")return unavailable?route.fulfill({status:503,json:{}}):route.fulfill({json:{verified,email}});
 if(path===prefix+"/enroll/request"){if(body.currentPassword!==password)return route.fulfill({status:401,json:{message:"Do not display underlying auth detail"}});return route.fulfill({status:202,json:{status:"ACCEPTED",challengeId:challenge(++serial),expiresInSeconds:300,retryAfterSeconds:60}});}

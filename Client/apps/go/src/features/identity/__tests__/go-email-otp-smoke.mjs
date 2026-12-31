@@ -11,7 +11,7 @@ const fixturePolicy={policyId,version:2,title:"Chính sách kiểm thử",text:"
 const prefix="/api/backend/api/v1/auth/go/email-otp";
 const challenge=i=>`00000000-0000-4000-8000-${String(i).padStart(12,"0")}`;
 const validCode="135790", invalidCode="246801"; // Mock-only codes never accepted by production.
-const dashboard={userId:"u1",smartId:"SP-SYNTHETIC",fullName:"Tài xế thử",email,phone:"",wallet:{mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[],sessions:[],reservations:[],transactions:[]};
+const dashboard={userId:'22000000-0000-4000-8000-000000000001',smartId:"SP-SYNTHETIC",fullName:"Tài xế thử",email,phone:"",wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[],sessions:[],reservations:[],transactions:[]};
 async function fixture(browser,width,height){
   const page=await browser.newPage({viewport:{width,height}});page.setDefaultTimeout(15000);
   const calls=[],unexpected=[],errors=[];let serial=0,policyUnavailable=true,requestFailure=0,completeFailure=0,session=false;
@@ -31,10 +31,10 @@ async function fixture(browser,width,height){
       if(body.code!==validCode)return route.fulfill({status:401,json:{message:"MUST_NOT_SHOW_ACCOUNT_EXISTENCE"}});
       if(path.endsWith("/register"))return route.fulfill({status:201,json:{status:"REGISTERED"}});
       if(path.endsWith("/reset-password"))return route.fulfill({json:{status:"PASSWORD_RESET"}});
-      session=true;return route.fulfill({headers:{"Set-Cookie":"sp_refresh_go=synthetic-refresh; HttpOnly; SameSite=Lax; Path=/api/backend/api/v1/auth"},json:{accessToken:"synthetic-access",tokenType:"Bearer"}});
+      session=true;return route.fulfill({headers:{"Set-Cookie":"sp_refresh_go=synthetic-refresh; HttpOnly; SameSite=Lax; Path=/api/backend/api/v1/auth"},json:{accessToken:'synthetic-access',tokenType:'Bearer',userId:'22000000-0000-4000-8000-000000000001',smartId:'SP-SYNTHETIC',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}],expiresIn:600}});
     }
-    if(path.endsWith("/auth/refresh"))return session&&req.headers().cookie?.includes("sp_refresh_go=synthetic-refresh")?route.fulfill({json:{accessToken:"synthetic-access",tokenType:"Bearer"}}):route.fulfill({status:401,json:{}});
-    if(path.endsWith("/auth/login")){session=true;return route.fulfill({headers:{"Set-Cookie":"sp_refresh_go=synthetic-refresh; HttpOnly; SameSite=Lax; Path=/api/backend/api/v1/auth"},json:{accessToken:"synthetic-access",tokenType:"Bearer"}});}
+    if(path.endsWith("/auth/refresh"))return session&&req.headers().cookie?.includes("sp_refresh_go=synthetic-refresh")?route.fulfill({json:{accessToken:'synthetic-access',tokenType:'Bearer',userId:'22000000-0000-4000-8000-000000000001',smartId:'SP-SYNTHETIC',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}],expiresIn:600}}):route.fulfill({status:401,json:{}});
+    if(path.endsWith("/auth/login")){session=true;return route.fulfill({headers:{"Set-Cookie":"sp_refresh_go=synthetic-refresh; HttpOnly; SameSite=Lax; Path=/api/backend/api/v1/auth"},json:{accessToken:'synthetic-access',tokenType:'Bearer',userId:'22000000-0000-4000-8000-000000000001',smartId:'SP-SYNTHETIC',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}],expiresIn:600}});}
     if(method!=="GET")unexpected.push(path);
     if(path.endsWith("/me/dashboard"))return route.fulfill({json:dashboard});
     if(path.endsWith("/me/passes"))return route.fulfill({json:{myPasses:[],availablePlans:[]}});

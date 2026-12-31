@@ -16,22 +16,34 @@ const CREDIT_STATUS_VI: Record<string, { label: string; tone: "success" | "warni
 };
 
 export default function GoWalletPage() {
+  const { backendConnected, userSmartId, walletSnapshotId } = useGo();
+  // Discard local form draft/notice state when the confirmed wallet owner changes.
+  return <GoWalletContent key={backendConnected ? userSmartId + ":" + (walletSnapshotId ?? "no-wallet") : "disconnected"} />;
+}
+
+function GoWalletContent() {
   const {
+    backendConnected,
+    userSmartId,
     mainBalance,
     bonusBalance,
     creditSummary,
     autoPay,
     toggleAutoPayLive,
     repayPostpaidLive,
+    walletSnapshotId,
     walletLimits,
+    reloadWalletLimitsLive,
     updateWalletLimitsLive,
     transactions,
   } = useGo();
   const [busy, setBusy] = useState(false);
+  const [reloadingLimits, setReloadingLimits] = useState(false);
   const [repayAmount, setRepayAmount] = useState("");
   const [oneTapLimit, setOneTapLimit] = useState("100000");
   const [dailyLimit, setDailyLimit] = useState("500000");
   const [lowBalanceThreshold, setLowBalanceThreshold] = useState("50000");
+  const [displayedLimitsSnapshot, setDisplayedLimitsSnapshot] = useState<typeof walletLimits>(null);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
@@ -40,6 +52,8 @@ export default function GoWalletPage() {
       setDailyLimit(String(walletLimits.dailyLimit));
       setLowBalanceThreshold(String(walletLimits.lowBalanceThreshold));
     }
+    // Expose fields only after their independent snapshot has been copied.
+    setDisplayedLimitsSnapshot(walletLimits);
   }, [walletLimits]);
 
   async function handleToggleAutoPay() {
@@ -80,6 +94,10 @@ export default function GoWalletPage() {
     setNotice({ tone: res.ok ? "success" : "error", text: res.message });
   }
 
+  // A received identity indicates a past dashboard snapshot, not live freshness.
+  const hasDashboard = backendConnected && Boolean(userSmartId && userSmartId !== "—");
+  const hasWallet = hasDashboard && walletSnapshotId !== null;
+  const hasLimits = hasWallet && walletLimits !== null && displayedLimitsSnapshot === walletLimits;
   const creditMeta = CREDIT_STATUS_VI[creditSummary.creditStatus] ?? CREDIT_STATUS_VI.INACTIVE!;
 
   return (
@@ -89,16 +107,22 @@ export default function GoWalletPage() {
       <section className="flex flex-col gap-3 rounded-2xl bg-primary-navy p-5 text-on-primary-navy">
         <div className="text-label-sm text-white/75">Số dư ví chính</div>
         <div data-testid="go-main-balance" className="font-mono text-page-title tabular-nums">
-          {formatVnd(mainBalance)}
+          {hasWallet ? formatVnd(mainBalance) : "—"}
         </div>
-        <div className="text-label-sm text-brand-yellow">Ví thưởng: {formatVnd(bonusBalance)}</div>
-        <Link
+        <div className="text-label-sm text-brand-yellow">Ví thưởng: {hasWallet ? formatVnd(bonusBalance) : "—"}</div>
+        <p role="status" className="text-label-sm text-white/75">
+          {hasWallet
+            ? "Dữ liệu ví đã tải gần nhất, chưa xác nhận cập nhật trực tiếp."
+            : hasDashboard ? "Tài khoản chưa có ví SmartPark."
+            : "Chưa xác nhận dữ liệu ví. Vui lòng chờ hoặc cập nhật lại."}
+        </p>
+        {(!hasDashboard || hasWallet) ? <Link
           href="/topup"
           className="mt-2 flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-brand-yellow font-label text-label-md text-on-brand-yellow"
         >
           <PlusCircle className="h-5 w-5" aria-hidden="true" />
           <span>Nạp tiền nhanh</span>
-        </Link>
+        </Link> : null}
       </section>
 
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
@@ -107,22 +131,22 @@ export default function GoWalletPage() {
             <Wallet className="h-4 w-4 text-primary-navy" aria-hidden="true" />
             <h2 className="font-title text-card-title">Ví trả sau SmartPark</h2>
           </div>
-          <StatusBadge tone={creditMeta.tone}>{creditMeta.label}</StatusBadge>
+          <StatusBadge tone={hasWallet ? creditMeta.tone : "neutral"}>{hasWallet ? creditMeta.label : "Chưa xác nhận"}</StatusBadge>
         </div>
         <div className="grid grid-cols-2 gap-2 pt-1 text-body-sm">
           <div className="rounded-lg bg-surface-bg p-2.5">
             <div className="text-xs text-text-secondary">Hạn mức được cấp</div>
-            <div className="font-mono font-semibold tabular-nums">{formatVnd(creditSummary.creditLimit)}</div>
+            <div className="font-mono font-semibold tabular-nums">{hasWallet ? formatVnd(creditSummary.creditLimit) : "—"}</div>
           </div>
           <div className="rounded-lg bg-surface-bg p-2.5">
             <div className="text-xs text-text-secondary">Dư nợ hiện tại</div>
             <div className="font-mono font-semibold tabular-nums text-error">
-              {formatVnd(creditSummary.creditUsed)}
+              {hasWallet ? formatVnd(creditSummary.creditUsed) : "—"}
             </div>
           </div>
         </div>
 
-        {creditSummary.creditUsed > 0 ? (
+        {hasWallet && creditSummary.creditUsed > 0 ? (
           <div className="flex flex-col gap-2 border-t border-border-default pt-3">
             <div className="text-xs text-text-secondary">
               Thanh toán dư nợ từ Ví chính (tự động khôi phục trạng thái nếu trả hết nợ quá hạn)
@@ -159,6 +183,7 @@ export default function GoWalletPage() {
             Qua cổng không cần dừng chờ thanh toán thủ công.
           </p>
         </div>
+        {hasWallet ? (
         <button
           type="button"
           role="switch"
@@ -173,6 +198,9 @@ export default function GoWalletPage() {
         >
           {busy ? "..." : autoPay ? "Đang bật" : "Đã tắt"}
         </button>
+        ) : (
+          <span className="rounded-lg bg-surface-subtle px-3 py-2 text-xs text-text-secondary">Chưa xác nhận</span>
+        )}
       </section>
 
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
@@ -180,6 +208,23 @@ export default function GoWalletPage() {
           <ShieldCheck className="h-4 w-4 text-action-blue" aria-hidden="true" />
           <h2 className="font-title text-card-title">Hạn mức bảo vệ ví</h2>
         </div>
+        <p role="status" className="text-xs text-text-secondary">
+          {hasLimits
+            ? "Hạn mức đã tải gần nhất, chưa xác nhận cập nhật trực tiếp."
+            : hasDashboard && !hasWallet ? "Tài khoản chưa có ví SmartPark."
+            : "Chưa xác nhận hạn mức bảo vệ ví. Vui lòng chờ hoặc cập nhật lại."}
+        </p>
+        {hasWallet && !hasLimits ? (
+          <button type="button" disabled={reloadingLimits}
+            onClick={async () => {
+              setReloadingLimits(true);
+              try { await reloadWalletLimitsLive(); } finally { setReloadingLimits(false); }
+            }}
+            className="min-h-[44px] self-start rounded-md border border-border-strong px-4 py-2 text-label-sm">
+            {reloadingLimits ? "Đang tải hạn mức..." : "Tải lại hạn mức bảo vệ ví"}
+          </button>
+        ) : null}
+        {hasLimits ? (
         <form onSubmit={handleSaveLimits} className="grid grid-cols-1 gap-2.5 text-xs">
           <label className="flex flex-col gap-1">
             <span className="text-text-secondary">Hạn mức trừ 1 chạm không cần PIN (VND)</span>
@@ -222,15 +267,19 @@ export default function GoWalletPage() {
             Lưu hạn mức bảo vệ ví
           </button>
         </form>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-2 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-card-title">Lịch sử giao dịch gần đây</h2>
         <div className="divide-y divide-border-default">
-          {transactions.length === 0 ? (
+          {!hasWallet ? (
+            <p className="py-3 text-center text-body-sm text-text-secondary">{hasDashboard ? "Tài khoản chưa có ví SmartPark." : "Chưa xác nhận lịch sử giao dịch."}</p>
+          ) : null}
+          {hasWallet && transactions.length === 0 ? (
             <p className="py-3 text-center text-body-sm text-text-secondary">Chưa có giao dịch ví nào.</p>
           ) : null}
-          {transactions.map((tx) => (
+          {hasWallet && transactions.map((tx) => (
             <div key={tx.id} className="flex items-center justify-between py-2.5 text-body-sm">
               <div>
                 <div className="font-medium text-text-main">{tx.title}</div>

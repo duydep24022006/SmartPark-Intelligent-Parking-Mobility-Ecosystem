@@ -39,9 +39,9 @@ async function setup(browser, width, height) {
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
     if (url.pathname.endsWith("/public/lots")) return route.fulfill({ status, json: lots });
-    if (url.pathname.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken: "synthetic-fixture-only", tokenType: "Bearer" } });
+    if (url.pathname.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken:'synthetic-fixture-only',tokenType:'Bearer',expiresIn:600,userId:'22000000-0000-4000-8000-000000000001',smartId:'synthetic',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}] } });
     if (url.pathname.endsWith("/me/dashboard")) return route.fulfill({ json: {
-      userId: "synthetic", smartId: "synthetic", fullName: "Synthetic", email: "", phone: null,
+      userId:'22000000-0000-4000-8000-000000000001', smartId: "synthetic", fullName: "Synthetic", email: "", phone: null,
       wallet: { walletId: null, mainBalance: 0, bonusBalance: 0, oneTapEnabled: false, creditEnabled: false, creditLimit: 0, creditUsed: 0, creditStatus: "INACTIVE" },
       vehicles: [], sessions: [], reservations: [], transactions: [],
     }});
