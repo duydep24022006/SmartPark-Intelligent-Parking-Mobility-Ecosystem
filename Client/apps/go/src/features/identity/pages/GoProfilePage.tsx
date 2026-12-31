@@ -43,7 +43,11 @@ function GoProfileContent() {
     <GoShell headerTitle="Cá nhân & Dịch vụ" headerSubtitle={`${userFullName} • ${userSmartId}`}>
       {notice ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
 
-      <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-surface-subtle p-1 text-xs font-semibold">
+      <div
+        role="group"
+        aria-label="Danh mục hồ sơ cá nhân"
+        className="grid grid-cols-4 gap-1.5 rounded-xl bg-surface-subtle p-1 text-xs font-semibold"
+      >
         {(
           [
             { id: "ACCOUNT", label: "Xe & Hồ sơ" },
@@ -55,8 +59,9 @@ function GoProfileContent() {
           <button
             key={item.id}
             type="button"
+            aria-pressed={tab === item.id}
             onClick={() => setTab(item.id)}
-            className={`min-h-[38px] rounded-lg px-2 transition-colors ${
+            className={`min-h-[44px] rounded-lg px-2 transition-colors ${
               tab === item.id
                 ? "bg-primary-navy text-white"
                 : "text-text-secondary hover:bg-surface"

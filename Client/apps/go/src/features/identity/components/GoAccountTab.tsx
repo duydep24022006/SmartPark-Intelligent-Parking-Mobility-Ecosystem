@@ -121,7 +121,7 @@ export function GoAccountTab({
                 <button
                   type="button"
                   onClick={() => void handleToggleLock(v.id, !v.theftLocked)}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border-strong bg-surface px-3 text-xs font-semibold text-text-main"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-border-strong bg-surface px-3 text-xs font-semibold text-text-main"
                 >
                   {v.theftLocked ? (
                     <>
@@ -138,7 +138,7 @@ export function GoAccountTab({
                 <button
                   type="button"
                   onClick={() => void handleRemove(v.id)}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-error/40 bg-surface px-3 text-xs font-semibold text-error"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-error/40 bg-surface px-3 text-xs font-semibold text-error"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Gỡ xe</span>
@@ -216,13 +216,14 @@ export function GoAccountTab({
             type="text"
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
+            aria-label="Họ tên hiển thị"
             placeholder="Cập nhật họ tên hiển thị..."
-            className="min-h-[40px] flex-1 rounded-lg border border-border-strong bg-surface px-3 text-xs"
+            className="min-h-[44px] flex-1 rounded-lg border border-border-strong bg-surface px-3 text-xs"
           />
           <button
             type="submit"
             disabled={busy}
-            className="min-h-[40px] rounded-lg bg-primary-navy px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+            className="min-h-[44px] rounded-lg bg-primary-navy px-3.5 text-xs font-semibold text-white disabled:opacity-50"
           >
             Lưu tên
           </button>
@@ -237,22 +238,26 @@ export function GoAccountTab({
         <form onSubmit={handleChangePassword} className="flex flex-col gap-2">
           <input
             type="password"
+            autoComplete="current-password"
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
+            aria-label="Mật khẩu hiện tại"
             placeholder="Mật khẩu hiện tại"
-            className="min-h-[42px] rounded-lg border border-border-strong bg-surface px-3 text-sm"
+            className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 text-sm"
           />
           <input
             type="password"
+            autoComplete="new-password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
+            aria-label="Mật khẩu mới (tối thiểu 8 ký tự)"
             placeholder="Mật khẩu mới (tối thiểu 8 ký tự)"
-            className="min-h-[42px] rounded-lg border border-border-strong bg-surface px-3 text-sm"
+            className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 text-sm"
           />
           <button
             type="submit"
             disabled={busy}
-            className="min-h-[42px] rounded-lg bg-action-blue px-4 text-xs font-semibold text-white disabled:opacity-50"
+            className="min-h-[44px] rounded-lg bg-action-blue px-4 text-xs font-semibold text-white disabled:opacity-50"
           >
             Cập nhật mật khẩu mới
           </button>

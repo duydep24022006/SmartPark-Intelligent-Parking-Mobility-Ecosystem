@@ -135,14 +135,15 @@ export default function GoWalletPage() {
                 step={1000}
                 value={repayAmount}
                 onChange={(e) => setRepayAmount(e.target.value)}
+                aria-label="Số tiền thanh toán dư nợ ví trả sau (VNĐ)"
                 placeholder={`Tối đa ${creditSummary.creditUsed.toLocaleString("vi-VN")}đ`}
-                className="min-h-[42px] flex-1 rounded-lg border border-border-strong bg-surface px-3 text-sm"
+                className="min-h-[44px] flex-1 rounded-lg border border-border-strong bg-surface px-3 text-sm"
               />
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRepayPostpaid(Number(repayAmount || creditSummary.creditUsed))}
-                className="min-h-[42px] rounded-lg bg-action-blue px-3.5 text-xs font-semibold text-white disabled:opacity-50"
+                className="min-h-[44px] rounded-lg bg-action-blue px-3.5 text-xs font-semibold text-white disabled:opacity-50"
               >
                 {repayAmount ? "Trả phần này" : "Trả toàn bộ nợ"}
               </button>
@@ -216,7 +217,7 @@ export default function GoWalletPage() {
           <button
             type="submit"
             disabled={busy}
-            className="min-h-[42px] rounded-lg bg-primary-navy px-4 text-xs font-semibold text-white disabled:opacity-50"
+            className="min-h-[44px] rounded-lg bg-primary-navy px-4 text-xs font-semibold text-white disabled:opacity-50"
           >
             Lưu hạn mức bảo vệ ví
           </button>

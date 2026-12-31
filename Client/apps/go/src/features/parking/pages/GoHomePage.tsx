@@ -63,7 +63,7 @@ export default function GoHomePage() {
           type="button"
           disabled={refreshing}
           onClick={() => void handleRefresh()}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-action-blue hover:bg-surface-bg disabled:opacity-50"
+          className="inline-flex min-h-[44px] items-center gap-1 rounded-md px-3 py-2 font-semibold text-action-blue hover:bg-surface-bg disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
           <span>Làm mới</span>
