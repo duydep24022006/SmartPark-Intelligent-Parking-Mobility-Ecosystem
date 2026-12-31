@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, PhoneCall, Radio, ShieldCheck } from "lucide-react";
 import { computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
+import { isPartnerSessionClosed } from "../types/session-state";
 import {
   readLastGateLiveEvent,
   subscribeGateLiveEvents,
@@ -19,7 +20,7 @@ const RealQrCode = dynamic(
 );
 
 export default function GateDisplayPage() {
-  const { currentLot, sessions } = usePartner();
+  const { currentLot, sessions, sessionsConfirmed } = usePartner();
   const [liveEvent, setLiveEvent] = useState<GateLiveEvent | null>(null);
 
   useEffect(() => {
@@ -30,7 +31,7 @@ export default function GateDisplayPage() {
     });
   }, []);
 
-  const fallbackSession = sessions.find((s) => s.state !== "EXITED") ?? null;
+  const fallbackSession = sessionsConfirmed ? sessions.find((s) => !isPartnerSessionClosed(s.state)) ?? null : null;
   const available = computeAvailableCapacity(currentLot);
 
   const status = liveEvent?.status ?? (fallbackSession ? "AWAITING_PAYMENT" : "IDLE");

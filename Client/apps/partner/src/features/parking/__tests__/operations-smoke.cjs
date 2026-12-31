@@ -18,7 +18,7 @@ const lot='lot-synthetic';
 const otherLot='lot-synthetic-other';
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 async function awaitSignal(signal,label){let timer;try{await Promise.race([signal.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' timed out')),10000);})]);}finally{clearTimeout(timer);}}
-const fixture=Array.from({length: 12},(_,i)=>({id:'synthetic-'+i,plate:i===0?'29A-123.45':`30K-${10000+i}`,customerName:i===0?'Nguyễn Văn An':`Khách thử ${i+1}`,smartId:'SP-SYNTH-'+i,entryAt:'2026-12-30T09:00:00Z',totalFee:10000+i*1000,status:i===1?'PAID':i===2?'COMPLETED':'ACTIVE',ticketQrCode:'TEST-TICKET-'+i,theftLocked:i===3,requiresSmartPassQr:i===0,exitQrVerified:i===1,parkingNote:i===4?'Evidence':null}));
+const fixture=Array.from({length: 12},(_,i)=>({id:'synthetic-'+i,lotId:lot,plate:i===0?'29A-123.45':`30K-${10000+i}`,customerName:i===0?'Nguyễn Văn An':`Khách thử ${i+1}`,smartId:'SP-SYNTH-'+i,entryAt:'2026-12-30T09:00:00Z',totalFee:10000+i*1000,status:i===1?'PAID':i===2?'COMPLETED':'ACTIVE',ticketQrCode:'TEST-TICKET-'+i,theftLocked:i===3,requiresSmartPassQr:i===0,exitQrVerified:i===1,parkingNote:i===4?'Evidence':null}));
 (async()=>{
 const browser=await chromium.launch({headless:true});
 try{

@@ -25,6 +25,7 @@ import {
   formatVnd,
 } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
+import { isPartnerSessionClosed } from "../types/session-state";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
 import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
@@ -63,7 +64,7 @@ export default function GateSimulatorPage() {
     selectedLotId,
     setSelectedLotId,
     currentLot,
-    sessions,
+    sessions, sessionsConfirmed, canActOnSession, loadState, reloadSessions,
     offlineMode,
     setOfflineMode,
     offlineQueueCount,
@@ -101,7 +102,7 @@ export default function GateSimulatorPage() {
     },
   ]);
 
-  const activeSessions = sessions.filter((s) => s.state !== "EXITED");
+  const activeSessions = sessionsConfirmed ? sessions.filter((s) => !isPartnerSessionClosed(s.state) && canActOnSession(s.id)) : [];
   const selectedExitSession =
     activeSessions.find((s) => s.id === selectedExitSessionId) ?? activeSessions[0] ?? null;
   const evidence=useGateEvidence(direction,direction==="EXIT"?selectedExitSession?.id??"":"",direction==="ENTRY"?entryPlate:exitPlate);
@@ -109,7 +110,7 @@ export default function GateSimulatorPage() {
   const [scannerRevision,setScannerRevision]=useState(0);
   const scannerScopeKey=`${ownerKey}|${direction}|${direction==="EXIT"?selectedExitSession?.id??"":""}|${scannerRevision}`;
   const scannerScopeRef=useRef(scannerScopeKey);scannerScopeRef.current=scannerScopeKey;
-  const canUseScanner=()=>!busyRef.current&&scannerScopeRef.current===scannerScopeKey;
+  const canUseScanner=()=>!busyRef.current&&scannerScopeRef.current===scannerScopeKey&&(direction==="ENTRY" || (selectedExitSession !== null && canActOnSession(selectedExitSession.id)));
   function clearScannerPreview(){scannerScopeRef.current="";setScannerRevision(prev=>prev+1);}
   const [viewer,setViewer]=useState<{key:string;id:string;plate:string}|null>(null);
   useEffect(()=>{setViewer(null);},[ownerKey,backendConnected]);
@@ -129,6 +130,15 @@ export default function GateSimulatorPage() {
       }
     }
   }, [direction, selectedExitSession?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (direction !== "EXIT" || sessionsConfirmed || loadState.sessions === "loading" || loadState.lots === "loading") return;
+    setExitPlate("");
+    setExitQrToken("");
+    setManualOverride(false);
+    setOverrideReason("");
+    setSelectedExitSessionId("");
+  }, [direction, sessionsConfirmed, loadState.sessions, loadState.lots]);
 
   const available = computeAvailableCapacity(currentLot);
 
@@ -278,7 +288,7 @@ export default function GateSimulatorPage() {
   }
 
   async function handleExitStep1PayLive() {
-    if (!selectedExitSession) {
+    if (!selectedExitSession || !canActOnSession(selectedExitSession.id)) {
       setFeedback({ tone: "warning", text: "Không có phiên xe đang gửi nào để xử lý ra cổng." });
       return;
     }
@@ -324,7 +334,7 @@ export default function GateSimulatorPage() {
   }
 
   async function handleExitStep2ConfirmLive() {
-    if (!selectedExitSession) {
+    if (!selectedExitSession || !canActOnSession(selectedExitSession.id)) {
       setFeedback({ tone: "warning", text: "Không có phiên xe nào được chọn để xác nhận ra bãi." });
       return;
     }
@@ -604,7 +614,7 @@ export default function GateSimulatorPage() {
                 <span className="font-semibold">Phiên xe đang trong bãi cần cho ra</span>
                 <select
                   value={selectedExitSession?.id ?? ""}
-                  disabled={busy}
+                  disabled={busy || !sessionsConfirmed}
                   onChange={(e) => {
                     const found = activeSessions.find((x) => x.id === e.target.value);
                     clearScannerPreview();
@@ -618,7 +628,7 @@ export default function GateSimulatorPage() {
                   className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 font-mono text-sm"
                 >
                   {activeSessions.length === 0 ? (
-                    <option value="">Không có xe nào đang trong bãi</option>
+                    <option value="">{!sessionsConfirmed ? "Chưa xác nhận danh sách xe" : sessions.length >= 80 ? "Không có xe phù hợp trong các phiên đã tải" : "Không có xe nào đang trong bãi"}</option>
                   ) : (
                     activeSessions.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -629,6 +639,10 @@ export default function GateSimulatorPage() {
                 </select>
               </label>
 
+              {!sessionsConfirmed ? <AlertBanner tone="warning">
+                {loadState.sessions === "forbidden" ? "Bạn không có quyền xem danh sách xe." : "Chưa xác nhận dữ liệu phiên xe. Không thể xử lý ra cổng."}
+                {loadState.sessions !== "loading" && !offlineMode ? <button type="button" onClick={() => void reloadSessions()} className="ml-2 min-h-11 font-semibold underline">Tải lại danh sách xe</button> : null}
+              </AlertBanner> : sessions.length >= 80 ? <p className="text-xs text-warning-text">Chỉ hiển thị các phiên đã tải (tối đa 80 phiên gần đây).</p> : null}
               {selectedExitSession?.theftLocked ? (
                 <AlertBanner tone="error" title="CẢNH BÁO AN NINH: XE ĐANG BẬT KHÓA CHỐNG TRỘM">
                   Phương tiện <strong>{selectedExitSession.plate}</strong> đang bật chế độ Khóa chống trộm từ ứng dụng SmartPark Go. Hệ thống đã <strong>khóa cứng thanh chắn Barrier</strong>!
@@ -640,8 +654,8 @@ export default function GateSimulatorPage() {
                   <span className="font-semibold">1. Biển số đối chiếu tại cổng ra *</span>
                   <input
                     type="text"
-                    value={exitPlate}
-                    disabled={busy}
+                    value={sessionsConfirmed ? exitPlate : ""}
+                    disabled={busy || !sessionsConfirmed}
                     onChange={(e) => setExitPlate(e.target.value)}
                     placeholder="Nhập biển số xe ra"
                     className="min-h-[42px] rounded-lg border border-border-strong px-3 font-mono text-sm uppercase"
@@ -655,8 +669,8 @@ export default function GateSimulatorPage() {
                   </span>
                   <input
                     type="text"
-                    disabled={busy || manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
-                    value={selectedExitSession?.exitQrVerified ? "ĐÃ XÁC THỰC QR ✓" : exitQrToken}
+                    disabled={busy || !sessionsConfirmed || manualOverride || Boolean(selectedExitSession?.exitQrVerified)}
+                    value={!sessionsConfirmed ? "" : selectedExitSession?.exitQrVerified ? "ĐÃ XÁC THỰC QR ✓" : exitQrToken}
                     onChange={(e) => setExitQrToken(e.target.value)}
                     placeholder={
                       selectedExitSession?.requiresSmartPassQr
@@ -694,7 +708,7 @@ export default function GateSimulatorPage() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  disabled={busy || !selectedExitSession || selectedExitSession.state === "PAID_PENDING_EXIT"}
+                  disabled={busy || !sessionsConfirmed || !selectedExitSession || !canActOnSession(selectedExitSession.id) || selectedExitSession.state === "PAID_PENDING_EXIT"}
                   onClick={() => void handleExitStep1PayLive()}
                   className="min-h-[48px] rounded-xl bg-brand-yellow px-4 text-sm font-semibold text-on-brand-yellow disabled:opacity-50"
                 >
@@ -702,7 +716,7 @@ export default function GateSimulatorPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !selectedExitSession}
+                  disabled={busy || !sessionsConfirmed || !selectedExitSession || !canActOnSession(selectedExitSession.id)}
                   onClick={() => void handleExitStep2ConfirmLive()}
                   className="min-h-[48px] rounded-xl bg-action-blue px-4 text-sm font-semibold text-white hover:bg-action-blue-hover disabled:opacity-50"
                 >

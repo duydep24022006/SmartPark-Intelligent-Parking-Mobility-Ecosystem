@@ -35,7 +35,7 @@ export default function PartnerLoginPage() {
   const controller = useRef<AbortController | null>(null);
   useEffect(() => { setPending(null); return () => controller.current?.abort(); }, [setPending]);
   const [identifier, setIdentifier] = useState(IS_DEV && !enabled ? (DEMO_LOT_ACCOUNTS[0]?.email ?? "") : "");
-  const [password, setPassword] = useState(IS_DEV && !enabled ? "SmartPark@2026" : "");
+  const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

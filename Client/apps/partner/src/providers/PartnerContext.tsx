@@ -3,7 +3,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   computeAvailableCapacity,
-  formatShortVnTime,
   runWithConcurrencyLimit,
   smartParkFetch,
   type ApiResult,
@@ -21,8 +20,9 @@ import {
   type LiveServicePlan,
   type LiveStaffMember,
   type PartnerRole,
-  type SessionLifecycleState,
 } from "@smartpark/ui";
+import { isPartnerSessionClosed, parsePartnerSessions, type PartnerSession } from "@/features/parking/types/session-state";
+export type { PartnerSession } from "@/features/parking/types/session-state";
 import { verifyPartnerOtp, partnerOtpError } from "@/features/identity/partner-otp-api";
 import { evidenceFailure, listGateEvidence, readGateEvidence, uploadGateEvidence, type EvidenceDirection, type EvidenceMeta, type EvidenceResult, type EvidenceScope } from "@/features/parking/api/gate-evidence";
 
@@ -38,30 +38,6 @@ export interface PartnerLot {
   mode: "Tự động" | "Bán tự động" | "Thủ công";
   lotType: string;
 }
-
-export interface PartnerSession {
-  id: string;
-  plate: string;
-  customer: string;
-  smartId: string;
-  entryTime: string;
-  fee: number;
-  state: SessionLifecycleState;
-  ticketQrCode: string;
-  theftLocked: boolean;
-  requiresSmartPassQr: boolean;
-  exitQrVerified: boolean;
-}
-
-const IS_DEV = process.env.NODE_ENV === "development";
-
-const DEV_PARTNER_ACCOUNTS: Record<PartnerRole, { identifier: string; password: string }> | null = IS_DEV
-  ? {
-      OWNER: { identifier: "owner.alpha@smartpark.local", password: "SmartPark@2026" },
-      MANAGER: { identifier: "manager.alpha@smartpark.local", password: "SmartPark@2026" },
-      GUARD: { identifier: "guard.alpha@smartpark.local", password: "SmartPark@2026" },
-    }
-  : null;
 
 const LOT_TYPE_VI: Record<string, string> = {
   COMMERCIAL: "Thương mại",
@@ -82,14 +58,6 @@ function mapViModeToApi(mode: PartnerLot["mode"]): "AUTOMATED" | "SEMI_AUTOMATED
   if (mode === "Tự động") return "AUTOMATED";
   if (mode === "Bán tự động") return "SEMI_AUTOMATED";
   return "MANUAL";
-}
-
-function mapApiSessionState(status: LivePartnerSession["status"]): SessionLifecycleState {
-  if (status === "PAID") return "PAID_PENDING_EXIT";
-  if (status === "COMPLETED") return "EXITED";
-  if (status === "AWAITING_PAYMENT") return "AWAITING_PAYMENT";
-  if (status === "EXCEPTION") return "EXCEPTION";
-  return "ACTIVE";
 }
 
 export interface PartnerUserInfo {
@@ -141,6 +109,9 @@ interface PartnerStateValue {
   currentLot: PartnerLot;
   publicLots: LiveLotSummary[];
   sessions: PartnerSession[];
+  sessionsConfirmed: boolean;
+  canActOnSession: (id: string) => boolean;
+  reloadSessions: () => Promise<void>;
   liveCapabilities: LiveCapabilitiesResponse | null;
   liveResidents: LiveResidentRoom[];
   liveServices: LiveServicePlan[];
@@ -251,6 +222,15 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const [currentUser, setCurrentUserState] = useState<PartnerUserInfo | null>(null);
   const currentUserRef = useRef<PartnerUserInfo | null>(null);
   const setCurrentUser = useCallback((user: PartnerUserInfo | null) => {
+    const proof = verifiedSessionsRef.current;
+    if (proof && (!user || user.userId !== proof.operatorId ||
+      !user.grants.some(g => g.lotId === proof.lotId && g.role === proof.role))) {
+      sessionReadVersion.current++;
+      verifiedSessionsRef.current = null;
+      lastLoadedLotKeyRef.current = "";
+      setSessions([]);
+      setLoadState(prev => ({ ...prev, sessions: "forbidden" }));
+    }
     currentUserRef.current = user;
     setCurrentUserState(user);
   }, []);
@@ -271,7 +251,12 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   // Network-wide list requests are independent of individual lot detail generations.
   const listRequestRef = useRef<{ token: string; epoch: number; operatorId: string | undefined } | null>(null);
   const [loadState, setLoadState] = useState<PartnerLoadState>(INITIAL_LOAD_STATE);
+  const lotLoadStatusRef = useRef(loadState.lots);
+  lotLoadStatusRef.current = loadState.lots;
   const [sessions, setSessions] = useState<PartnerSession[]>([]);
+  // A gate command must match the latest successfully validated slice, even before React rerenders.
+  const sessionReadVersion = useRef(0);
+  const verifiedSessionsRef = useRef<{ token: string; lotId: string; operatorId: string; role: PartnerRole; epoch: number; scopeEpoch: number; rows: PartnerSession[] } | null>(null);
   const [liveCapabilities, setLiveCapabilities] = useState<LiveCapabilitiesResponse | null>(null);
   const [liveResidents, setLiveResidents] = useState<LiveResidentRoom[]>([]);
   const [liveServices, setLiveServices] = useState<LiveServicePlan[]>([]);
@@ -284,6 +269,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
 
   const clearLotDetails = useCallback(() => {
+    sessionReadVersion.current++;
+    verifiedSessionsRef.current = null;
     setLoadState(prev => ({ ...INITIAL_LOAD_STATE, lots: prev.lots, publicLots: prev.publicLots }));
     setSessions([]);
     setLiveCapabilities(null);
@@ -306,7 +293,13 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   }, [clearLotDetails]);
 
   const saveToken = useCallback((token: string | null) => {
-    if (tokenRef.current !== token) lastLoadedLotKeyRef.current = "";
+    if (tokenRef.current !== token) {
+      lastLoadedLotKeyRef.current = "";
+      sessionReadVersion.current++;
+      verifiedSessionsRef.current = null;
+      setSessions([]);
+      setLoadState(prev => ({ ...prev, sessions: token ? "loading" : "error" }));
+    }
     if (!token && listRequestRef.current) {
       listRequestRef.current = null;
       setLoadState(prev => ({
@@ -385,7 +378,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         ifMatch?: string | null;
         idempotencyKey?: string | null;
         body?: unknown;
-      } = {}
+      } = {},
+      beforeSend?: () => boolean
     ): Promise<ApiResult<T>> => {
       const epoch = sessionEpoch.current;
       const current = () => !authTransition.current && sessionEpoch.current === epoch;
@@ -399,12 +393,14 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       if (!token) {
         return { ok: false, status: 401, errorMessage: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại bằng tài khoản bãi xe của bạn." };
       }
+      if (beforeSend && !beforeSend()) return stale();
       let res = await smartParkFetch<T>(path, { ...options, token });
       if (!current()) return stale();
       if (!res.ok && res.status === 401) {
         const fresh = await refreshOrReauthenticate();
         if (!current()) return stale();
         if (fresh) {
+          if (beforeSend && !beforeSend()) return stale();
           res = await smartParkFetch<T>(path, { ...options, token: fresh });
         }
       }
@@ -412,6 +408,32 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     },
     [refreshOrReauthenticate]
   );
+
+  const loadSessionSlice = useCallback(async (token: string, lotId: string, activeRole: PartnerRole, current: () => boolean) => {
+    if (!current()) return;
+    const version = ++sessionReadVersion.current;
+    const userId = currentUserRef.current?.userId;
+    const epoch = sessionEpoch.current;
+    const scopeEpoch = lotScopeEpoch.current;
+    const ownsRead = () => current() && sessionReadVersion.current === version;
+    if (!ownsRead()) return;
+    verifiedSessionsRef.current = null;
+    setLoadState(prev => ownsRead() ? { ...prev, sessions: "loading" } : prev);
+    const res = await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/sessions`, { token });
+    if (!ownsRead()) return;
+    const hasGrant = Boolean(userId && currentUserRef.current?.userId === userId &&
+      currentUserRef.current?.grants.some(grant => grant.lotId === lotId && grant.role === activeRole));
+    const rows = res.ok && hasGrant ? parsePartnerSessions(res.data, lotId) : null;
+    const status: PartnerLoadStatus = !hasGrant || res.status === 403 ? "forbidden" : rows === null ? "error" : rows.length ? "ready" : "empty";
+    if (rows !== null && userId) {
+      verifiedSessionsRef.current = { token, lotId, operatorId: userId, role: activeRole, epoch, scopeEpoch, rows };
+      setSessions(rows);
+    } else {
+      // No old row or actionable gate detail is retained after a failed/unauthorized read.
+      setSessions([]);
+    }
+    setLoadState(prev => ownsRead() ? { ...prev, sessions: status } : prev);
+  }, []);
 
   const loadLotDetails = useCallback(async (token: string, lotId: string, activeRole: PartnerRole) => {
     const generation = ++lotGeneration.current;
@@ -427,31 +449,13 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       residents: "loading", services: "loading", staff: "loading", finance: "loading", devices: "loading", support: "loading",
     } : prev);
     // Wave 1 (max 2 concurrent requests): active parking sessions + lot capabilities (eliminates sequential waterfall).
-    const [sessRes, capRes] = await Promise.all([
-      smartParkFetch<LivePartnerSession[]>(`/api/v1/partner/lots/${lotId}/sessions`, { token }),
+    const [, capRes] = await Promise.all([
+      loadSessionSlice(token, lotId, activeRole, current),
       activeRole === "OWNER" || activeRole === "MANAGER"
         ? smartParkFetch<LiveCapabilitiesResponse>(`/api/v1/partner/lots/${lotId}/capabilities`, { token })
         : Promise.resolve(null),
     ]);
     if (!current()) return;
-    report("sessions", loadResult(sessRes, Array.isArray(sessRes.data), sessRes.data?.length === 0));
-    if (sessRes.ok && Array.isArray(sessRes.data)) {
-      setSessions(
-        sessRes.data.map((s) => ({
-          id: s.id,
-          plate: s.plate,
-          customer: s.customerName,
-          smartId: s.smartId,
-          entryTime: formatShortVnTime(s.entryAt),
-          fee: s.totalFee,
-          state: mapApiSessionState(s.status),
-          ticketQrCode: s.ticketQrCode ?? `SP-TKT-${s.id.slice(0, 6).toUpperCase()}`,
-          theftLocked: Boolean(s.theftLocked),
-          requiresSmartPassQr: Boolean(s.requiresSmartPassQr),
-          exitQrVerified: Boolean(s.exitQrVerified),
-        }))
-      );
-    }
     if (capRes) report("capabilities", loadResult(capRes, Boolean(capRes.data)));
     if (capRes && capRes.ok && capRes.data) {
       setLiveCapabilities(capRes.data);
@@ -505,7 +509,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       ],
       3
     );
-  }, []);
+  }, [loadSessionSlice]);
 
   const refreshLotsAndSessions = useCallback(
     async (token: string, preferredLotId: string | null, activeRole: PartnerRole) => {
@@ -601,40 +605,13 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         return;
       }
 
-      // 2. First-visit dev convenience fallback if no session cookie exists yet
+      // Without a valid refresh cookie, require explicit login in every environment.
       if (loggedOutRef.current) return;
-      if (privilegedOtpEnabled || !IS_DEV || !DEV_PARTNER_ACCOUNTS) {
-        setBackendConnected(false);
-        saveToken(null);
-    lastLoadedLotKeyRef.current = "";
-        if (typeof window !== "undefined" && !["/login", ...(privilegedOtpEnabled ? ["/login/verify"] : [])].includes(window.location.pathname)) {
-          window.location.replace("/login");
-        }
-        return;
-      }
-      const creds = DEV_PARTNER_ACCOUNTS.OWNER;
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
-        method: "POST",
-        body: {
-          portal: "PARTNER",
-          identifier: creds.identifier,
-          password: creds.password,
-          deviceLabel: "SmartPark Partner Web",
-        },
-      });
-      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
-      if (loginRes.ok && loginRes.data?.accessToken) {
-        const user = extractUserFromAuth(loginRes.data);
-        const initialRole = resolveRoleForLot(user, null);
-        setCurrentUser(user);
-        setRoleState(initialRole);
-        setBackendConnected(true);
-        saveToken(loginRes.data.accessToken);
-        await refreshLotsAndSessions(loginRes.data.accessToken, null, initialRole);
-      } else {
-        setBackendConnected(false);
-        saveToken(null);
-    lastLoadedLotKeyRef.current = "";
+      setBackendConnected(false);
+      saveToken(null);
+      lastLoadedLotKeyRef.current = "";
+      if (typeof window !== "undefined" && !["/login", ...(privilegedOtpEnabled ? ["/login/verify"] : [])].includes(window.location.pathname)) {
+        window.location.replace("/login");
       }
     }
     void bootstrapPartnerSession();
@@ -754,12 +731,42 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     }
   }, [currentUser, refreshOrReauthenticate, resolveRoleForLot, refreshLotsAndSessions]);
 
+  const sessionScopeConfirmed = useCallback(() => {
+    const snapshot = verifiedSessionsRef.current;
+    const user = currentUserRef.current;
+    return Boolean(snapshot && user && !authTransition.current && !loggedOutRef.current &&
+      lotLoadStatusRef.current === "ready" && !offlineModeRef.current && tokenRef.current === snapshot.token && user.userId === snapshot.operatorId &&
+      selectedLotRef.current === snapshot.lotId && sessionEpoch.current === snapshot.epoch &&
+      lotScopeEpoch.current === snapshot.scopeEpoch && user.grants.some(g => g.lotId === snapshot.lotId && g.role === snapshot.role));
+  }, []);
+  const sessionsConfirmed = backendConnected && loadState.lots === "ready" &&
+    (loadState.sessions === "ready" || loadState.sessions === "empty") && sessionScopeConfirmed();
+  const canActOnSession = useCallback((id: string) => {
+    if (!sessionScopeConfirmed()) return false;
+    const target = verifiedSessionsRef.current?.rows.find(s => s.id === id);
+    return Boolean(target && !isPartnerSessionClosed(target.state));
+  }, [sessionScopeConfirmed]);
+
+  const reloadSessions = useCallback(async () => {
+    if (lotLoadStatusRef.current !== "ready") { await reloadCurrentLot(); return; }
+    const token = tokenRef.current, lotId = selectedLotRef.current, user = currentUserRef.current;
+    if (!token || !lotId || !user || offlineModeRef.current) return;
+    const epoch = sessionEpoch.current, scopeEpoch = lotScopeEpoch.current;
+    const activeRole = resolveRoleForLot(user, lotId);
+    const current = () => !authTransition.current && !loggedOutRef.current && tokenRef.current === token &&
+      selectedLotRef.current === lotId && sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
+      currentUserRef.current?.userId === user.userId;
+    await loadSessionSlice(token, lotId, activeRole, current);
+  }, [loadSessionSlice, resolveRoleForLot, reloadCurrentLot]);
+
+  const unconfirmedGateMessage = "Phiên xe chưa được xác nhận hoặc đã kết thúc. Hãy tải lại danh sách trước khi xử lý.";
+
   function recordVehicleEntry(plate: string, vehicleType: string): { ok: boolean; message: string } {
     const norm = plate.trim().toUpperCase();
     if (!norm) return { ok: false, message: "Vui lòng nhập biển số xe hợp lệ." };
     const cleanNorm = norm.replace(/[^A-Z0-9]/g, "");
     const duplicate = sessions.some(
-      (s) => s.plate.toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanNorm && s.state !== "EXITED"
+      (s) => s.plate.toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanNorm && !isPartnerSessionClosed(s.state)
     );
     if (duplicate) {
       return {
@@ -838,6 +845,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   }
 
   function markSessionPaid(id: string): { ok: boolean; message: string } {
+    if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
     setSessions((prev) =>
@@ -847,7 +855,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }).then(() => reloadCurrentLot());
+      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
@@ -860,6 +868,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
   ): Promise<{ ok: boolean; message: string }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
+    if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    const confirmedRead = verifiedSessionsRef.current;
     const res = await authedFetch<LivePartnerSession>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`,
       {
@@ -869,7 +879,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           qrToken: verification.qrToken?.trim() || undefined,
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
-      }
+      },
+      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác thực cổng ra / thu phí thất bại" };
@@ -886,6 +897,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
   ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
+    if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    const confirmedRead = verifiedSessionsRef.current;
     const res = await authedFetch<LivePartnerSession>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`,
       {
@@ -895,7 +908,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           qrToken: verification.qrToken?.trim() || undefined,
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
-      }
+      },
+      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác nhận xe ra khỏi bãi thất bại" };
@@ -909,6 +923,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   }
 
   function confirmVehicleExited(id: string): { ok: boolean; message: string } {
+    if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
     if (target.state !== "PAID_PENDING_EXIT" && target.fee > 0) {
@@ -927,7 +942,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }).then(() => reloadCurrentLot());
+      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
@@ -1237,6 +1252,9 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       currentLot,
       publicLots,
       sessions,
+      sessionsConfirmed,
+      canActOnSession,
+      reloadSessions,
       liveCapabilities,
       liveResidents,
       liveServices,
@@ -1284,6 +1302,9 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       currentLot,
       publicLots,
       sessions,
+      sessionsConfirmed,
+      canActOnSession,
+      reloadSessions,
       liveCapabilities,
       liveResidents,
       liveServices,

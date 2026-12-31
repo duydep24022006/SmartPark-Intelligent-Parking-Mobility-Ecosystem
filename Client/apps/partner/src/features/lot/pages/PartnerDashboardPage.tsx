@@ -7,9 +7,10 @@ import { ArrowDownCircle, ArrowUpCircle } from "lucide-react";
 import { StatusBadge, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
+import { isPartnerSessionClosed } from "@/features/parking/types/session-state";
 
 export default function PartnerDashboardPage() {
-  const { currentLot, selectedLotId, sessions, backendConnected, offlineMode, loadState, liveFinance, liveResidents } = usePartner();
+  const { currentLot, selectedLotId, sessions, sessionsConfirmed, backendConnected, offlineMode, loadState, liveFinance, liveResidents } = usePartner();
   const [mode, setMode] = useState<"full" | "lite">("full");
   const [plateSearch, setPlateSearch] = useState("");
   const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
@@ -19,7 +20,6 @@ export default function PartnerDashboardPage() {
   const residentsConfirmed = lotConfirmed && (loadState.residents === "ready" || loadState.residents === "empty");
   const residents = residentsConfirmed ? liveResidents : [];
   const unpaidCount = residents.filter((resident) => !resident.paid).length;
-  const sessionsConfirmed = lotConfirmed && (loadState.sessions === "ready" || loadState.sessions === "empty");
   const unknown = (status: typeof loadState.finance, subject: string) => {
     if (!lotConfirmed) return `Chưa xác nhận ${subject} của bãi đang chọn.`;
     if (status === "loading") return `Đang tải ${subject}…`;
@@ -29,7 +29,7 @@ export default function PartnerDashboardPage() {
   };
 
   const available = computeAvailableCapacity(currentLot);
-  const activeSessions = sessions.filter((s) => s.state !== "EXITED");
+  const activeSessions = sessions.filter((s) => !isPartnerSessionClosed(s.state));
   const filteredLite = activeSessions.filter(
     (s) =>
       !plateSearch.trim() ||
@@ -133,12 +133,13 @@ export default function PartnerDashboardPage() {
                   className="min-h-[40px] min-w-0 max-w-full rounded-md border border-border-strong bg-surface-bg px-3 text-body-sm disabled:opacity-60"
                 />
               </div>
+              {sessionsConfirmed && sessions.length >= 80 ? <p className="text-xs text-warning-text">Tra cứu trong tối đa 80 phiên gần đây đã tải; chưa xác nhận toàn bộ xe tại bãi.</p> : null}
               <div className="divide-y divide-border-default text-body-sm">
                 {!sessionsConfirmed ? (
                   <p role="status" className="py-2 text-text-secondary">{unknown(loadState.sessions, "danh sách xe")}</p>
                 ) : filteredLite.length === 0 ? (
                   <p role="status" className="py-2 text-text-secondary">
-                    {plateSearch.trim() ? "Không tìm thấy xe phù hợp" : "Danh sách đã tải và chưa có xe đang gửi"}
+                    {plateSearch.trim() ? "Không tìm thấy xe phù hợp" : sessions.length >= 80 ? "Chưa tìm thấy xe đang gửi trong các phiên đã tải" : "Danh sách đã tải và chưa có xe đang gửi"}
                   </p>
                 ) : filteredLite.map((s) => (
                   <div key={s.id} className="flex items-center justify-between py-2.5">
