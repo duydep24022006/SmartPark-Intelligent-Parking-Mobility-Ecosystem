@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   Activity,
   Bell,
@@ -86,6 +86,19 @@ export function ControlShell({
   const [navSearch, setNavSearch] = useState("");
   const [globalSearch, setGlobalSearch] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
+  const notificationButtonRef = useRef<HTMLButtonElement>(null);
+
+  function closeNotifications() {
+    setNotifOpen(false);
+    notificationButtonRef.current?.focus();
+  }
+  function handleNotificationKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (notifOpen && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeNotifications();
+    }
+  }
   const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
 
   const profile = ROLE_PROFILES[role];
@@ -335,11 +348,13 @@ export function ControlShell({
 
             <button
               type="button"
+              ref={notificationButtonRef}
               aria-label="Thông báo hệ thống"
               aria-expanded={notifOpen}
               aria-controls="control-notifications-popover"
+              onKeyDown={handleNotificationKeyDown}
               onClick={() => setNotifOpen((v) => !v)}
-              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border-default bg-surface hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
+              className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border-default bg-surface hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
             >
               <Bell className="h-5 w-5 text-text-main" aria-hidden="true" />
               {liveNotifications.length > 0 ? (
@@ -354,38 +369,44 @@ export function ControlShell({
                 id="control-notifications-popover"
                 role="region"
                 aria-label="Danh sách cảnh báo vận hành"
+                onKeyDown={handleNotificationKeyDown}
                 className="absolute right-0 top-12 z-40 w-[min(20rem,calc(100vw-1.5rem))] rounded-xl border border-border-default bg-surface p-4 shadow-lg"
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-title text-sm font-semibold text-text-main">
-                    Cảnh báo vận hành ({liveNotifications.length})
+                    Nhóm cảnh báo ({liveNotifications.length})
                   </span>
                   <button
                     type="button"
-                    onClick={() => setNotifOpen(false)}
-                    className="text-xs font-semibold text-action-blue hover:underline"
+                    onClick={closeNotifications}
+                    className="min-h-[44px] min-w-[44px] rounded-md text-xs font-semibold text-action-blue hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
                   >
                     Đóng
                   </button>
                 </div>
                 {liveNotifications.length === 0 ? (
                   <p className="rounded-md bg-surface-bg p-3 text-xs text-text-secondary">
-                    Hệ thống hoạt động ổn định, không có cảnh báo tồn đọng.
+                    Không có nhóm cảnh báo trong dữ liệu hiện có; chưa xác nhận tình trạng hệ thống.
                   </p>
                 ) : (
-                  <ul className="flex flex-col gap-2 text-xs text-text-secondary">
-                    {liveNotifications.map((n) => (
-                      <li key={n.key}>
-                        <Link
-                          href={n.href}
-                          onClick={() => setNotifOpen(false)}
-                          className="block rounded-md bg-surface-bg p-2.5 hover:bg-surface-subtle"
-                        >
-                          <strong className="text-text-main">{n.title}</strong> {n.desc}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <p className="mb-2 text-xs text-text-secondary">
+                      Các nhóm cảnh báo theo dữ liệu hiện có; chưa xác nhận độ mới của từng nguồn.
+                    </p>
+                    <ul className="flex flex-col gap-2 text-xs text-text-secondary">
+                      {liveNotifications.map((n) => (
+                        <li key={n.key}>
+                          <Link
+                            href={n.href}
+                            onClick={() => setNotifOpen(false)}
+                            className="block rounded-md bg-surface-bg p-2.5 hover:bg-surface-subtle"
+                          >
+                            <strong className="text-text-main">{n.title}</strong> {n.desc}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
                 )}
               </div>
             ) : null}

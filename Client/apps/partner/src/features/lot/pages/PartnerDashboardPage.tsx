@@ -9,10 +9,24 @@ import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerDashboardPage() {
-  const { currentLot, sessions } = usePartner();
+  const { currentLot, selectedLotId, sessions, backendConnected, offlineMode, loadState, liveFinance, liveResidents } = usePartner();
   const [mode, setMode] = useState<"full" | "lite">("full");
   const [plateSearch, setPlateSearch] = useState("");
-  const [feePaidP405, setFeePaidP405] = useState(false);
+  const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
+    Boolean(selectedLotId) && currentLot.id === selectedLotId;
+  const finance = lotConfirmed && loadState.finance === "ready" && liveFinance?.lotId === currentLot.id
+    ? liveFinance : null;
+  const residentsConfirmed = lotConfirmed && (loadState.residents === "ready" || loadState.residents === "empty");
+  const residents = residentsConfirmed ? liveResidents : [];
+  const unpaidCount = residents.filter((resident) => !resident.paid).length;
+  const sessionsConfirmed = lotConfirmed && (loadState.sessions === "ready" || loadState.sessions === "empty");
+  const unknown = (status: typeof loadState.finance, subject: string) => {
+    if (!lotConfirmed) return `Chưa xác nhận ${subject} của bãi đang chọn.`;
+    if (status === "loading") return `Đang tải ${subject}…`;
+    if (status === "forbidden") return `Bạn không có quyền xem ${subject}.`;
+    if (status === "error") return `Không thể tải ${subject}. Chưa xác nhận dữ liệu.`;
+    return `Chưa xác nhận ${subject} của bãi đang chọn.`;
+  };
 
   const available = computeAvailableCapacity(currentLot);
   const activeSessions = sessions.filter((s) => s.state !== "EXITED");
@@ -80,30 +94,34 @@ export default function PartnerDashboardPage() {
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Xe đang gửi</span>
               <div className="mt-1 font-mono text-mono-lg text-action-blue tabular-nums">
-                {currentLot.present} xe
+                {lotConfirmed ? `${currentLot.present} xe` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Chỗ trống khả dụng</span>
               <div className="mt-1 font-mono text-mono-lg text-success tabular-nums">
-                {available} / {currentLot.capacity}
+                {lotConfirmed ? `${available} / ${currentLot.capacity}` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
-              <span className="text-body-sm text-text-secondary">Doanh thu hôm nay</span>
-              <div className="mt-1 font-mono text-mono-lg text-text-main tabular-nums">2.450.000 ₫</div>
-            </article>
-            <article className="rounded-lg border border-error bg-surface p-4">
-              <span className="text-body-sm text-error">Cảnh báo vận hành</span>
-              <div className="mt-1 font-label text-label-md text-error">
-                {feePaidP405 ? "Không có cảnh báo" : "1 phòng quá hạn (P.405)"}
+              <span className="text-body-sm text-text-secondary">Doanh thu ghi nhận</span>
+              <div className="mt-1 font-mono text-mono-lg text-text-main tabular-nums">
+                {finance ? formatVnd(finance.parkingRevenueVnd + finance.residentRevenueVnd) : "—"}
               </div>
+              {!finance && <p role="status" className="mt-1 text-xs text-text-secondary">{unknown(loadState.finance, "doanh thu")}</p>}
+            </article>
+            <article className="rounded-lg border border-border-default bg-surface p-4">
+              <span className="text-body-sm text-text-secondary">Khoản phí cư dân chưa đóng</span>
+              <div className="mt-1 font-label text-label-md text-text-main">
+                {residentsConfirmed ? `${unpaidCount} bản ghi chưa đóng` : "—"}
+              </div>
+              {!residentsConfirmed && <p role="status" className="mt-1 text-xs text-text-secondary">{unknown(loadState.residents, "phí cư dân")}</p>}
             </article>
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="flex flex-col gap-3 rounded-lg border border-border-default bg-surface p-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-title text-card-title">Tra cứu biển số nhanh</h2>
                 <input
                   type="search"
@@ -111,11 +129,18 @@ export default function PartnerDashboardPage() {
                   value={plateSearch}
                   onChange={(e) => setPlateSearch(e.target.value)}
                   placeholder="Nhập biển số..."
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface-bg px-3 text-body-sm"
+                  disabled={!sessionsConfirmed}
+                  className="min-h-[40px] min-w-0 max-w-full rounded-md border border-border-strong bg-surface-bg px-3 text-body-sm disabled:opacity-60"
                 />
               </div>
               <div className="divide-y divide-border-default text-body-sm">
-                {filteredLite.map((s) => (
+                {!sessionsConfirmed ? (
+                  <p role="status" className="py-2 text-text-secondary">{unknown(loadState.sessions, "danh sách xe")}</p>
+                ) : filteredLite.length === 0 ? (
+                  <p role="status" className="py-2 text-text-secondary">
+                    {plateSearch.trim() ? "Không tìm thấy xe phù hợp" : "Danh sách đã tải và chưa có xe đang gửi"}
+                  </p>
+                ) : filteredLite.map((s) => (
                   <div key={s.id} className="flex items-center justify-between py-2.5">
                     <div>
                       <span className="font-mono font-semibold">{s.plate}</span> • {s.customer}
@@ -134,24 +159,21 @@ export default function PartnerDashboardPage() {
                 </Link>
               </div>
               <div className="divide-y divide-border-default text-body-sm">
-                <div className="flex items-center justify-between py-2.5">
-                  <span>P.302 • Nguyễn Minh An (2/2 xe)</span>
-                  <StatusBadge tone="success">Đã đóng</StatusBadge>
-                </div>
-                <div className="flex items-center justify-between py-2.5">
-                  <span>P.405 • Trần Quốc Bảo (120.000 ₫)</span>
-                  {feePaidP405 ? (
-                    <StatusBadge tone="success">Đã thu</StatusBadge>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setFeePaidP405(true)}
-                      className="min-h-[36px] rounded-sm bg-action-blue px-3 py-1 text-label-sm text-on-action-blue"
-                    >
-                      Thu phí tháng
-                    </button>
-                  )}
-                </div>
+                {!residentsConfirmed ? (
+                  <p role="status" className="py-2 text-text-secondary">{unknown(loadState.residents, "danh sách cư dân")}</p>
+                ) : residents.length === 0 ? (
+                  <p role="status" className="py-2 text-text-secondary">Danh sách cư dân đã tải và chưa có bản ghi.</p>
+                ) : residents.map((resident) => (
+                  <div key={resident.billingItemId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0 break-words">
+                      <span className="font-medium">{resident.roomCode} • {resident.residentName}</span>
+                      <div className="text-xs text-text-secondary">{resident.plate} • {formatVnd(resident.monthlyFee)}</div>
+                    </div>
+                    <StatusBadge tone={resident.paid ? "success" : "warning"}>
+                      {resident.paid ? "Đã đóng" : "Chưa đóng"}
+                    </StatusBadge>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

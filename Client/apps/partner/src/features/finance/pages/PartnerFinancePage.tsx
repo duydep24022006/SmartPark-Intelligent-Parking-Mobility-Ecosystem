@@ -7,35 +7,48 @@ import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerFinancePage() {
-  const { currentLot, currentUser, backendConnected, loadState, offlineMode, liveFinance, assistedTopupLive } = usePartner();
-  const totalRevenue = (liveFinance?.parkingRevenueVnd ?? 0) + (liveFinance?.residentRevenueVnd ?? 0);
+  const { currentLot, selectedLotId, currentUser, backendConnected, loadState, offlineMode, liveFinance, assistedTopupLive } = usePartner();
+  const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
+    Boolean(selectedLotId) && currentLot.id === selectedLotId;
+  const finance = lotConfirmed && loadState.finance === "ready" && liveFinance?.lotId === currentLot.id
+    ? liveFinance : null;
+  const totalRevenue = finance ? finance.parkingRevenueVnd + finance.residentRevenueVnd : null;
+  const unavailable = !lotConfirmed
+    ? "Chưa xác nhận dữ liệu tài chính của bãi đang chọn."
+    : loadState.finance === "loading"
+      ? "Đang tải dữ liệu tài chính…"
+      : loadState.finance === "forbidden"
+        ? "Bạn không có quyền xem dữ liệu tài chính."
+        : loadState.finance === "error"
+          ? "Không thể tải dữ liệu tài chính. Chưa xác nhận số liệu."
+          : "Chưa xác nhận dữ liệu tài chính của bãi đang chọn.";
 
   return (
     <PartnerShell title={`Tài chính, Đối soát & Nạp hộ Ví — ${currentLot.name}`}>
       <section className="order-2 grid grid-cols-1 gap-4 sm:grid-cols-2 min-[1280px]:order-1 min-[1280px]:grid-cols-4">
         <KpiCard
           label="Tổng doanh thu ghi nhận"
-          value={formatVnd(totalRevenue)}
-          hint={`Lượt: ${formatVnd(liveFinance?.parkingRevenueVnd ?? 0)} • Cư dân: ${formatVnd(liveFinance?.residentRevenueVnd ?? 0)}`}
-          tone="success"
+          value={totalRevenue === null ? "—" : formatVnd(totalRevenue)}
+          hint={finance ? `Lượt: ${formatVnd(finance.parkingRevenueVnd)} • Cư dân: ${formatVnd(finance.residentRevenueVnd)}` : unavailable}
+          tone={finance ? "success" : "default"}
         />
         <KpiCard
           label="Tiền mặt nạp hộ tại quầy"
-          value={formatVnd(liveFinance?.assistedTopupCashVnd ?? 0)}
-          hint="Ghi sổ cái & gắn ca trực"
-          tone="blue"
+          value={finance ? formatVnd(finance.assistedTopupCashVnd) : "—"}
+          hint={finance ? "Ghi sổ cái & gắn ca trực" : unavailable}
+          tone={finance ? "blue" : "default"}
         />
         <KpiCard
           label="Ước tính chờ đối soát"
-          value={formatVnd(liveFinance?.pendingSettlementVnd ?? 0)}
-          hint="Sau phí nền tảng 2% (Sandbox)"
+          value={finance ? formatVnd(finance.pendingSettlementVnd) : "—"}
+          hint={finance ? "Theo số liệu đối soát ghi nhận" : unavailable}
           tone="default"
         />
         <KpiCard
           label="Đã nhận chi trả đối soát"
-          value={formatVnd(liveFinance?.paidSettlementVnd ?? 0)}
-          hint="Đã có chứng từ ngân hàng"
-          tone="success"
+          value={finance ? formatVnd(finance.paidSettlementVnd) : "—"}
+          hint={finance ? "Theo số liệu đã chi trả ghi nhận" : unavailable}
+          tone={finance ? "success" : "default"}
         />
       </section>
 
@@ -44,7 +57,9 @@ export default function PartnerFinancePage() {
 
         <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6 min-[1280px]:col-span-7">
           <h2 className="font-title text-section-title text-text-main">Lịch sử nạp hộ tại bãi</h2>
-          {!liveFinance || liveFinance.recentAssistedTopups.length === 0 ? (
+          {!finance ? (
+            <p role="status" className="mt-3 text-sm text-text-secondary">{unavailable}</p>
+          ) : finance.recentAssistedTopups.length === 0 ? (
             <p className="mt-3 text-sm text-text-secondary">
               Chưa có giao dịch nạp hộ tiền mặt nào được ghi nhận tại bãi này.
             </p>
@@ -61,7 +76,7 @@ export default function PartnerFinancePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-default">
-                  {liveFinance.recentAssistedTopups.map((item) => (
+                  {finance.recentAssistedTopups.map((item) => (
                     <tr key={item.paymentId}>
                       <td className="py-2.5 pr-3 font-mono text-xs font-semibold">{item.code}</td>
                       <td className="py-2.5 pr-3">
@@ -86,9 +101,11 @@ export default function PartnerFinancePage() {
 
       <section className="order-3 min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6">
         <h2 className="font-title text-section-title text-text-main">Lịch sử kỳ đối soát với SmartPark</h2>
-        {!liveFinance || liveFinance.settlements.length === 0 ? (
+        {!finance ? (
+          <p role="status" className="mt-3 text-sm text-text-secondary">{unavailable}</p>
+        ) : finance.settlements.length === 0 ? (
           <p className="mt-3 text-sm text-text-secondary">
-            Chưa có kỳ đối soát nào được chốt cho bãi xe này. Doanh thu mới đang tích lũy vào kỳ chờ đối soát.
+            Chưa có kỳ đối soát nào được chốt cho bãi xe này.
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
@@ -104,7 +121,7 @@ export default function PartnerFinancePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-default">
-                {liveFinance.settlements.map((s) => (
+                {finance.settlements.map((s) => (
                   <tr key={s.settlementId}>
                     <td className="py-2.5 pr-3 font-mono text-xs">
                       {formatShortVnTime(s.periodStart)} → {formatShortVnTime(s.periodEnd)}

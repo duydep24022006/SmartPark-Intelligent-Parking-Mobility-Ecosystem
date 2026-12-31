@@ -47,6 +47,8 @@ export interface GoCreditSummary {
   creditStatus: string;
 }
 
+type GoSliceLoadState = "idle" | "loading" | "ready" | "error";
+
 interface GoStateValue {
   backendConnected: boolean;
   userFullName: string;
@@ -94,6 +96,7 @@ interface GoStateValue {
   residentialOverview: LiveGoResidentialOverview;
   payResidentBillLive: (billId: string) => Promise<{ ok: boolean; message: string }>;
   loyaltyOverview: LiveGoLoyaltyOverview | null;
+  loyaltyStatus: GoSliceLoadState;
   tickets: LiveGoSupportTicket[];
   createTicketLive: (payload: {
     lotId?: string;
@@ -102,6 +105,7 @@ interface GoStateValue {
     message: string;
   }) => Promise<{ ok: boolean; message: string }>;
   notifications: LiveGoNotification[];
+  notificationsStatus: GoSliceLoadState;
   markNotificationReadLive: (notificationId: string) => Promise<{ ok: boolean; message: string }>;
   updateProfileNameLive: (fullName: string) => Promise<{ ok: boolean; message: string }>;
   changePasswordLive: (
@@ -190,10 +194,22 @@ export function GoProvider({ children }: { children: ReactNode }) {
     bills: [],
   });
   const [loyaltyOverview, setLoyaltyOverview] = useState<LiveGoLoyaltyOverview | null>(null);
+  const [loyaltyStatus, setLoyaltyStatus] = useState<GoSliceLoadState>("idle");
   const [tickets, setTickets] = useState<LiveGoSupportTicket[]>([]);
   const [notifications, setNotifications] = useState<LiveGoNotification[]>([]);
+  const [notificationsStatus, setNotificationsStatus] = useState<GoSliceLoadState>("idle");
 
   const saveToken = useCallback((token: string | null) => {
+    if (!token) {
+      setLoyaltyOverview(null);
+      setLoyaltyStatus("idle");
+      setNotifications([]);
+      setNotificationsStatus("idle");
+    } else if (tokenRef.current && tokenRef.current !== token) {
+      // Old-token responses are ignored by refreshGoLive. Do not leave cancelled loads spinning.
+      setLoyaltyStatus((status) => status === "loading" ? "error" : status);
+      setNotificationsStatus((status) => status === "loading" ? "error" : status);
+    }
     tokenRef.current = token;
     setAccessToken(token);
   }, []);
@@ -369,6 +385,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
       const generation = ++refreshGeneration.current;
       const epoch = sessionEpoch.current;
       const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token && generation === refreshGeneration.current;
+      if (token && current()) {
+        // Hide prior results while fetching so other consumers do not mistake stale data for current data.
+        setNotifications([]);
+        setNotificationsStatus("loading");
+        setLoyaltyOverview(null);
+        setLoyaltyStatus("loading");
+      }
       // Wave 1 (max 3 concurrent requests): core Home/Wallet/SmartPass dashboard + Shell notifications + Discover lots.
       const wave1: Promise<unknown>[] = [];
       if (!skipPublicLots) {
@@ -384,7 +407,14 @@ export function GoProvider({ children }: { children: ReactNode }) {
             if (current() && dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
           }),
           smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }).then((notifRes) => {
-            if (current() && notifRes.ok && notifRes.data) setNotifications(notifRes.data);
+            if (!current()) return;
+            if (notifRes.ok && Array.isArray(notifRes.data)) {
+              setNotifications(notifRes.data);
+              setNotificationsStatus("ready");
+            } else {
+              setNotifications([]);
+              setNotificationsStatus("error");
+            }
           })
         );
       }
@@ -412,7 +442,17 @@ export function GoProvider({ children }: { children: ReactNode }) {
             async () => {
               if (!current()) return;
               const loyaltyRes = await smartParkFetch<LiveGoLoyaltyOverview>("/api/v1/me/loyalty", { token });
-              if (current() && loyaltyRes.ok && loyaltyRes.data) setLoyaltyOverview(loyaltyRes.data);
+              if (!current()) return;
+              const loyalty = loyaltyRes.data;
+              if (loyaltyRes.ok && loyalty && typeof loyalty.tier === "string" &&
+                  Number.isFinite(loyalty.pointsBalance) && Number.isFinite(loyalty.lifetimePoints) &&
+                  Array.isArray(loyalty.activePromotions)) {
+                setLoyaltyOverview(loyalty);
+                setLoyaltyStatus("ready");
+              } else {
+                setLoyaltyOverview(null);
+                setLoyaltyStatus("error");
+              }
             },
             async () => {
               if (!current()) return;
@@ -898,9 +938,11 @@ export function GoProvider({ children }: { children: ReactNode }) {
       residentialOverview,
       payResidentBillLive,
       loyaltyOverview,
+      loyaltyStatus,
       tickets,
       createTicketLive,
       notifications,
+      notificationsStatus,
       markNotificationReadLive,
       updateProfileNameLive,
       changePasswordLive,
@@ -949,8 +991,10 @@ export function GoProvider({ children }: { children: ReactNode }) {
       passesOverview,
       residentialOverview,
       loyaltyOverview,
+      loyaltyStatus,
       tickets,
       notifications,
+      notificationsStatus,
       refreshExtrasLive,
       getEmailOtpStatusLive,
       requestEmailEnrollmentLive,
