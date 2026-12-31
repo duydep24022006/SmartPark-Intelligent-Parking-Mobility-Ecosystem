@@ -3,6 +3,18 @@ import { NextRequest, NextResponse } from "next/server";
 const ALPR_BASE = process.env.SMARTPARK_ALPR_URL ?? "http://127.0.0.1:8090";
 const MAX_ALPR_BODY_BYTES = 5 * 1024 * 1024; // 5 MB
 
+// ALPR emits ordinary Vietnamese plate syntax and an OCR percent score.
+// Unsupported forms remain manual; never remove characters or infer a score here.
+const SUPPORTED_PLATE = /^[0-9]{2}[A-Z][A-Z0-9]?-?(?:[0-9]{3}\.[0-9]{2}|[0-9]{4,5})$/;
+
+function isUsablePlate(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && SUPPORTED_PLATE.test(value);
+}
+
+function isUsableOcrConfidence(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 100;
+}
+
 function hasValidAuthContext(request: NextRequest): boolean {
   const authHeader = request.headers.get("authorization");
   if (authHeader && /^Bearer\s+[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+$/.test(authHeader.trim())) {
@@ -82,7 +94,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       cache: "no-store",
     });
 
-    const upstreamJson = (await upstream.json()) as Record<string, unknown>;
+    const upstreamBody: unknown = await upstream.json();
     if (!upstream.ok) {
       return NextResponse.json(
         {
@@ -93,12 +105,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
+    const upstreamJson = upstreamBody !== null && typeof upstreamBody === "object" && !Array.isArray(upstreamBody)
+      ? upstreamBody as Record<string, unknown> : {};
+    const plate = isUsablePlate(upstreamJson.plate) ? upstreamJson.plate : null;
+    const confidence = isUsableOcrConfidence(upstreamJson.confidence) ? upstreamJson.confidence : null;
+    const detected = upstreamJson.detected === true && plate !== null && confidence !== null;
+
     return NextResponse.json(
       {
-        detected: Boolean(upstreamJson.detected),
-        plate: typeof upstreamJson.plate === "string" ? upstreamJson.plate : null,
+        detected,
+        plate: detected ? plate : null,
         rawPlate: typeof upstreamJson.rawPlate === "string" ? upstreamJson.rawPlate : undefined,
-        confidence: typeof upstreamJson.confidence === "number" ? upstreamJson.confidence : 0,
+        confidence: detected ? confidence : null,
         elapsedMs: typeof upstreamJson.elapsedMs === "number" ? upstreamJson.elapsedMs : 0,
         annotatedImage:
           typeof upstreamJson.annotatedImage === "string" ? upstreamJson.annotatedImage : null,
