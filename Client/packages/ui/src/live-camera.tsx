@@ -45,10 +45,14 @@ export interface LiveCameraScannerProps {
   alprEndpoint?: string;
   /** Callback khi quét được mã QR thật từ camera hoặc ảnh tải lên */
   onQrDetected?: (code: string) => void;
-  /** Callback khi AI ALPR đọc được biển số xe */
+  /** Chỉ gọi sau khi người vận hành chủ động dùng gợi ý OCR. */
   onPlateDetected?: (plate: string, confidence: number, rawText: string) => void;
   /** Callback khi người dùng bấm chụp ảnh (trả về data URL JPEG) */
   onSnapshot?: (dataUrl: string) => void;
+  /** Hủy ảnh tạm khi người dùng xóa hoặc bắt đầu khung ảnh mới. */
+  onSnapshotDiscard?: () => void;
+  /** Thay đổi khi ngữ cảnh hoặc nội dung biển số đã được chỉnh sửa. */
+  analysisContextKey?: string;
   /** Chế độ gọn cho mobile */
   compact?: boolean;
 }
@@ -78,12 +82,18 @@ export function LiveCameraScanner({
   onQrDetected,
   onPlateDetected,
   onSnapshot,
+  onSnapshotDiscard,
+  analysisContextKey = "",
   compact = false,
 }: LiveCameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraGenerationRef = useRef(0);
+  const analysisGenerationRef = useRef(0);
+  const analysisControllerRef = useRef<AbortController | null>(null);
+  const analysisContextRef = useRef(analysisContextKey);
+  analysisContextRef.current = analysisContextKey;
   const scanTimerRef = useRef<number | null>(null);
   const lastCodeRef = useRef<string>("");
   const scanTickRef = useRef<number>(0);
@@ -98,12 +108,40 @@ export function LiveCameraScanner({
   const [alprRunning, setAlprRunning] = useState(false);
   const [alprResult, setAlprResult] = useState<{
     plate: string | null;
-    confidence: number;
+    confidence: number | null;
+    rawText?: string;
     elapsedMs: number;
+    generation: number;
+    context: string;
     message?: string;
   } | null>(null);
 
+  const invalidateAnalysis = useCallback(() => {
+    analysisGenerationRef.current += 1;
+    analysisControllerRef.current?.abort();
+    analysisControllerRef.current = null;
+    setAlprRunning(false);
+    setAlprResult(null);
+  }, []);
+
+  useEffect(() => {
+    invalidateAnalysis();
+  }, [analysisContextKey, enablePlateOcr, invalidateAnalysis]);
+
+  function beginAnalysis() {
+    invalidateAnalysis();
+    setInfoMessage(null);
+    setSnapshotUrl(null);
+    onSnapshotDiscard?.();
+    if (enablePlateOcr) setAlprRunning(true);
+    return { generation: analysisGenerationRef.current, context: analysisContextKey };
+  }
+
+  const currentAnalysis = useCallback((frame: { generation: number; context: string }) =>
+    analysisGenerationRef.current === frame.generation && analysisContextRef.current === frame.context, []);
+
   const stopCamera = useCallback(() => {
+    invalidateAnalysis();
     // Cancel any unresolved permission request as well as an attached stream.
     cameraGenerationRef.current += 1;
     if (scanTimerRef.current !== null) {
@@ -120,76 +158,79 @@ export function LiveCameraScanner({
     setIsOpen(false);
     setStarting(false);
     setQrScanActive(false);
-  }, []);
+  }, [invalidateAnalysis]);
 
   const runAnalysisOnCanvas = useCallback(
-    async (canvas: HTMLCanvasElement) => {
+    async (canvas: HTMLCanvasElement, frame: { generation: number; context: string }) => {
+      if (!currentAnalysis(frame)) return;
       const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
-      setSnapshotUrl(dataUrl);
-      onSnapshot?.(dataUrl);
+      // A recognized QR-only frame is not a vehicle photograph. Preserve
+      // existing non-OCR capture behavior, but wait for QR decoding before
+      // offering the same source to the plate OCR and evidence draft.
+      if (!enablePlateOcr) {
+        setSnapshotUrl(dataUrl);
+        onSnapshot?.(dataUrl);
+      }
 
-      // 1. Thử đọc QR trực tiếp từ ảnh vừa chụp/tải lên
       if (enableQrScan) {
         const qrFromSnap = await decodeQrFromCanvas(canvas);
+        if (!currentAnalysis(frame)) return;
         if (qrFromSnap) {
           lastCodeRef.current = qrFromSnap;
           setLastScanned(qrFromSnap);
           onQrDetected?.(qrFromSnap);
+          if (enablePlateOcr && currentAnalysis(frame)) {
+            setAlprRunning(false);
+            setInfoMessage("Đã đọc mã QR. Hãy chụp ảnh phương tiện riêng để đọc biển số và chuẩn bị ảnh bằng chứng.");
+          }
+          if (enablePlateOcr) return;
         }
       }
 
-      // 2. Gửi ảnh sang dịch vụ AI ALPR chuyên dụng (YOLO-v9 Plate Detector + ONNX OCR)
-      if (enablePlateOcr) {
-        setAlprRunning(true);
-        setAlprResult(null);
-        try {
-          const resp = await fetch(alprEndpoint, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({ image: dataUrl }),
-          });
-          const data = (await resp.json()) as AlprApiResponse;
+      if (!enablePlateOcr || !currentAnalysis(frame)) return;
+      setSnapshotUrl(dataUrl);
+      onSnapshot?.(dataUrl);
+      const controller = new AbortController();
+      analysisControllerRef.current = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 30000);
+      try {
+        const resp = await fetch(alprEndpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ image: dataUrl }),
+          signal: controller.signal,
+        });
+        const data = (await resp.json()) as AlprApiResponse;
+        if (!currentAnalysis(frame)) return;
 
-          if (!resp.ok || data.offline) {
-            setAlprResult({
-              plate: null,
-              confidence: 0,
-              elapsedMs: 0,
-              message:
-                data.message ??
-                "Dịch vụ AI ALPR cục bộ chưa phản hồi — bạn vẫn có thể nhập biển số thủ công bình thường.",
-            });
-            return;
-          }
-
-          if (data.annotatedImage) {
-            setSnapshotUrl(data.annotatedImage);
-          }
-
-          const conf = data.confidence ?? 0;
-          const elapsed = data.elapsedMs ?? 0;
-          setAlprResult({
-            plate: data.detected && data.plate ? data.plate : null,
-            confidence: conf,
-            elapsedMs: elapsed,
-          });
-          if (data.detected && data.plate) {
-            onPlateDetected?.(data.plate, conf, data.rawPlate ?? data.plate);
-          }
-        } catch {
-          setAlprResult({
-            plate: null,
-            confidence: 0,
-            elapsedMs: 0,
-            message: "Không kết nối được AI ALPR cục bộ — bạn vẫn có thể nhập biển số thủ công bình thường.",
-          });
-        } finally {
+        if (!resp.ok || data.offline) {
+          setAlprResult({ ...frame, plate: null, confidence: null, elapsedMs: 0,
+            message: "Dịch vụ OCR tạm thời chưa phản hồi. Có thể chọn ảnh lại hoặc nhập biển số thủ công." });
+          return;
+        }
+        // Confidence is informational until calibrated, never proof of a vehicle/session.
+        const confidence = typeof data.confidence === "number" && Number.isFinite(data.confidence)
+          && data.confidence >= 0 && data.confidence <= 100 ? data.confidence : null;
+        const plate = data.detected === true && typeof data.plate === "string" && data.plate.trim()
+          ? data.plate.trim() : null;
+        setAlprResult({ ...frame, plate, confidence,
+          rawText: typeof data.rawPlate === "string" ? data.rawPlate : undefined,
+          elapsedMs: typeof data.elapsedMs === "number" && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0 ? data.elapsedMs : 0 });
+      } catch {
+        if (currentAnalysis(frame)) {
+          setAlprResult({ ...frame, plate: null, confidence: null, elapsedMs: 0,
+            message: "Không kết nối được OCR hoặc đã quá thời gian chờ. Có thể chọn ảnh lại hoặc nhập tay." });
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        if (currentAnalysis(frame)) {
+          analysisControllerRef.current = null;
           setAlprRunning(false);
         }
       }
     },
-    [alprEndpoint, enablePlateOcr, enableQrScan, onPlateDetected, onQrDetected, onSnapshot]
+    [alprEndpoint, enablePlateOcr, enableQrScan, onQrDetected, onSnapshot, currentAnalysis]
   );
 
   const startCamera = useCallback(
@@ -367,7 +408,8 @@ export function LiveCameraScanner({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    void runAnalysisOnCanvas(canvas);
+    const frame = beginAnalysis();
+    void runAnalysisOnCanvas(canvas, frame);
   }
 
   function handleUploadImage(e: ChangeEvent<HTMLInputElement>) {
@@ -375,19 +417,29 @@ export function LiveCameraScanner({
     e.target.value = "";
     if (!file) return;
     setInfoMessage(null);
+    const frame = beginAnalysis();
+    const fail = () => {
+      if (!currentAnalysis(frame)) return;
+      setAlprRunning(false);
+      setInfoMessage("Không thể đọc ảnh. Hãy chọn ảnh khác hoặc nhập tay.");
+    };
     const reader = new FileReader();
+    reader.onerror = fail;
     reader.onload = () => {
+      if (!currentAnalysis(frame)) return;
       const img = new Image();
+      img.onerror = fail;
       img.onload = () => {
+        if (!currentAnalysis(frame)) return;
         const canvas = document.createElement("canvas");
         const maxDim = 1400;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
         const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        if (!ctx) { fail(); return; }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        void runAnalysisOnCanvas(canvas);
+        void runAnalysisOnCanvas(canvas, frame);
       };
       img.src = String(reader.result);
     };
@@ -423,7 +475,6 @@ export function LiveCameraScanner({
               </button>
               <button
                 type="button"
-                disabled={alprRunning}
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-border-strong bg-surface px-2.5 text-xs font-semibold text-primary-navy hover:bg-surface-subtle disabled:opacity-50"
               >
@@ -443,7 +494,6 @@ export function LiveCameraScanner({
               </button>
               <button
                 type="button"
-                disabled={alprRunning}
                 onClick={handleCaptureSnapshot}
                 className="inline-flex min-h-[34px] items-center gap-1 rounded-md bg-primary-navy px-2.5 text-xs font-semibold text-white hover:bg-primary-navy-hover disabled:opacity-50"
               >
@@ -456,7 +506,7 @@ export function LiveCameraScanner({
                 )}
                 <span>
                   {alprRunning
-                    ? "AI đang nhận diện..."
+                    ? "Chụp lại & đọc biển số"
                     : enablePlateOcr
                       ? "Chụp & Đọc biển số (AI)"
                       : "Chụp ảnh"}
@@ -509,7 +559,7 @@ export function LiveCameraScanner({
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1 text-[11px] font-medium text-white">
                   <ScanLine className="h-3.5 w-3.5 text-brand-yellow" aria-hidden="true" />
                   {enablePlateOcr
-                    ? "AI YOLO-v9 tự tìm biển số ở bất kỳ vị trí nào • Bấm Chụp & Đọc biển số (AI)"
+                    ? "Bấm Chụp & Đọc biển số (AI) để nhận gợi ý"
                     : qrScanActive
                       ? "Đang tự động quét mã QR trong khung hình..."
                       : "Camera đang bật để đối chiếu & chụp ảnh"}
@@ -526,32 +576,32 @@ export function LiveCameraScanner({
       ) : null}
 
       {alprRunning ? (
-        <div className="flex items-center gap-2 rounded-md bg-action-tint px-3 py-2 text-xs font-semibold text-on-action-tint">
+        <div role="status" className="flex items-center gap-2 rounded-md bg-action-tint px-3 py-2 text-xs font-semibold text-on-action-tint">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>AI YOLO-v9 đang khoanh vùng &amp; đọc biển số xe...</span>
+          <span>OCR đang phân tích ảnh... Có thể chọn ảnh khác.</span>
         </div>
       ) : null}
 
-      {alprResult ? (
-        <div
-          className={`rounded-md px-3 py-2 text-xs ${
-            alprResult.plate
-              ? "bg-success-bg text-on-success-bg"
-              : "bg-warning-bg text-on-warning-bg"
-          }`}
-        >
-          {alprResult.plate ? (
-            <div>
-              AI ALPR nhận diện chuẩn:{" "}
-              <strong className="font-mono text-sm">{alprResult.plate}</strong> (độ tin cậy{" "}
-              <strong>{alprResult.confidence}%</strong> • {alprResult.elapsedMs}ms) — đã tự điền vào ô biển số!
-            </div>
-          ) : (
-            <div>
-              {alprResult.message ??
-                "AI chưa phát hiện thấy tấm biển số rõ trong khung hình. Hãy đưa biển số gần camera hơn một chút hoặc bấm Tải ảnh."}
-            </div>
-          )}
+      {alprResult && currentAnalysis(alprResult) ? (
+        <div className="flex flex-col gap-2 rounded-md bg-warning-bg px-3 py-2 text-xs text-on-warning-bg">
+          <div role="status">
+            {alprResult.plate ? (
+              <>
+                Gợi ý OCR — chưa xác nhận: <strong className="font-mono break-all text-sm">{alprResult.plate}</strong>
+                {" "}(độ tin cậy {alprResult.confidence === null ? "chưa rõ" : `${alprResult.confidence}%`}) · Kiểm tra ảnh trước khi dùng.
+              </>
+            ) : alprResult.message ?? "OCR chưa nhận diện rõ. Hãy chọn ảnh khác hoặc nhập biển số thủ công."}
+          </div>
+          {alprResult.plate && onPlateDetected ? (
+            <button type="button" className="min-h-11 rounded-md border border-border-strong bg-surface px-3 text-sm font-semibold text-text-main"
+              onClick={() => {
+                if (!currentAnalysis(alprResult) || !alprResult.plate) return;
+                onPlateDetected(alprResult.plate, alprResult.confidence ?? 0, alprResult.rawText ?? alprResult.plate);
+                setAlprResult(null);
+              }}>
+              Dùng biển số gợi ý
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -560,21 +610,22 @@ export function LiveCameraScanner({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={snapshotUrl}
-            alt="Ảnh chụp đã khoanh vùng AI ALPR"
+            alt="Ảnh nguồn của camera"
             className="max-h-44 w-full rounded bg-black object-contain ring-1 ring-border-default"
           />
           <div className="flex items-center justify-between gap-2 text-xs">
             <div>
               <span className="font-semibold text-primary-navy">Ảnh bằng chứng camera</span>{" "}
               <span className="text-text-secondary">
-                {alprResult?.plate ? `• AI khoanh biển ${alprResult.plate}` : ""}
+                {enablePlateOcr ? "• Ảnh nguồn chưa xác nhận" : ""}
               </span>
             </div>
             <button
               type="button"
               onClick={() => {
+                invalidateAnalysis();
                 setSnapshotUrl(null);
-                setAlprResult(null);
+                onSnapshotDiscard?.();
               }}
               className="rounded border border-border-strong px-2 py-1 text-[11px] font-semibold text-text-secondary"
             >

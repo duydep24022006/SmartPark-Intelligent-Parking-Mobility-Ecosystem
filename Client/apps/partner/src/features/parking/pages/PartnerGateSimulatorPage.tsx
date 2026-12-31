@@ -491,45 +491,26 @@ export default function GateSimulatorPage() {
             title="Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)"
             openButtonLabel="Mở Camera quét QR / Đọc biển số"
             enableQrScan
-            enablePlateOcr
+            enablePlateOcr={evidence.authorized}
             compact
             onQrDetected={handleCameraQrScanned}
-            onPlateDetected={(detectedPlate, confidence) => {
-              if(!canUseScanner())return;
-              const cleanNorm = detectedPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+            analysisContextKey={`${scannerScopeKey}|${busy}|${direction === "ENTRY" ? entryPlate : exitPlate}`}
+            onPlateDetected={(detectedPlate) => {
+              if (!canUseScanner() || !evidence.authorized) return;
               if (direction === "ENTRY") {
                 setEntryPlate(detectedPlate);
-                setFeedback({
-                  tone: "success",
-                  text: `OCR đã đọc được biển số vào ${detectedPlate} (độ tin cậy ${confidence}%) — đã tự điền vào ô Biển số xe vào!`,
-                });
-                appendLog("SUCCESS", `OCR nhận diện biển số vào ${detectedPlate} (${confidence}%).`);
+                setFeedback({ tone: "info", text: "Đã dùng gợi ý OCR. Hãy kiểm tra biển số và xác nhận ảnh riêng." });
               } else {
-                setExitPlate(detectedPlate);
-                const matched = activeSessions.find(
-                  (s) => s.plate.replace(/[^A-Za-z0-9]/g, "").toUpperCase() === cleanNorm
-                );
-                if (matched) {
-                  setSelectedExitSessionId(matched.id);
-                  if (!matched.requiresSmartPassQr && matched.ticketQrCode && !exitQrToken) {
-                    setExitQrToken(matched.ticketQrCode);
-                  }
-                  setBarrierState(matched.theftLocked ? "LOCKED_ALERT" : "CLOSED");
-                  setFeedback({
-                    tone: matched.theftLocked ? "error" : "success",
-                    text: matched.theftLocked
-                      ? `OCR đọc thấy xe ${detectedPlate} — CẢNH BÁO XE ĐANG BẬT KHÓA CHỐNG TRỘM!`
-                      : `OCR đọc được biển số ra ${detectedPlate} (${confidence}%) và tự khớp đúng phiên đang gửi!`,
-                  });
-                } else {
-                  setFeedback({
-                    tone: "info",
-                    text: `OCR đã đọc được biển số ra ${detectedPlate} (${confidence}%) — đã điền vào ô đối chiếu.`,
-                  });
+                const normalize = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                if (!selectedExitSession || normalize(detectedPlate) !== normalize(selectedExitSession.plate)) {
+                  setFeedback({ tone: "warning", text: "Gợi ý OCR khác phiên đang chọn. Hãy kiểm tra và chọn phiên phù hợp; ảnh chưa được chuyển sang phiên khác." });
+                  return;
                 }
-                appendLog("SUCCESS", `OCR nhận diện biển số ra ${detectedPlate} (${confidence}%).`);
+                setExitPlate(detectedPlate);
+                setFeedback({ tone: "info", text: "Đã dùng gợi ý OCR cho phiên đang chọn. Hãy kiểm tra biển số và xác nhận ảnh riêng." });
               }
             }}
+            onSnapshotDiscard={() => { if (canUseScanner()) evidence.discardDraft(); }}
             onSnapshot={(dataUrl) => {
               if(!canUseScanner())return;
               void evidence.capture(dataUrl);

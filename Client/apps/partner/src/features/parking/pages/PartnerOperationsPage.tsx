@@ -35,7 +35,7 @@ export default function PartnerOperationsPage() {
   const [manualOverride, setManualOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "warning" | "info"; text: string } | null>(null);
 
   const openSessions = sessions.filter((s) => !isPartnerSessionClosed(s.state));
   const selectedSession =
@@ -290,7 +290,7 @@ export default function PartnerOperationsPage() {
                 title="Camera cổng (Quét QR + Đọc biển số OCR)"
                 openButtonLabel="Mở Camera quét QR / Đọc biển số"
                 enableQrScan
-                enablePlateOcr
+                enablePlateOcr={evidence.authorized}
                 compact
                 onQrDetected={(code) => {
                   if (canUseScanner(selectedSession.id) && !manualOverride && !selectedSession.exitQrVerified) {
@@ -298,22 +298,18 @@ export default function PartnerOperationsPage() {
                     setFeedback({ tone: "success", text: "Camera đã đọc được mã QR." });
                   }
                 }}
-                onPlateDetected={(detectedPlate, confidence) => {
-                  if (!canUseScanner(selectedSession.id)) return;
-                  const cleanNorm = detectedPlate.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-                  setExitPlate(detectedPlate);
-                  const matched = openSessions.find(
-                    (s) => s.plate.replace(/[^A-Za-z0-9]/g, "").toUpperCase() === cleanNorm
-                  );
-                  if (matched && matched.id !== selectedSession.id) {
-                    selectSessionForExit(matched.id, matched.plate, matched.ticketQrCode, matched.requiresSmartPassQr);
-                    setExitPlate(detectedPlate);
+                analysisContextKey={`${scannerEpoch}|${exitPlate}|${selectedActionable}`}
+                onPlateDetected={(detectedPlate) => {
+                  if (!canUseScanner(selectedSession.id) || !evidence.authorized) return;
+                  const normalize = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                  if (normalize(detectedPlate) !== normalize(selectedSession.plate)) {
+                    setFeedback({ tone: "warning", text: "Gợi ý OCR khác phiên đang chọn. Hãy kiểm tra và chọn phiên phù hợp; ảnh chưa được chuyển sang phiên khác." });
+                    return;
                   }
-                  setFeedback({
-                    tone: "success",
-                    text: `OCR đã đọc được biển số ${detectedPlate} (${confidence}%) — đã tự điền vào ô biển số cổng ra!`,
-                  });
+                  setExitPlate(detectedPlate);
+                  setFeedback({ tone: "info", text: "Đã dùng gợi ý OCR cho phiên đang chọn. Hãy kiểm tra biển số và xác nhận ảnh riêng." });
                 }}
+                onSnapshotDiscard={() => { if (canUseScanner(selectedSession.id)) evidence.discardDraft(); }}
                 onSnapshot={(dataUrl) => {
                   if (!canUseScanner(selectedSession.id)) return;
                   void evidence.capture(dataUrl);
