@@ -472,16 +472,18 @@ export function GoProvider({ children }: { children: ReactNode }) {
     async function connectGo() {
       const epoch = sessionEpoch.current;
       if (authTransition.current) return;
-      // Run public lots discovery and HttpOnly refresh cookie check in parallel (eliminates startup waterfall)
-      const [lotsRes, refreshRes] = await Promise.all([
-        smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots"),
+      // Publish the public result when its own request finishes; private bootstrap still waits as before.
+      const [, refreshRes] = await Promise.all([
+        smartParkFetch<LiveLotSummary[]>("/api/v1/public/lots").then((lotsRes) => {
+          if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
+          applyPublicLotsResult(lotsRes);
+        }),
         smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
           method: "POST",
           body: { deviceLabel: "SmartPark Go Web" },
         }),
       ]);
       if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
-      applyPublicLotsResult(lotsRes);
       if (refreshRes.ok && refreshRes.data?.accessToken) {
         setBackendConnected(true);
         saveToken(refreshRes.data.accessToken);
@@ -489,32 +491,10 @@ export function GoProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (loggedOutRef.current) return;
-      if (process.env.NODE_ENV !== "development") {
-        setBackendConnected(false);
-        saveToken(null);
-        if (typeof window !== "undefined" && !PUBLIC_GO_AUTH_ROUTES.has(window.location.pathname)) {
-          window.location.replace("/login");
-        }
-        return;
-      }
-      // 2. First-load dev sandbox bootstrap if no cookie exists yet
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
-        method: "POST",
-        body: {
-          portal: "GO",
-          identifier: "driver.dev@smartpark.local",
-          password: "SmartPark@2026",
-          deviceLabel: "SmartPark Go Web",
-        },
-      });
-      if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
-      if (loginRes.ok && loginRes.data?.accessToken) {
-        setBackendConnected(true);
-        saveToken(loginRes.data.accessToken);
-        await refreshGoLive(loginRes.data.accessToken, true);
-      } else {
-        setBackendConnected(false);
-        saveToken(null);
+      setBackendConnected(false);
+      saveToken(null);
+      if (typeof window !== "undefined" && !PUBLIC_GO_AUTH_ROUTES.has(window.location.pathname)) {
+        window.location.replace("/login");
       }
     }
     void connectGo();
