@@ -58,6 +58,8 @@ interface RoleContextValue {
   liveDisputes: LiveDisputeTicket[];
   liveMarketing: LiveMarketingOverview | null;
   liveMonitoring: LiveMonitoringOverview | null;
+  monitoringState: "idle" | "loading" | "ready" | "unavailable";
+  refreshMonitoring: () => Promise<void>;
   liveAuthSessions: LiveAuthSessionItem[];
   livePolicies: LivePlatformPolicies | null;
   auditLogs: AuditLogItem[];
@@ -216,6 +218,34 @@ function mapAuditRow(row: LiveAuditLog, idx: number): AuditLogItem {
   };
 }
 
+// Validate the one monitoring slice before rendering data or permitting device commands.
+const validMonitoringCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const validMonitoringDate = (value: unknown) => value == null ||
+  (typeof value === "string" && Number.isFinite(Date.parse(value)));
+const knownMonitoringStatuses = new Set(["ACTIVE", "DEGRADED", "OFFLINE", "MAINTENANCE"]);
+const knownTelemetryModes = new Set(["LIVE_HEARTBEAT", "NO_HARDWARE_TELEMETRY", "SANDBOX_SIMULATED"]);
+function validMonitoring(value: LiveMonitoringOverview | undefined | null): value is LiveMonitoringOverview {
+  if (!value || !validMonitoringCount(value.totalDevices) || !validMonitoringCount(value.onlineDevices) ||
+      !validMonitoringCount(value.warningDevices) || !validMonitoringCount(value.openIncidents) ||
+      !Array.isArray(value.devices) || value.devices.length !== value.totalDevices ||
+      !value.devices.every(d => !!d && [d.id,d.name,d.lotId,d.lotName,d.gateCode,d.connectionType].every(v => typeof v === "string") &&
+        d.id.length > 0 && knownMonitoringStatuses.has(d.status) &&
+        typeof d.telemetryMode === "string" && knownTelemetryModes.has(d.telemetryMode) &&
+        (d.latencyMs === null || validMonitoringCount(d.latencyMs)) && validMonitoringDate(d.lastHeartbeatAt) &&
+        validMonitoringDate(d.lastSeenAt) && (d.pendingCommand == null || typeof d.pendingCommand === "string"))) return false;
+
+  // The current server response is a complete list, not a paginated subset.
+  // Its counters and measured average are calculated from these same device rows.
+  const online = value.devices.filter(d => d.status === "ACTIVE").length;
+  const latencies = value.devices.flatMap(d => d.latencyMs != null && d.latencyMs > 0 ? [d.latencyMs] : []);
+  const expectedAverage = latencies.length ? Math.round((latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length / 1000) * 100) / 100 : null;
+  return new Set(value.devices.map(d => d.id)).size === value.totalDevices &&
+    value.onlineDevices === online && value.warningDevices === value.totalDevices - online &&
+    value.avgLatencySec === expectedAverage &&
+    value.hasLiveHardwareTelemetry === value.devices.some(d => d.telemetryMode === "LIVE_HEARTBEAT");
+}
+
 export function RoleProvider({ children, emailOtpEnabled = false }: { children: ReactNode; emailOtpEnabled?: boolean }) {
   const onOtpLoginRoute = useCallback(() => emailOtpEnabled && typeof window !== "undefined" &&
     (window.location.pathname === "/login" || window.location.pathname === "/login/verify"), [emailOtpEnabled]);
@@ -240,6 +270,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const [liveDisputes, setLiveDisputes] = useState<LiveDisputeTicket[]>([]);
   const [liveMarketing, setLiveMarketing] = useState<LiveMarketingOverview | null>(null);
   const [liveMonitoring, setLiveMonitoring] = useState<LiveMonitoringOverview | null>(null);
+  const [monitoringState, setMonitoringState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const monitoringGeneration = useRef(0);
   const [liveAuthSessions, setLiveAuthSessions] = useState<LiveAuthSessionItem[]>([]);
   const [livePolicies, setLivePolicies] = useState<LivePlatformPolicies | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
@@ -248,7 +280,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     setLiveLots([]); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
     setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
     setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
-    setLiveMonitoring(null); setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
+    monitoringGeneration.current++; setLiveMonitoring(null); setMonitoringState("idle");
+    setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
   }, []);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
@@ -260,11 +293,44 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     setRoleState(nextRole);
   }, [clearProtected]);
 
+  const beginMonitoring = useCallback(() => {
+    const generation = ++monitoringGeneration.current;
+    setLiveMonitoring(null);
+    setMonitoringState("loading");
+    return generation;
+  }, []);
+  const readMonitoring = useCallback(async (token: string, current: () => boolean, generation: number) => {
+    const latest = () => current() && monitoringGeneration.current === generation;
+    if (!latest()) return;
+    try {
+      const res = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
+      if (!latest()) return;
+      if (res.ok && validMonitoring(res.data)) {
+        setLiveMonitoring(res.data);
+        setMonitoringState("ready");
+        return;
+      }
+    } catch {
+      if (!latest()) return;
+    }
+    setLiveMonitoring(null);
+    setMonitoringState("unavailable");
+  }, []);
+  const refreshMonitoring = useCallback(async () => {
+    const token = tokenRef.current, epoch = sessionEpoch.current, activeRole = roleRef.current;
+    const generation = beginMonitoring();
+    if (!token || authTransition.current) { setMonitoringState("unavailable"); return; }
+    const current = () => !authTransition.current && sessionEpoch.current === epoch &&
+      roleRef.current === activeRole && tokenRef.current === token;
+    await readMonitoring(token, current, generation);
+  }, [beginMonitoring, readMonitoring]);
+
   const loadWithToken = useCallback(async (token: string, activeRole: PlatformRole) => {
     const generation = ++loadGeneration.current;
     const epoch = sessionEpoch.current;
     const current = () => !authTransition.current && sessionEpoch.current === epoch && tokenRef.current === token && roleRef.current === activeRole && loadGeneration.current === generation;
     if (!current()) return;
+    const monitoringRequest = beginMonitoring();
     // Wave 1 (max 4 concurrent requests): critical Shell global search, Partner/Lot badges, and Overview KPIs.
     // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
     const [lotsRes, sessRes, partnerRes, custRes] = await Promise.all([
@@ -300,8 +366,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         },
         async () => {
           if (!current()) return;
-          const monRes = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
-          if (current() && monRes.ok && monRes.data) setLiveMonitoring(monRes.data);
+          await readMonitoring(token, current, monitoringRequest);
         },
         async () => {
           if (!current()) return;
@@ -354,7 +419,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       ],
       3
     );
-  }, []);
+  }, [beginMonitoring, readMonitoring]);
 
   const saveToken = useCallback((token: string | null) => {
     tokenRef.current = token;
@@ -566,11 +631,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           })
         );
       } else if (domain === "monitoring") {
-        tasks.push(
-          smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token }).then((r) => {
-            if (r.ok && r.data) setLiveMonitoring(r.data);
-          })
-        );
+        tasks.push(refreshMonitoring());
       } else if (domain === "security") {
         tasks.push(
           smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token }).then((r) => {
@@ -592,7 +653,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       await Promise.all(tasks);
     },
-    [role, refreshOrReauthenticate]
+    [role, refreshOrReauthenticate, refreshMonitoring]
   );
 
   const loginWithCredentials = useCallback(
@@ -1101,6 +1162,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveDisputes,
       liveMarketing,
       liveMonitoring,
+      monitoringState,
+      refreshMonitoring,
       liveAuthSessions,
       livePolicies,
       auditLogs,
@@ -1150,6 +1213,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveDisputes,
       liveMarketing,
       liveMonitoring,
+      monitoringState,
+      refreshMonitoring,
       liveAuthSessions,
       livePolicies,
       auditLogs,
