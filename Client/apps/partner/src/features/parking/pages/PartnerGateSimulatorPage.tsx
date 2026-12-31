@@ -29,6 +29,7 @@ import { isPartnerSessionClosed } from "../types/session-state";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
 import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
+import { PartnerLaneFocus } from "../components/PartnerLaneFocus";
 import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
 
 const LiveCameraScanner = dynamic(
@@ -448,41 +449,25 @@ export default function GateSimulatorPage() {
             <h2 className="font-title text-section-title text-primary-navy">
               Điều khiển làn cổng trực tiếp
             </h2>
-            <div className="inline-flex rounded-lg border border-border-default bg-surface-bg p-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if(busyRef.current)return;
-                  clearScannerPreview();
-                  setDirection("ENTRY");
-                  setGateCode("Cổng vào 01 — Làn xe máy");
-                  setFeedback(null);
-                }}
-                className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold ${
-                  direction === "ENTRY" ? "bg-primary-navy text-white" : "text-text-secondary"
-                }`}
-              >
-                Làn Vào (Cấp vé QR)
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if(busyRef.current)return;
-                  clearScannerPreview();
-                  setDirection("EXIT");
-                  setGateCode("Cổng ra 01 — Làn hỗn hợp");
-                  setFeedback(null);
-                }}
-                className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold ${
-                  direction === "EXIT" ? "bg-primary-navy text-white" : "text-text-secondary"
-                }`}
-              >
-                Làn Ra (2 Yếu tố)
-              </button>
-            </div>
           </div>
+          <PartnerLaneFocus
+            activeDirection={direction}
+            disabled={busy}
+            onSelectEntry={() => {
+              if(busyRef.current)return;
+              clearScannerPreview();
+              setDirection("ENTRY");
+              setGateCode("Cổng vào 01 — Làn xe máy");
+              setFeedback(null);
+            }}
+            onSelectExit={() => {
+              if(busyRef.current)return;
+              clearScannerPreview();
+              setDirection("EXIT");
+              setGateCode("Cổng ra 01 — Làn hỗn hợp");
+              setFeedback(null);
+            }}
+          />
 
           {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
 
