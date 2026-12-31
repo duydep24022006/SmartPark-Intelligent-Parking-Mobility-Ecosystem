@@ -4,6 +4,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
+import { PartnerListStateMessage, partnerListStatus } from "@/components/PartnerListStateMessage";
 import { usePartner } from "@/providers/PartnerContext";
 
 interface ServiceItem {
@@ -16,8 +17,9 @@ interface ServiceItem {
 }
 
 export default function PartnerServicesPage() {
-  const { role, backendConnected, liveServices, createServiceLive, updateServiceLive } = usePartner();
+  const { role, backendConnected, liveServices, createServiceLive, updateServiceLive, loadState, reloadCurrentLot } = usePartner();
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [mirroredSource, setMirroredSource] = useState<typeof liveServices | null>(null);
   const [name, setName] = useState("");
   const [vehicleType, setVehicleType] = useState("MOTORBIKE");
   const [price, setPrice] = useState("150000");
@@ -26,7 +28,13 @@ export default function PartnerServicesPage() {
   useEffect(() => {
     if (!backendConnected) return;
     setServices(liveServices);
+    setMirroredSource(liveServices);
   }, [backendConnected, liveServices]);
+
+  // Use the current source before the local optimistic mirror catches up.
+  const visibleServices = mirroredSource === liveServices ? services : liveServices;
+  const sourceStatus = partnerListStatus(backendConnected, loadState.lots, loadState.services);
+  const listStatus = sourceStatus === "ready" && visibleServices.length === 0 ? "loading" : sourceStatus;
 
   const canManage = role === "OWNER" || role === "MANAGER";
 
@@ -161,14 +169,21 @@ export default function PartnerServicesPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border-default">
-            {services.length === 0 ? (
+            {listStatus !== "ready" && listStatus !== "empty" ? (
+              <tr>
+                <td colSpan={4} className="px-4 py-6">
+                  <PartnerListStateMessage status={listStatus} label="danh sách dịch vụ" onRetry={reloadCurrentLot} />
+                </td>
+              </tr>
+            ) : null}
+            {listStatus === "empty" ? (
               <tr>
                 <td colSpan={4} className="px-4 py-8 text-center text-sm text-text-secondary">
                   Chưa có gói vé tháng hoặc dịch vụ nào tại bãi xe này.
                 </td>
               </tr>
             ) : null}
-            {services.map((s) => (
+            {listStatus === "ready" ? visibleServices.map((s) => (
               <tr key={s.id} className="hover:bg-surface-bg">
                 <td className="px-4 py-3 font-medium">
                   <div>{s.name}</div>
@@ -203,7 +218,7 @@ export default function PartnerServicesPage() {
                   </div>
                 </td>
               </tr>
-            ))}
+            )) : null}
           </tbody>
         </table>
       </section>
