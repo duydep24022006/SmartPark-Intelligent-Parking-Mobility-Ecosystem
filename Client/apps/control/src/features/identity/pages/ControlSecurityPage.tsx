@@ -2,6 +2,7 @@
 
 // SRS Traceability: S14 (Immutable Audit Log), S45-S48 (Security & Active Auth Sessions)
 import { useState } from "react";
+import Link from "next/link";
 import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
@@ -70,6 +71,9 @@ export default function ControlSecurityAuditPage() {
         </button>
       }
     >
+      <Link href="/account/password" className="inline-flex min-h-[44px] items-center font-semibold text-action-blue underline">
+        Đổi mật khẩu tài khoản của tôi
+      </Link>
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard label="Tổng bản ghi kiểm toán" value={String(auditLogs.length)} hint="Bất biến (chỉ ghi nối tiếp)" tone="blue" />
         <KpiCard label="Phiên đăng nhập đang mở" value={String(activeSessionCount)} tone="success" />

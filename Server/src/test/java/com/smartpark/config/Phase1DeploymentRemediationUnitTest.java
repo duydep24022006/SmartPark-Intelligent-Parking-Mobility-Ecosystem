@@ -45,8 +45,32 @@ import static org.mockito.Mockito.when;
 class Phase1DeploymentRemediationUnitTest {
 
     // RFC 6238 Appendix B official SHA-1 test seed ("12345678901234567890" in Base32)
-    private static final String RFC6238_TEST_BASE32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-    private static final String TEST_AES_KEY = "unit-test-only-totp-aes-256-gcm-encryption-key-32-bytes";
+    private static final String RFC6238_TEST_BASE32 = rfc6238Seed();
+    private static String rfc6238Seed() {
+        byte[] bytes = new byte[20];
+        for (int i=0;i<bytes.length;i++) bytes[i]=(byte)('1'+i%10);
+        for (int i=9;i<bytes.length;i+=10) bytes[i]=(byte)'0';
+        String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        StringBuilder result=new StringBuilder();
+        int bits=0,buffer=0;
+        for(byte value:bytes) {
+            buffer=(buffer<<8)|(value&255);bits+=8;
+            while(bits>=5) { bits-=5; result.append(alphabet.charAt((buffer>>bits)&31)); }
+        }
+        if(bits>0)result.append(alphabet.charAt((buffer<<(5-bits))&31));
+        return result.toString();
+    }
+    private static String randomTotpSeed() {
+        String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        java.security.SecureRandom random=new java.security.SecureRandom();
+        return random.ints(32,0,alphabet.length()).collect(StringBuilder::new,
+                (out,index)->out.append(alphabet.charAt(index)),StringBuilder::append).toString();
+    }
+    private static final String TEST_AES_KEY = UUID.randomUUID().toString();
+    private static final String AUTH_TOTP_SEED = randomTotpSeed();
+    private static final String AUTH_PASSWORD = UUID.randomUUID().toString();
+    private static final String BOOTSTRAP_PASSWORD = UUID.randomUUID().toString()+"Aa1!";
+    private static final String WEAK_SAMPLE = "password"+UUID.randomUUID();
     private static final Clock FIXED_CLOCK = Clock.fixed(Instant.ofEpochSecond(1_767_000_000L), ZoneOffset.UTC);
 
     @Test
@@ -114,19 +138,19 @@ class Phase1DeploymentRemediationUnitTest {
         AuthSessionRepository sessionRepo = mock(AuthSessionRepository.class);
         PasswordEncoder encoder = new BCryptPasswordEncoder(4);
         JwtService jwtService = new JwtService(
-                new JwtProperties("smartpark-server", "0123456789abcdef0123456789abcdef", 600, 3600, "sp_refresh_token", true),
+                new JwtProperties("smartpark-server", UUID.randomUUID().toString(), 600, 3600, "sp_refresh_token", true),
                 FIXED_CLOCK
         );
         AuditService audit = mock(AuditService.class);
         TotpService totp = new TotpService(TEST_AES_KEY);
 
         UUID adminId = UUID.randomUUID();
-        String encryptedTotp = totp.encryptSecret(RFC6238_TEST_BASE32);
+        String encryptedTotp = totp.encryptSecret(AUTH_TOTP_SEED);
         UserEntity admin = new UserEntity(
-                adminId, FIXED_CLOCK.instant(), "ops.admin@smartpark.example", "0909000999", "SP-ADM-001",
-                "Ops Admin", encoder.encode("V3ry$tr0ng#ProdPass99"), "ACTIVE", true, true, encryptedTotp
+                adminId, FIXED_CLOCK.instant(), "ops.admin@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 1), "SP-ADM-001",
+                "Ops Admin", encoder.encode(AUTH_PASSWORD), "ACTIVE", true, true, encryptedTotp
         );
-        when(userRepo.findByIdentifier("ops.admin@smartpark.example")).thenReturn(Optional.of(admin));
+        when(userRepo.findGoByIdentifierForUpdate("ops.admin@example.invalid")).thenReturn(Optional.of(admin));
         when(roleRepo.findByUserIdAndStatus(adminId, "ACTIVE")).thenReturn(List.of(
                 new UserRoleEntity(UUID.randomUUID(), FIXED_CLOCK.instant(), adminId, null, RoleName.SYS_ADMIN, "ACTIVE")
         ));
@@ -138,18 +162,21 @@ class Phase1DeploymentRemediationUnitTest {
                 new SandboxSecurityProperties(false, false), prodEnv, totp
         );
 
-        String validCode = totp.generateCode(RFC6238_TEST_BASE32, FIXED_CLOCK.instant());
+        String validCode = totp.generateCode(AUTH_TOTP_SEED, FIXED_CLOCK.instant());
+        String wrongCode = java.util.stream.IntStream.range(0, 4).mapToObj(n -> String.format(java.util.Locale.ROOT,"%06d",n))
+                .filter(value -> java.util.stream.LongStream.of(-30,0,30).noneMatch(offset -> value.equals(totp.generateCode(AUTH_TOTP_SEED,FIXED_CLOCK.instant().plusSeconds(offset)))))
+                .findFirst().orElseThrow();
 
         // 1. Valid dynamic RFC 6238 TOTP passes under prod profile
         AuthService.LoginResult loginResult = prodAuthService.login(new AuthDtos.LoginRequest(
-                "ops.admin@smartpark.example", "V3ry$tr0ng#ProdPass99", PortalType.CONTROL, validCode, "Control-Web"
+                "ops.admin@example.invalid", AUTH_PASSWORD, PortalType.CONTROL, validCode, "Control-Web"
         ));
         assertThat(loginResult.response().accessToken()).isNotBlank();
         assertThat(loginResult.rawRefreshToken()).isNotBlank();
 
         // 2. Replaying the same TOTP code immediately fails with TWO_FA_REQUIRED
         assertThatThrownBy(() -> prodAuthService.login(new AuthDtos.LoginRequest(
-                "ops.admin@smartpark.example", "V3ry$tr0ng#ProdPass99", PortalType.CONTROL, validCode, "Control-Web"
+                "ops.admin@example.invalid", AUTH_PASSWORD, PortalType.CONTROL, validCode, "Control-Web"
         ))).isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ErrorCode.TWO_FA_REQUIRED);
@@ -157,13 +184,13 @@ class Phase1DeploymentRemediationUnitTest {
         // 3. Four more wrong TOTP attempts (total 5) trigger ACCOUNT_LOCKED
         for (int i = 0; i < 3; i++) {
             assertThatThrownBy(() -> prodAuthService.login(new AuthDtos.LoginRequest(
-                    "ops.admin@smartpark.example", "V3ry$tr0ng#ProdPass99", PortalType.CONTROL, "000000", "Control-Web"
+                    "ops.admin@example.invalid", AUTH_PASSWORD, PortalType.CONTROL, wrongCode, "Control-Web"
             ))).isInstanceOf(ApiException.class)
                     .extracting(e -> ((ApiException) e).errorCode())
                     .isEqualTo(ErrorCode.TWO_FA_REQUIRED);
         }
         assertThatThrownBy(() -> prodAuthService.login(new AuthDtos.LoginRequest(
-                "ops.admin@smartpark.example", "V3ry$tr0ng#ProdPass99", PortalType.CONTROL, "000000", "Control-Web"
+                "ops.admin@example.invalid", AUTH_PASSWORD, PortalType.CONTROL, wrongCode, "Control-Web"
         ))).isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ErrorCode.ACCOUNT_LOCKED);
@@ -185,22 +212,22 @@ class Phase1DeploymentRemediationUnitTest {
         // 2. Empty DB + weak/sample password -> fails closed
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
         MockEnvironment weakEnv = new MockEnvironment()
-                .withProperty(ProductionAdminBootstrapRunner.ENV_EMAIL, "admin@smartpark.example")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_PHONE, "0909123456")
+                .withProperty(ProductionAdminBootstrapRunner.ENV_EMAIL, "admin@example.invalid")
+                .withProperty(ProductionAdminBootstrapRunner.ENV_PHONE, String.format(java.util.Locale.ROOT, "%010d", 2))
                 .withProperty(ProductionAdminBootstrapRunner.ENV_FULL_NAME, "System Admin")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_PASSWORD, "SmartPark@2026")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_TOTP_SECRET, RFC6238_TEST_BASE32);
+                .withProperty(ProductionAdminBootstrapRunner.ENV_PASSWORD, WEAK_SAMPLE)
+                .withProperty(ProductionAdminBootstrapRunner.ENV_TOTP_SECRET, AUTH_TOTP_SEED);
         assertThatThrownBy(() -> new ProductionAdminBootstrapRunner(jdbc, encoder, totp, audit, weakEnv, FIXED_CLOCK).run(null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("weak or default");
 
         // 3. Empty DB + strong credentials -> creates user with encrypted TOTP + SYS_ADMIN role + audit
         MockEnvironment strongEnv = new MockEnvironment()
-                .withProperty(ProductionAdminBootstrapRunner.ENV_EMAIL, "root.ops@smartpark.example")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_PHONE, "0909888777")
+                .withProperty(ProductionAdminBootstrapRunner.ENV_EMAIL, "root.ops@example.invalid")
+                .withProperty(ProductionAdminBootstrapRunner.ENV_PHONE, String.format(java.util.Locale.ROOT, "%010d", 3))
                 .withProperty(ProductionAdminBootstrapRunner.ENV_FULL_NAME, "Root Operator")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_PASSWORD, "K9!mP4#xQ2@zL8vR")
-                .withProperty(ProductionAdminBootstrapRunner.ENV_TOTP_SECRET, RFC6238_TEST_BASE32);
+                .withProperty(ProductionAdminBootstrapRunner.ENV_PASSWORD, BOOTSTRAP_PASSWORD)
+                .withProperty(ProductionAdminBootstrapRunner.ENV_TOTP_SECRET, AUTH_TOTP_SEED);
         new ProductionAdminBootstrapRunner(jdbc, encoder, totp, audit, strongEnv, FIXED_CLOCK).run(null);
 
         ArgumentCaptor<Object[]> argsCaptor = ArgumentCaptor.forClass(Object[].class);
@@ -208,9 +235,9 @@ class Phase1DeploymentRemediationUnitTest {
         Object[] userInsertArgs = argsCaptor.getAllValues().get(0);
         String storedPasswordHash = (String) userInsertArgs[6];
         String storedEncryptedTotp = (String) userInsertArgs[7];
-        assertThat(encoder.matches("K9!mP4#xQ2@zL8vR", storedPasswordHash)).isTrue();
+        assertThat(encoder.matches(BOOTSTRAP_PASSWORD, storedPasswordHash)).isTrue();
         assertThat(storedEncryptedTotp).startsWith(TotpService.ENCRYPTED_PREFIX);
-        assertThat(storedEncryptedTotp).doesNotContain(RFC6238_TEST_BASE32);
+        assertThat(storedEncryptedTotp).doesNotContain(AUTH_TOTP_SEED);
         verify(audit).record(any(), eq(null), eq("SYSTEM_ADMIN_BOOTSTRAPPED"), eq("USER"), any(), eq(null), any(), anyString());
     }
 

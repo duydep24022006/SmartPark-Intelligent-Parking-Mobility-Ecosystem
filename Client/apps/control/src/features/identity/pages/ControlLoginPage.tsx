@@ -4,39 +4,20 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Lock, ShieldCheck, X } from "lucide-react";
-import type { PlatformRole } from "@smartpark/ui";
 import { AlertBanner } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
-
-const IS_DEV = process.env.NODE_ENV === "development";
-
-const ROLE_EMAILS: Record<PlatformRole, string> | null = IS_DEV
-  ? {
-      SYS_ADMIN: "admin.dev@smartpark.local",
-      SYS_ACCOUNTANT: "accountant.dev@smartpark.local",
-      SYS_SUPPORT: "support.dev@smartpark.local",
-    }
-  : null;
 
 export default function ControlLoginPage() {
   const router = useRouter();
   const { loginWithCredentials } = useControlRole();
-  const [selectedRole, setSelectedRole] = useState<PlatformRole>("SYS_ADMIN");
-  const [email, setEmail] = useState(IS_DEV && ROLE_EMAILS ? ROLE_EMAILS.SYS_ADMIN : "");
-  const [password, setPassword] = useState(IS_DEV ? "SmartPark@2026" : "");
-  const [otp, setOtp] = useState(IS_DEV ? "123456" : "");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [otp, setOtp] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
-
-  function handleRoleChange(nextRole: PlatformRole) {
-    setSelectedRole(nextRole);
-    if (IS_DEV && ROLE_EMAILS) {
-      setEmail(ROLE_EMAILS[nextRole]);
-    }
-  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -65,7 +46,7 @@ export default function ControlLoginPage() {
       setError(res.message);
       return;
     }
-    const targetRole = res.role ?? selectedRole;
+    const targetRole = res.role;
     if (targetRole === "SYS_ACCOUNTANT") router.push("/finance");
     else if (targetRole === "SYS_SUPPORT") router.push("/support");
     else router.push("/");
@@ -102,21 +83,6 @@ export default function ControlLoginPage() {
         {error ? <AlertBanner tone="error">{error}</AlertBanner> : null}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-          {IS_DEV && ROLE_EMAILS ? (
-            <label className="flex flex-col gap-2">
-              <span className="font-label text-label-md text-text-main">Phiên làm việc được phân quyền</span>
-              <select
-                value={selectedRole}
-                onChange={(e) => handleRoleChange(e.target.value as PlatformRole)}
-                className="min-h-[48px] w-full rounded-md border border-border-strong bg-surface px-4 text-body-sm text-text-main focus:border-action-blue focus:outline-none focus:ring-2 focus:ring-action-blue/20"
-              >
-                <option value="SYS_ADMIN">Quản trị hệ thống — Trần Hoàng Nam (Toàn quyền 13 nhóm)</option>
-                <option value="SYS_ACCOUNTANT">Kế toán nền tảng — Phạm Thu Hà (Kế toán &amp; Sổ cái)</option>
-                <option value="SYS_SUPPORT">CSKH nền tảng — Nguyễn Minh Tâm (CSKH &amp; Loyalty)</option>
-              </select>
-            </label>
-          ) : null}
-
           <label className="flex flex-col gap-2">
             <span className="font-label text-label-md text-text-main">Email công vụ</span>
             <input

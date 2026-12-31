@@ -42,21 +42,31 @@ class StagingPrivilegedEmailOtpIntegrationTest {
     private static final UUID DRIVER=UUID.fromString("10000000-0000-0000-0000-000000000004");
     private static final UUID DEMO=UUID.fromString("10000000-0000-0000-0000-000000000005");
     private static final String CONTROL="https://control.example.com",PARTNER="https://partner.example.com";
-    private static final String STAGE_KEY="a".repeat(64),PASSWORD="SyntheticStage9";
-    private static final String ADMIN_EMAIL="admin@example.com",GUARD_EMAIL="guard@example.com",OWNER_EMAIL="owner@example.com";
+    private static final String STAGE_KEY=randomHex(),PASSWORD=UUID.randomUUID().toString()+"Aa1!";
+    private static String randomHex(){return UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");}
+    private static final String JWT_KEY=randomHex(), PIN_KEY=randomHex(), TOTP_KEY=randomHex(), OTP_KEY=randomHex();
+    private static final String ADMIN_EMAIL=syntheticMappedEmail(),GUARD_EMAIL=syntheticMappedEmail(),OWNER_EMAIL=syntheticMappedEmail();
+    // Policy requires a deliverable-format domain. example.com is IANA-reserved, and sender is always mocked.
+    private static String syntheticMappedEmail(){return UUID.randomUUID()+"@example.com";}
+    private static String syntheticPhone(int n){return String.format(Locale.ROOT,"%010d",n);}
+    private static String randomTotpSeed(){
+        String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        return new java.security.SecureRandom().ints(32,0,alphabet.length()).collect(StringBuilder::new,
+                (out,index)->out.append(alphabet.charAt(index)),StringBuilder::append).toString();
+    }
     private static EmbeddedPostgres pg;
     @BeforeAll static void start() throws Exception {pg=EmbeddedPostgres.builder().start();}
     @AfterAll static void stop() throws Exception {if(pg!=null)pg.close();}
     @DynamicPropertySource static void properties(DynamicPropertyRegistry r){
         r.add("spring.datasource.url",()->pg.getJdbcUrl("postgres","postgres"));
-        r.add("spring.datasource.username",()->"postgres");r.add("spring.datasource.password",()->"postgres");
+        r.add("spring.datasource.username",()->"postgres");r.add("spring.datasource.password",()->"");
         r.add("SMARTPARK_STAGING_ACCESS_TOKEN",()->STAGE_KEY);
-        r.add("SMARTPARK_JWT_SECRET",()->"synthetic-local-stage-jwt-"+ "z".repeat(40));
-        r.add("SMARTPARK_PIN_PEPPER",()->"synthetic-local-pin-pepper");
-        r.add("SMARTPARK_TOTP_ENCRYPTION_KEY",()->"t".repeat(40));
+        r.add("SMARTPARK_JWT_SECRET",()->JWT_KEY);
+        r.add("SMARTPARK_PIN_PEPPER",()->PIN_KEY);
+        r.add("SMARTPARK_TOTP_ENCRYPTION_KEY",()->TOTP_KEY);
         r.add("SMARTPARK_CORS_ALLOWED_ORIGINS",()->CONTROL+","+PARTNER+",https://go.example.com");
         r.add("SMARTPARK_EMAIL_OTP_ENABLED",()->"true");
-        r.add("SMARTPARK_EMAIL_OTP_HASH_KEY",()->"b".repeat(64));
+        r.add("SMARTPARK_EMAIL_OTP_HASH_KEY",()->OTP_KEY);
         r.add("SMARTPARK_STAGING_PRIVILEGED_EMAIL_OTP_ENABLED",()->"true");
         r.add("SMARTPARK_STAGING_PRIVILEGED_EMAIL_OTP_ACCOUNTS",()->"CONTROL:"+ADMIN+":"+ADMIN_EMAIL+";PARTNER:"+GUARD+":"+GUARD_EMAIL+";PARTNER:"+OWNER+":"+OWNER_EMAIL);
         r.add("SMARTPARK_STAGING_CONTROL_EMAIL_OTP_ALLOWED_ORIGINS",()->CONTROL);
@@ -82,21 +92,22 @@ class StagingPrivilegedEmailOtpIntegrationTest {
     private final AtomicInteger peer=new AtomicInteger();
     private UUID lot;
     private String encryptedTotp;
+    private String totpSeed;
     @BeforeEach void fixture(){
         clock.advance(120);
         jdbc.execute("TRUNCATE users,lots,audit_logs,otp_codes RESTART IDENTITY CASCADE");
         codes.clear();
         when(sender.send(any(),anyString(),anyString())).thenAnswer(a->{codes.put(a.getArgument(0),a.getArgument(2));return true;});
         lot=UUID.randomUUID();String hash=passwords.encode(PASSWORD);
-        encryptedTotp=totp.encryptSecret("JBSWY3DPEHPK3PXP");
+        totpSeed=randomTotpSeed(); encryptedTotp=totp.encryptSecret(totpSeed);
         jdbc.update("""
             INSERT INTO users(id,email,phone,smart_id,full_name,password_hash,two_fa_enabled,two_fa_secret_hash)
-            VALUES(?,?,'0000000001','SP-STAGE-1','Synthetic admin',?,TRUE,?),
-                  (?,?,'0000000002','SP-STAGE-2','Synthetic guard',?,FALSE,NULL),
-                  (?,?,'0000000003','SP-STAGE-3','Synthetic owner',?,FALSE,NULL),
-                  (?,'driver@example.com','0000000004','SP-STAGE-4','Synthetic driver',?,FALSE,NULL),
-                  (?,'demo@example.com','0000000005','SP-STAGE-5','Synthetic unmapped guard',?,FALSE,NULL)
-            """,ADMIN,ADMIN_EMAIL,hash,encryptedTotp,GUARD,GUARD_EMAIL,hash,OWNER,OWNER_EMAIL,hash,DRIVER,hash,DEMO,hash);
+            VALUES(?,?,?,'SP-STAGE-1','Synthetic admin',?,TRUE,?),
+                  (?,?,?,'SP-STAGE-2','Synthetic guard',?,FALSE,NULL),
+                  (?,?,?,'SP-STAGE-3','Synthetic owner',?,FALSE,NULL),
+                  (?,'driver@example.invalid',?,'SP-STAGE-4','Synthetic driver',?,FALSE,NULL),
+                  (?,'demo@example.invalid',?,'SP-STAGE-5','Synthetic unmapped guard',?,FALSE,NULL)
+            """,ADMIN,ADMIN_EMAIL,syntheticPhone(1),hash,encryptedTotp,GUARD,GUARD_EMAIL,syntheticPhone(2),hash,OWNER,OWNER_EMAIL,syntheticPhone(3),hash,DRIVER,syntheticPhone(4),hash,DEMO,syntheticPhone(5),hash);
         jdbc.update("INSERT INTO lots(id,name,address,latitude,longitude) VALUES(?,'Synthetic lot','Synthetic address',0,0)",lot);
         jdbc.update("""
             INSERT INTO user_roles(user_id,lot_id,role) VALUES(?,NULL,'SYS_ADMIN'),(?,?,'GUARD'),(?,?,'OWNER'),(?,NULL,'DRIVER'),(?,?,'GUARD')
@@ -145,10 +156,10 @@ class StagingPrivilegedEmailOtpIntegrationTest {
                 .header("X-SmartPark-Staging-Key",STAGE_KEY).content(mapper.writeValueAsString(body))).andReturn();
     }
     private int count(String sql,Object...args){return jdbc.queryForObject(sql,Integer.class,args);}
-    private static String wrong(String code){return "000000".equals(code)?"111111":"000000";}
+    private static String wrong(String code){return String.format(Locale.ROOT,"%06d",(Integer.parseInt(code)+1)%1_000_000);}
 
     private String currentTotp()throws Exception {
-        byte[] secret={0x48,0x65,0x6c,0x6c,0x6f,0x21,(byte)0xde,(byte)0xad,(byte)0xbe,(byte)0xef};
+        byte[] secret=TotpService.decodeBase32(totpSeed);
         var mac=javax.crypto.Mac.getInstance("HmacSHA1");
         mac.init(new javax.crypto.spec.SecretKeySpec(secret,"HmacSHA1"));
         byte[] hash=mac.doFinal(java.nio.ByteBuffer.allocate(8).putLong(clock.instant().getEpochSecond()/30).array());
@@ -181,7 +192,7 @@ class StagingPrivilegedEmailOtpIntegrationTest {
     }
 
     @Test void partnerMappedLegacyIdentifiersCannotBypassAndUnmappedDemoRemainsExisting()throws Exception{
-        for(String identifier:List.of(GUARD_EMAIL,"0000000002","SP-STAGE-2")){
+        for(String identifier:List.of(GUARD_EMAIL,syntheticPhone(2),"SP-STAGE-2")){
             var blocked=legacy("partner",identifier,PASSWORD,null);
             assertThat(blocked.getResponse().getStatus()).isEqualTo(401);
             assertThat(json(blocked).get("code").asText()).isEqualTo("TWO_FA_REQUIRED");
@@ -193,19 +204,19 @@ class StagingPrivilegedEmailOtpIntegrationTest {
         assertThat(result.getResponse().getStatus()).isEqualTo(200);
         assertThat(json(result).get("roles").get(0).get("role").asText()).isEqualTo("GUARD");
         assertThat(json(result).get("roles").get(0).get("lotId").asText()).isEqualTo(lot.toString());
-        assertThat(legacy("partner","demo@example.com",PASSWORD,null).getResponse().getStatus()).isEqualTo(200);
-        assertThat(legacy("go","driver@example.com",PASSWORD,null).getResponse().getStatus()).isEqualTo(200);
+        assertThat(legacy("partner","demo@example.invalid",PASSWORD,null).getResponse().getStatus()).isEqualTo(200);
+        assertThat(legacy("go","driver@example.invalid",PASSWORD,null).getResponse().getStatus()).isEqualTo(200);
         assertThat(count("SELECT count(*) FROM auth_sessions")).isEqualTo(3);
     }
 
     @Test void unknownWrongPasswordUnmappedWrongPortalAndLockedAreGenericNoMail()throws Exception{
-        issue("control","missing@example.com",PASSWORD);
-        issue("control",ADMIN_EMAIL,"WrongStage99");
+        issue("control","missing@example.invalid",PASSWORD);
+        issue("control",ADMIN_EMAIL,UUID.randomUUID().toString());
         issue("control",GUARD_EMAIL,PASSWORD);
-        issue("partner","driver@example.com",PASSWORD);
-        issue("partner","demo@example.com",PASSWORD);
+        issue("partner","driver@example.invalid",PASSWORD);
+        issue("partner","demo@example.invalid",PASSWORD);
         assertThat(count("SELECT failed_login_count FROM users WHERE id=?",ADMIN)).isEqualTo(1);
-        for(int n=0;n<4;n++)issue("control",ADMIN_EMAIL,"WrongStage99");
+        for(int n=0;n<4;n++)issue("control",ADMIN_EMAIL,UUID.randomUUID().toString());
         assertThat(count("SELECT failed_login_count FROM users WHERE id=?",ADMIN)).isEqualTo(5);
         assertThat(count("SELECT count(*) FROM users WHERE id=? AND locked_until>?",ADMIN,java.sql.Timestamp.from(clock.instant()))).isEqualTo(1);
         issue("control",ADMIN_EMAIL,PASSWORD);
@@ -228,7 +239,7 @@ class StagingPrivilegedEmailOtpIntegrationTest {
 
     @Test void changedCredentialGrantEmailAndMustChangeCannotConsume()throws Exception{
         UUID challenge=issue("control",ADMIN_EMAIL,PASSWORD);String otp=code(challenge);
-        String changed="SyntheticChanged9";
+        String changed=UUID.randomUUID().toString()+"Aa1!";
         jdbc.update("UPDATE users SET password_hash=? WHERE id=?",passwords.encode(changed),ADMIN);
         assertThat(login("control",ADMIN_EMAIL,changed,challenge,otp).getResponse().getStatus()).isEqualTo(401);
         UUID guard=issue("partner",GUARD_EMAIL,PASSWORD);String guardCode=code(guard);
@@ -237,7 +248,7 @@ class StagingPrivilegedEmailOtpIntegrationTest {
         UUID owner=issue("partner",OWNER_EMAIL,PASSWORD);String ownerCode=code(owner);
         jdbc.update("UPDATE users SET must_change_password=TRUE WHERE id=?",OWNER);
         assertThat(login("partner",OWNER_EMAIL,PASSWORD,owner,ownerCode).getResponse().getStatus()).isEqualTo(401);
-        jdbc.update("UPDATE users SET email='changed@example.com' WHERE id=?",GUARD);
+        jdbc.update("UPDATE users SET email='changed@example.invalid' WHERE id=?",GUARD);
         assertThat(login("partner",GUARD_EMAIL,PASSWORD,guard,guardCode).getResponse().getStatus()).isEqualTo(401);
         var legacy=legacy("partner","SP-STAGE-2",PASSWORD,null);
         assertThat(json(legacy).get("code").asText()).isEqualTo("TWO_FA_REQUIRED");
@@ -295,12 +306,49 @@ class StagingPrivilegedEmailOtpIntegrationTest {
     @Test void caseCollisionAndMustChangeAtRequestNeverSend()throws Exception{
         jdbc.update("""
             INSERT INTO users(email,phone,smart_id,full_name,password_hash)
-            VALUES('ADMIN@example.com','0000000099','SP-COLLIDE','Synthetic collision',?)
-            """,passwords.encode(PASSWORD));
+            VALUES(?,?,'SP-COLLIDE','Synthetic collision',?)
+            """,ADMIN_EMAIL.toUpperCase(Locale.ROOT),syntheticPhone(99),passwords.encode(PASSWORD));
         issue("control",ADMIN_EMAIL,PASSWORD);
         jdbc.update("UPDATE users SET must_change_password=true WHERE id=?",GUARD);
         issue("partner",GUARD_EMAIL,PASSWORD);
         verifyNoInteractions(sender);
         assertThat(count("SELECT count(*) FROM otp_codes")).isZero();
+    }
+    private MvcResult changeOwn(String token,String current,String next)throws Exception {
+        return mvc.perform(post("/api/v1/super-admin/account/change-password")
+                .header("X-SmartPark-Staging-Key", STAGE_KEY).header("Authorization","Bearer "+token)
+                .header("Origin",CONTROL).contentType("application/json")
+                .content(mapper.writeValueAsString(Map.of("currentPassword",current,"newPassword",next)))).andReturn();
+    }
+
+    @Test void controlOwnPasswordRequiresCurrentSessionAndCredentialAndEnablesOtpAfterRealChange()throws Exception {
+        UUID first=issue("control",ADMIN_EMAIL,PASSWORD);
+        String token1=json(login("control",ADMIN_EMAIL,PASSWORD,first,code(first))).get("accessToken").asText();
+        clock.advance(120);
+        UUID second=issue("control",ADMIN_EMAIL,PASSWORD);
+        String token2=json(login("control",ADMIN_EMAIL,PASSWORD,second,code(second))).get("accessToken").asText();
+        String driver=json(legacy("go","driver@example.invalid",PASSWORD,null)).get("accessToken").asText();
+        jdbc.update("UPDATE users SET must_change_password=TRUE WHERE id=?",ADMIN);
+        String next=UUID.randomUUID().toString()+"Aa1!";
+        assertThat(changeOwn(driver,PASSWORD,next).getResponse().getStatus()).isEqualTo(403);
+        assertThat(changeOwn(token1,UUID.randomUUID().toString(),next).getResponse().getStatus()).isEqualTo(401);
+        assertThat(changeOwn(token1,PASSWORD,PASSWORD).getResponse().getStatus()).isEqualTo(422);
+        assertThat(count("SELECT count(*) FROM users WHERE id=? AND must_change_password",ADMIN)).isEqualTo(1);
+        clock.advance(120);
+        UUID denied=issue("control",ADMIN_EMAIL,PASSWORD);
+        assertThat(login("control",ADMIN_EMAIL,PASSWORD,denied,String.format(Locale.ROOT,"%06d",0)).getResponse().getStatus()).isEqualTo(401);
+        var changed=changeOwn(token1,PASSWORD,next);
+        assertThat(changed.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json(changed).get("status").asText()).isEqualTo("PASSWORD_UPDATED");
+        assertThat(count("SELECT count(*) FROM users WHERE id=? AND NOT must_change_password AND two_fa_secret_hash=?",ADMIN,encryptedTotp)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM auth_sessions WHERE user_id=? AND revoked_at IS NULL",ADMIN)).isEqualTo(1);
+        assertThat(changeOwn(token2,next,UUID.randomUUID().toString()+"Aa1!").getResponse().getStatus()).isEqualTo(401);
+        assertThat(count("SELECT count(*) FROM audit_logs WHERE actor_id=? AND action='CONTROL_PASSWORD_CHANGED'",ADMIN)).isEqualTo(1);
+        assertThat(passwords.matches(next,jdbc.queryForObject("SELECT password_hash FROM users WHERE id=?",String.class,ADMIN))).isTrue();
+        clock.advance(120);
+        UUID fresh=issue("control",ADMIN_EMAIL,next);
+        var relogin=login("control",ADMIN_EMAIL,next,fresh,code(fresh));
+        assertThat(relogin.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json(relogin).get("roles").get(0).get("role").asText()).isEqualTo("SYS_ADMIN");
     }
 }

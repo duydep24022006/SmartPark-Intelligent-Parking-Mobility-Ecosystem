@@ -54,6 +54,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class IdentityUnitTest {
+    private static final String FIXTURE_PASSWORD = UUID.randomUUID().toString();
+    private static final String FIXTURE_HASH = UUID.randomUUID().toString();
 
     private static final Instant NOW = Instant.parse("2026-12-15T00:00:00Z");
     private static final Clock FIXED_CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -97,7 +99,7 @@ class IdentityUnitTest {
     @Test
     void userEntityLockoutAndResetStateTransitionsAreExact() {
         UserEntity user = new UserEntity(
-                UUID.randomUUID(), NOW, "u@test.local", "0901234567", "SP-DRV-1",
+                UUID.randomUUID(), NOW, "u@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 1), "SP-DRV-1",
                 "User", "hash", "ACTIVE", true, false, null
         );
 
@@ -154,7 +156,7 @@ class IdentityUnitTest {
         );
         when(authSessionRepository.findById(sid)).thenReturn(Optional.of(active));
         UserEntity activeUser = new UserEntity(
-                activeUserId, NOW, "active@test.local", "0911111111", "SP-ACT-1",
+                activeUserId, NOW, "active@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 2), "SP-ACT-1",
                 "Active User", "pw", "ACTIVE", true, false, null
         );
         when(userRepository.findById(activeUserId)).thenReturn(Optional.of(activeUser));
@@ -162,7 +164,7 @@ class IdentityUnitTest {
 
         // Suspended user must fail active session verification even if auth_sessions row is not yet revoked
         UserEntity suspendedUser = new UserEntity(
-                activeUserId, NOW, "active@test.local", "0911111111", "SP-ACT-1",
+                activeUserId, NOW, "active@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 2), "SP-ACT-1",
                 "Suspended User", "pw", "SUSPENDED", true, false, null
         );
         when(userRepository.findById(activeUserId)).thenReturn(Optional.of(suspendedUser));
@@ -173,18 +175,18 @@ class IdentityUnitTest {
     void authServiceLoginRefreshLogoutAndProfileMaskingWork() {
         UUID userId = UUID.randomUUID();
         UserEntity driver = new UserEntity(
-                userId, NOW, "drv@test.local", "0912345678", "SP-DRV-10",
-                "Tai Xe", "pwHash", "ACTIVE", true, false, null
+                userId, NOW, "drv@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 3), "SP-DRV-10",
+                "Tai Xe", FIXTURE_HASH, "ACTIVE", true, false, null
         );
-        when(userRepository.findGoByIdentifierForUpdate("drv@test.local")).thenReturn(Optional.of(driver));
-        when(passwordEncoder.matches("Secret@2026", "pwHash")).thenReturn(true);
+        when(userRepository.findGoByIdentifierForUpdate("drv@example.invalid")).thenReturn(Optional.of(driver));
+        when(passwordEncoder.matches(FIXTURE_PASSWORD, FIXTURE_HASH)).thenReturn(true);
         when(userRoleRepository.findByUserIdAndStatus(userId, "ACTIVE")).thenReturn(List.of(
                 new UserRoleEntity(UUID.randomUUID(), NOW, userId, null, RoleName.DRIVER, "ACTIVE"),
                 new UserRoleEntity(UUID.randomUUID(), NOW, userId, UUID.randomUUID(), RoleName.OWNER, "ACTIVE")
         ));
 
         AuthService.LoginResult loginResult = authService.login(new AuthDtos.LoginRequest(
-                " drv@test.local ", "Secret@2026", PortalType.GO, null, "  "
+                " drv@example.invalid ", FIXTURE_PASSWORD, PortalType.GO, null, "  "
         ));
         assertThat(loginResult.rawRefreshToken()).isNotBlank();
         assertThat(loginResult.response().portal()).isEqualTo(PortalType.GO);
@@ -205,7 +207,7 @@ class IdentityUnitTest {
                 UUID.randomUUID(), NOW.minusSeconds(100), userId, familyId, PortalType.GO,
                 TokenHasher.sha256Hex(rawExpired), "GO-Web", NOW.minusSeconds(1)
         );
-        when(authSessionRepository.findUserIdForPortalToken(TokenHasher.sha256Hex(rawExpired), PortalType.GO)).thenReturn(Optional.of(userId));
+        when(authSessionRepository.findUserIdForToken(TokenHasher.sha256Hex(rawExpired))).thenReturn(Optional.of(userId));
         when(userRepository.findGoByIdForUpdate(userId)).thenReturn(Optional.of(driver));
         when(authSessionRepository.findByRefreshTokenHash(TokenHasher.sha256Hex(rawExpired)))
                 .thenReturn(Optional.of(expiredSession));
@@ -221,7 +223,7 @@ class IdentityUnitTest {
                 UUID.randomUUID(), NOW, userId, familyId, PortalType.GO,
                 TokenHasher.sha256Hex(rawNoRoles), "GO-Web", NOW.plusSeconds(300)
         );
-        when(authSessionRepository.findUserIdForPortalToken(TokenHasher.sha256Hex(rawNoRoles), PortalType.GO)).thenReturn(Optional.of(userId));
+        when(authSessionRepository.findUserIdForToken(TokenHasher.sha256Hex(rawNoRoles))).thenReturn(Optional.of(userId));
         when(authSessionRepository.findByRefreshTokenHash(TokenHasher.sha256Hex(rawNoRoles)))
                 .thenReturn(Optional.of(activeSession));
         when(userRepository.findById(userId)).thenReturn(Optional.of(driver));
@@ -234,8 +236,8 @@ class IdentityUnitTest {
 
         // Short phone masking (< 6 chars) -> "***", missing user -> NOT_FOUND
         UserEntity shortPhoneUser = new UserEntity(
-                userId, NOW, "s@test.local", "12345", "SP-DRV-11",
-                "Short", "pwHash", "ACTIVE", true, false, null
+                userId, NOW, "s@example.invalid", String.format(java.util.Locale.ROOT, "%05d", 4), "SP-DRV-11",
+                "Short", FIXTURE_HASH, "ACTIVE", true, false, null
         );
         when(userRepository.findById(userId)).thenReturn(Optional.of(shortPhoneUser));
         SmartParkPrincipal principal = new SmartParkPrincipal(
@@ -260,7 +262,7 @@ class IdentityUnitTest {
         AuthDtos.AuthTokenResponse tokenRes = new AuthDtos.AuthTokenResponse(
                 "jwt-1", "Bearer", 600, UUID.randomUUID(), "SP-1", "User", PortalType.GO, List.of()
         );
-        AuthDtos.LoginRequest loginReq = new AuthDtos.LoginRequest("u", "Secret@1", PortalType.GO, null, "Web");
+        AuthDtos.LoginRequest loginReq = new AuthDtos.LoginRequest("u", FIXTURE_PASSWORD, PortalType.GO, null, "Web");
         when(mockAuthService.login(loginReq)).thenReturn(new AuthService.LoginResult(tokenRes, "raw-refresh-1"));
 
         MockHttpServletResponse res = new MockHttpServletResponse();
@@ -301,7 +303,7 @@ class IdentityUnitTest {
         // GoProfileController delegates requireGoUser -> getProfile
         when(authz.requireGoUser()).thenReturn(principal);
         AuthDtos.AuthenticatedUserResponse profileDto = new AuthDtos.AuthenticatedUserResponse(
-                principal.userId(), "SP-1", "User", "u@test.local", "090****678",
+                principal.userId(), "SP-1", "User", "u@example.invalid", "090****678",
                 PortalType.GO, false, List.of(), NOW
         );
         when(mockAuthService.getProfile(principal)).thenReturn(profileDto);

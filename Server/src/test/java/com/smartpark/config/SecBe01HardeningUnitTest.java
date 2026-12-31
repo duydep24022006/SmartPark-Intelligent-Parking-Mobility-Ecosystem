@@ -49,6 +49,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SecBe01HardeningUnitTest {
+    private static final String FIXTURE_PASSWORD = UUID.randomUUID().toString();
+    private static final String FIXTURE_HASH = UUID.randomUUID().toString();
+    private static final String FIXTURE_STATIC_TOTP_HASH = UUID.randomUUID().toString();
 
     private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-28T06:00:00Z"), ZoneOffset.UTC);
 
@@ -76,7 +79,7 @@ class SecBe01HardeningUnitTest {
     void refreshEndpointBlocksCrossSiteCsrfOriginsAndAllowsConfiguredOrigin() {
         AuthService authService = mock(AuthService.class);
         TenantAuthorizationService authz = mock(TenantAuthorizationService.class);
-        JwtProperties jwtProps = new JwtProperties("smartpark-server", "0123456789abcdef0123456789abcdef", 600, 3600, "sp_refresh_token", true);
+        JwtProperties jwtProps = new JwtProperties("smartpark-server", UUID.randomUUID().toString(), 600, 3600, "sp_refresh_token", true);
         CorsProperties corsProps = new CorsProperties(List.of("http://localhost:3003"));
         AuthController controller = new AuthController(authService, authz, jwtProps, corsProps);
 
@@ -148,11 +151,11 @@ class SecBe01HardeningUnitTest {
 
         UUID adminId = UUID.randomUUID();
         UserEntity admin = new UserEntity(
-                adminId, FIXED_CLOCK.instant(), "SP-ADM-1", "admin@smartpark.local", "0900000001",
-                "Admin", "pw-hash", "ACTIVE", false, true, "totp-hash"
+                adminId, FIXED_CLOCK.instant(), "SP-ADM-1", "admin@example.invalid", String.format(java.util.Locale.ROOT, "%010d", 1),
+                "Admin", FIXTURE_HASH, "ACTIVE", false, true, FIXTURE_STATIC_TOTP_HASH
         );
-        when(userRepo.findByIdentifier("admin@smartpark.local")).thenReturn(Optional.of(admin));
-        when(encoder.matches("Secret@2026", "pw-hash")).thenReturn(true);
+        when(userRepo.findGoByIdentifierForUpdate("admin@example.invalid")).thenReturn(Optional.of(admin));
+        when(encoder.matches(FIXTURE_PASSWORD, FIXTURE_HASH)).thenReturn(true);
         when(roleRepo.findByUserIdAndStatus(adminId, "ACTIVE")).thenReturn(List.of(
                 new UserRoleEntity(UUID.randomUUID(), FIXED_CLOCK.instant(), adminId, null, RoleName.SYS_ADMIN, "ACTIVE")
         ));
@@ -165,7 +168,7 @@ class SecBe01HardeningUnitTest {
         );
 
         assertThatThrownBy(() -> prodAuthService.login(
-                new AuthDtos.LoginRequest("admin@smartpark.local", "Secret@2026", PortalType.CONTROL, "123456", "Web")
+                new AuthDtos.LoginRequest("admin@example.invalid", FIXTURE_PASSWORD, PortalType.CONTROL, String.format(java.util.Locale.ROOT,"%06d",42), "Web")
         )).isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ErrorCode.TWO_FA_REQUIRED);

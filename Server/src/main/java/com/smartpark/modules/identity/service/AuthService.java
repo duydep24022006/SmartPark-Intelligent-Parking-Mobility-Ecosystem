@@ -108,11 +108,8 @@ public class AuthService {
     @Transactional(noRollbackFor = ApiException.class)
     public LoginResult login(AuthDtos.LoginRequest request) {
         Instant now = clock.instant();
-        // While staging email mode is active, serialize legacy privileged password attempts too.
-        // Otherwise a stale password-failure save could overwrite an OTP lockout.
-        UserEntity user = (request.portal() == PortalType.GO || (stagingEmailPolicy!=null && stagingEmailPolicy.enabled())
-                ? userRepository.findGoByIdentifierForUpdate(request.identifier().trim())
-                : userRepository.findByIdentifier(request.identifier().trim()))
+        // A password change serializes all portal login attempts under the same account lock.
+        UserEntity user = userRepository.findGoByIdentifierForUpdate(request.identifier().trim())
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Thông tin đăng nhập không chính xác"));
 
         if (user.isTemporarilyLocked(now)) {
@@ -194,17 +191,17 @@ public class AuthService {
         }
         Instant now = clock.instant();
         String hash = TokenHasher.sha256Hex(rawRefreshToken.trim());
-        // GO password reset revokes every session under the account lock. Acquire the
-        // same lock before a GO refresh can lock/rotate its session and mint a successor.
-        // Partner and Control retain their existing refresh session locking.
-        UUID goUserId = authSessionRepository.findUserIdForPortalToken(hash, PortalType.GO).orElse(null);
-        if (goUserId != null && userRepository.findGoByIdForUpdate(goUserId).isEmpty()) {
+        // Password changes revoke other sessions under the account lock. All portals
+        // acquire it before rotating a session, preventing a concurrent successor from escaping revocation.
+        UUID refreshUserId = authSessionRepository.findUserIdForToken(hash)
+                .orElseThrow(() -> new ApiException(ErrorCode.AUTH_REQUIRED));
+        if (userRepository.findGoByIdForUpdate(refreshUserId).isEmpty()) {
             throw new ApiException(ErrorCode.AUTH_REQUIRED);
         }
         AuthSessionEntity session = authSessionRepository.findByRefreshTokenHash(hash)
                 .orElseThrow(() -> new ApiException(ErrorCode.AUTH_REQUIRED, "Phiên đăng nhập không hợp lệ"));
 
-        if (session.getPortal() == PortalType.GO && !session.getUserId().equals(goUserId)) {
+        if (!session.getUserId().equals(refreshUserId)) {
             throw new ApiException(ErrorCode.AUTH_REQUIRED);
         }
 

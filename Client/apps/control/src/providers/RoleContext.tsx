@@ -35,17 +35,6 @@ import {
 import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
 import type { AuditLogItem } from "@/lib/mock-data";
 
-const IS_DEV = process.env.NODE_ENV === "development";
-
-const DEV_CONTROL_ACCOUNTS: Record<PlatformRole, { identifier: string; password: string; totpCode: string }> | null =
-  IS_DEV
-    ? {
-        SYS_ADMIN: { identifier: "admin.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-        SYS_ACCOUNTANT: { identifier: "accountant.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-        SYS_SUPPORT: { identifier: "support.dev@smartpark.local", password: "SmartPark@2026", totpCode: "123456" },
-      }
-    : null;
-
 export interface ActionResult {
   ok: boolean;
   message: string;
@@ -197,6 +186,7 @@ interface RoleContextValue {
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE" | "SET_OFFLINE",
     reason?: string
   ) => Promise<ActionResult>;
+  changeOwnPasswordLive: (currentPassword: string, newPassword: string) => Promise<ActionResult>;
   revokeAuthSessionLive: (sessionId: string, reason?: string) => Promise<ActionResult>;
   toggleMaintenanceLive: (enabled: boolean, reason?: string) => Promise<ActionResult>;
   updatePlatformPoliciesLive: (payload: {
@@ -390,37 +380,15 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         }
       }
 
-      // 2. Fallback to dev control session for the active role if refresh cookie expired/revoked
-      if (emailOtpEnabled || !IS_DEV || !DEV_CONTROL_ACCOUNTS) {
-        setBackendConnected(false);
-        saveToken(null);
-        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-          window.location.replace("/login");
-        }
-        return null;
-      }
-      const creds = DEV_CONTROL_ACCOUNTS[activeRole];
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
-        method: "POST",
-        body: {
-          portal: "CONTROL",
-          identifier: creds.identifier,
-          password: creds.password,
-          totpCode: creds.totpCode,
-          deviceLabel: "SmartPark Control Web",
-        },
-      });
-      if (authTransition.current || sessionEpoch.current !== epoch || roleRef.current !== activeRole) return null;
-      if (loginRes.ok && loginRes.data?.accessToken) {
-        setBackendConnected(true);
-        saveToken(loginRes.data.accessToken);
-        return loginRes.data.accessToken;
-      }
+      // Refresh failure never authenticates with bundled credentials. Require explicit login.
       setBackendConnected(false);
       saveToken(null);
+      if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+        window.location.replace("/login");
+      }
       return null;
     },
-    [saveToken, onOtpLoginRoute, emailOtpEnabled]
+    [saveToken, onOtpLoginRoute]
   );
 
   const authedFetch = useCallback(
@@ -469,51 +437,28 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         return;
       }
       if (onOtpLoginRoute()) return;
-      if (emailOtpEnabled || !IS_DEV || !DEV_CONTROL_ACCOUNTS) {
-        const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
-          method: "POST",
-          body: { deviceLabel: "SmartPark Control Web" },
-        });
-        if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
-        if (refreshRes.ok && refreshRes.data?.accessToken) {
-          const granted = refreshRes.data.roles?.[0]?.role;
-          const nextRole: PlatformRole =
-            granted === "SYS_ACCOUNTANT" || granted === "SYS_SUPPORT" ? granted : "SYS_ADMIN";
-          setBackendConnected(true);
-          saveToken(refreshRes.data.accessToken);
-          if (nextRole !== role) {
-            manualLoginRef.current = true;
-            setRole(nextRole);
-          }
-          await loadWithToken(refreshRes.data.accessToken, nextRole);
-        } else {
-          setBackendConnected(false);
-          saveToken(null);
-          if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-            window.location.replace("/login");
-          }
-        }
-        return;
-      }
-      const creds = DEV_CONTROL_ACCOUNTS[role];
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
+      const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
         method: "POST",
-        body: {
-          portal: "CONTROL",
-          identifier: creds.identifier,
-          password: creds.password,
-          totpCode: creds.totpCode,
-          deviceLabel: "SmartPark Control Web",
-        },
+        body: { deviceLabel: "SmartPark Control Web" },
       });
       if (!active || authTransition.current || sessionEpoch.current !== epoch) return;
-      if (loginRes.ok && loginRes.data?.accessToken) {
+      if (refreshRes.ok && refreshRes.data?.accessToken) {
+        const granted = refreshRes.data.roles?.[0]?.role;
+        const nextRole: PlatformRole =
+          granted === "SYS_ACCOUNTANT" || granted === "SYS_SUPPORT" ? granted : "SYS_ADMIN";
         setBackendConnected(true);
-        saveToken(loginRes.data.accessToken);
-        await loadWithToken(loginRes.data.accessToken, role);
+        saveToken(refreshRes.data.accessToken);
+        if (nextRole !== role) {
+          manualLoginRef.current = true;
+          setRole(nextRole);
+        }
+        await loadWithToken(refreshRes.data.accessToken, nextRole);
       } else {
         setBackendConnected(false);
         saveToken(null);
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+          window.location.replace("/login");
+        }
       }
     }
     void connectRole();
@@ -524,7 +469,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       active = false;
       window.clearInterval(keepAlive);
     };
-  }, [role, loadWithToken, saveToken, refreshOrReauthenticate, setRole, onOtpLoginRoute, emailOtpEnabled]);
+  }, [role, loadWithToken, saveToken, refreshOrReauthenticate, setRole, onOtpLoginRoute]);
 
   const refreshControlData = useCallback(async () => {
     let token = tokenRef.current;
@@ -1073,6 +1018,22 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     };
   }
 
+  async function changeOwnPasswordLive(currentPassword: string, newPassword: string): Promise<ActionResult> {
+    const epoch = sessionEpoch.current;
+    const token = tokenRef.current;
+    if (!token || authTransition.current) return { ok: false, message: "Vui lòng đăng nhập lại." };
+    const res = await smartParkFetch<{ status: string }>("/api/v1/super-admin/account/change-password", {
+      method: "POST", token, body: { currentPassword, newPassword },
+    });
+    if (sessionEpoch.current !== epoch || authTransition.current || tokenRef.current !== token) {
+      return { ok: false, message: "Phiên đã thay đổi; hãy kiểm tra lại trước khi thử tiếp." };
+    }
+    if (!res.ok || res.data?.status !== "PASSWORD_UPDATED") {
+      return { ok: false, message: "Không thể xác nhận đổi mật khẩu. Kiểm tra mật khẩu hiện tại hoặc phiên đăng nhập." };
+    }
+    return { ok: true, message: "Đã đổi mật khẩu và thu hồi các phiên khác." };
+  }
+
   async function revokeAuthSessionLive(sessionId: string, reason?: string): Promise<ActionResult> {
     const res = await authedFetch(`/api/v1/super-admin/security/sessions/${sessionId}/revoke`, {
       method: "POST",
@@ -1167,6 +1128,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       createCampaignLive,
       updateCampaignLive,
       performDeviceActionLive,
+      changeOwnPasswordLive,
       revokeAuthSessionLive,
       toggleMaintenanceLive,
       updatePlatformPoliciesLive,
