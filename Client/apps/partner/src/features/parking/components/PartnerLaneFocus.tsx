@@ -31,14 +31,14 @@ export function PartnerLaneFocus({ activeDirection, disabled, onSelectEntry, onS
             >
               <span>{label}</span>
               <span aria-hidden="true" className={active ? "text-white/90" : "text-text-secondary"}>
-                {active ? "Đang làm việc" : "Chưa chọn"}
+                {active ? "Đang dùng camera" : "Không dùng camera"}
               </span>
             </button>
           );
         })}
       </div>
       <p className="text-xs leading-relaxed text-text-secondary">
-        Chỉ làn đang chọn hiển thị vùng làm việc. Camera dùng theo làn đang chọn, không chạy song song.
+        Màn hình rộng hiển thị cả hai làn; màn nhỏ chọn làn để thao tác. Chỉ một camera hoạt động theo làn đang chọn; ảnh tạm và thao tác mỗi làn được giữ riêng.
       </p>
     </div>
   );

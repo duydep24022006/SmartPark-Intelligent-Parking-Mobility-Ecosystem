@@ -14,8 +14,8 @@ if(!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/?$/i.test(conf
 }
 const baseUrl=new URL(configuredBase).origin;
 const folder=process.env.SP17B_EVIDENCE_DIR||path.join(os.tmpdir(),'SP17B-evidence');fs.mkdirSync(folder,{recursive:true});
-const lot='lot-synthetic';
-const otherLot='lot-synthetic-other';
+const lot='11000000-0000-4000-8000-000000000001';
+const otherLot='11000000-0000-4000-8000-000000000002';
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 async function awaitSignal(signal,label){let timer;try{await Promise.race([signal.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' timed out')),10000);})]);}finally{clearTimeout(timer);}}
 const fixture=Array.from({length: 12},(_,i)=>({id:'synthetic-'+i,lotId:lot,plate:i===0?'29A-123.45':`30K-${10000+i}`,customerName:i===0?'Nguyễn Văn An':`Khách thử ${i+1}`,smartId:'SP-SYNTH-'+i,entryAt:'2026-12-30T09:00:00Z',totalFee:10000+i*1000,status:i===1?'PAID':i===2?'COMPLETED':'ACTIVE',ticketQrCode:'TEST-TICKET-'+i,theftLocked:i===3,requiresSmartPassQr:i===0,exitQrVerified:i===1,parkingNote:i===4?'Evidence':null}));
@@ -26,11 +26,11 @@ for(const [width,height] of [[1440,900],[1024,768],[390,844]]){
 const page=await browser.newPage({viewport:{width,height}});
 await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(baseUrl).origin?route.continue():route.abort());
 const sessions=fixture.map(s=>({...s}));const mutations=[];const errors=[];let hiddenId='';let hideAfterPay=false;
-const alprStarted=deferred(), releaseAlpr=deferred(), payStarted=deferred(), releasePay=deferred();
+const alprStarted=deferred(), releaseAlpr=deferred(), alprSettled=deferred(), payStarted=deferred(), releasePay=deferred();
 await page.route('**/api/alpr',async route=>{
   alprStarted.resolve();
   await releaseAlpr.promise;
-  await route.fulfill({json:{detected:true,plate:'30K-10004',confidence:99,elapsedMs:1}});
+  try { await route.fulfill({json:{detected:true,plate:'30K-10004',confidence:99,elapsedMs:1}}); } catch { /* cancellation is expected after beginning pay */ } finally { alprSettled.resolve(); }
 });
 page.on('pageerror',err=>errors.push(err.message));
 await page.route('**/api/backend/**',async route=>{
@@ -76,11 +76,11 @@ await awaitSignal(alprStarted,'ALPR request');
 await dialog.getByRole('button',{name:/Bước 1/}).click();
 await awaitSignal(payStarted,'Pay request');
 try {
-  const alprResponse=page.waitForResponse(r=>r.url().endsWith('/api/alpr'));
   releaseAlpr.resolve();
-  await alprResponse;
-  // Wait for recognition rendering, not a fixed sleep.
-  await dialog.getByText('30K-10004',{exact:true}).last().waitFor({timeout:10000});
+  await awaitSignal(alprSettled,'ALPR cancellation/settlement');
+  // Starting pay cancels the previous OCR generation; no stale suggestion should render.
+  assert.equal(await dialog.getByRole('button',{name:'Dùng biển số gợi ý'}).count(),0);
+  assert.equal(await dialog.getByText(/Gợi ý OCR — chưa xác nhận/).count(),0);
   assert.match(await dialog.getByRole('heading',{name:/Xử lý ra cổng/}).innerText(),/29A-123.45/);
   assert.equal(await dialog.getByPlaceholder(/Nhập\/quét lại biển số/).inputValue(),'29A-123.45');
 } finally {

@@ -67,12 +67,12 @@ await group(390,"replace and discard frame","/gate/simulator",async t=>{
 await group(390,"scope changed while pending","/gate/simulator",async t=>{
  const p=t.page,input=p.getByLabel("Biển số xe vào *");await input.fill("DEMO-CONTEXT");const h=pause();t.state.queue.push({json:result("DEMO-LATE"),hold:h});await t.upload();await draft(p).waitFor();
  await p.getByRole("button",{name:/Làn Ra/}).click();await p.getByRole("button",{name:/Làn Vào/}).click();await input.waitFor();h.release();await t.settle();
- check("prior frame dropped after ordinary direction switch",await input.inputValue()==="DEMO-CONTEXT"&&await preview(p).count()===0&&await accept(p).count()===0,await input.inputValue());
+ check("direction switch retains original lane draft but drops stale OCR/preview",await input.inputValue()==="DEMO-CONTEXT"&&await preview(p).count()===0&&await accept(p).count()===0&&await draft(p).count()===1,await input.inputValue());
 });
 await group(390,"lot switch while OCR pending","/gate/simulator",async t=>{
  const p=t.page,input=p.getByLabel("Biển số xe vào *");await input.fill("DEMO-LOT");const h=pause();t.state.queue.push({json:result("DEMO-OLDLOT"),hold:h});await t.upload();await draft(p).waitFor();
  const selector=p.getByLabel("Chọn bãi xe trực cổng");await selector.selectOption(otherLot);await selector.selectOption(lot);await t.settle();h.release();await t.settle();
- check("previous lot frame cannot modify current input/draft",await input.inputValue()==="DEMO-LOT"&&await preview(p).count()===0&&await draft(p).count()===0&&await accept(p).count()===0,await input.inputValue());
+ check("previous lot frame cannot modify current input/draft",await input.inputValue()===""&&await preview(p).count()===0&&await draft(p).count()===0&&await accept(p).count()===0,await input.inputValue());
 });
 await group(390,"timeout fallback and retry","/gate/simulator",async t=>{
  const p=t.page,input=p.getByLabel("Biển số xe vào *");await p.clock.install();await input.fill("DEMO-TIMEOUT");const h=pause();t.state.queue.push({json:result("DEMO-LATE"),hold:h});await t.upload();await p.clock.fastForward(31000);await t.settle();

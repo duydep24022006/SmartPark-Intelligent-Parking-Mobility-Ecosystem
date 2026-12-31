@@ -42,15 +42,21 @@ try {
       check(width,'44px controls',ea.height>=44&&xa.height>=44,[ea.height,xa.height]);
       if(width>=1024) check(width,'desktop side by side',Math.abs(ea.y-xa.y)<=2&&xa.x>=ea.x+ea.width,[ea.x,ea.y,xa.x,xa.y]);
       check(width,'initial focus accurately announced',await entry.getAttribute('aria-pressed')==='true'&&await exit.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);
-      const explanation = await page.getByText('Chỉ làn đang chọn hiển thị vùng làm việc. Camera dùng theo làn đang chọn, không chạy song song.',{exact:true}).isVisible();
-      check(width,'single-workspace explanation',explanation,explanation);
-      const initialVisible = (await entry.innerText()).includes('Đang làm việc') && (await exit.innerText()).includes('Chưa chọn');
+      const explanation = await page.getByText('Màn hình rộng hiển thị cả hai làn; màn nhỏ chọn làn để thao tác. Chỉ một camera hoạt động theo làn đang chọn; ảnh tạm và thao tác mỗi làn được giữ riêng.',{exact:true}).isVisible();
+      check(width,'dual-lane / single-camera explanation',explanation,explanation);
+      const initialVisible = (await entry.innerText()).includes('Đang dùng camera') && (await exit.innerText()).includes('Không dùng camera');
       check(width,'explicit visual focus not color alone',initialVisible,initialVisible);
+      const entryPanel=page.locator('[data-gate-lane="ENTRY"]'),exitPanel=page.locator('[data-gate-lane="EXIT"]');
+      check(width,'actual initial lane panels',await entryPanel.isVisible()&&(await exitPanel.isVisible())===(width>=1024),width>=1024);
+      check(width,'one mounted camera in entry',await page.locator('[data-camera-owner="ENTRY"]').count()===1&&await page.locator('input[type=file]').count()===1,true);
       await exit.focus(); await page.keyboard.press('Space');
       check(width,'keyboard focus state changes',await exit.getAttribute('aria-pressed')==='true'&&await entry.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);
       check(width,'keyboard focus retained',await exit.evaluate(e=>e===document.activeElement),true);
-      const switchedVisible = (await exit.innerText()).includes('Đang làm việc') && (await entry.innerText()).includes('Chưa chọn');
+      const switchedVisible = (await exit.innerText()).includes('Đang dùng camera') && (await entry.innerText()).includes('Không dùng camera');
       check(width,'visual status follows focus',switchedVisible,switchedVisible);
+      check(width,'actual focused lane panels',await exitPanel.isVisible()&&(await entryPanel.isVisible())===(width>=1024),width>=1024);
+      check(width,'one mounted camera in exit',await page.locator('[data-camera-owner="EXIT"]').count()===1&&await page.locator('input[type=file]').count()===1,true);
+
       await entry.click();
       check(width,'pointer focus state changes',await entry.getAttribute('aria-pressed')==='true'&&await exit.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);
       const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
