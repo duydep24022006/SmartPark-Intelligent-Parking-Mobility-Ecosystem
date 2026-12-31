@@ -26,6 +26,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 
 /** Dedicated prod/staging-demo profile; disposable PG, synthetic login and signed local IPN only. */
 @SpringBootTest
@@ -68,20 +69,22 @@ class VnpayDedicatedDemoIntegrationTest {
     String login(UUID id)throws Exception{return "Bearer "+json(mvc.perform(post("/api/v1/auth/login").header("X-SmartPark-Staging-Key",KEY).contentType("application/json").content(mapper.writeValueAsBytes(Map.of("portal","GO","identifier",id+"@example.invalid","password",PASSWORD,"deviceLabel","Synthetic fixture")))).andExpect(status().isOk()).andReturn()).path("accessToken").asText();}
     UUID pack(long amount,long bonus){UUID id=UUID.randomUUID();db.update("insert into topup_packages(id,amount,bonus_amount) values (?,?,?)",id,amount,bonus);return id;}
     JsonNode json(MvcResult r)throws Exception{return mapper.readTree(r.getResponse().getContentAsString());}
-    JsonNode catalog(String bearer)throws Exception{return json(mvc.perform(get(BASE+"/catalog").header("X-SmartPark-Staging-Key",KEY).header("Authorization",bearer)).andExpect(status().isOk()).andReturn());}
-    JsonNode order(String key,UUID p,int code)throws Exception{return json(mvc.perform(post(BASE+"/orders").header("X-SmartPark-Staging-Key",KEY).header("Authorization",token).header("Idempotency-Key",key).contentType("application/json").content(mapper.writeValueAsBytes(Map.of("provider","VNPAY","packageId",p)))).andExpect(status().is(code)).andReturn());}
+    JsonNode catalog(String bearer)throws Exception{return json(mvc.perform(get(BASE+"/catalog").header("X-SmartPark-Staging-Key",KEY).header("Authorization",bearer)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn());}
+    JsonNode order(String key,UUID p,int code)throws Exception{return json(mvc.perform(post(BASE+"/orders").header("X-SmartPark-Staging-Key",KEY).header("Authorization",token).header("Idempotency-Key",key).contentType("application/json").content(mapper.writeValueAsBytes(Map.of("provider","VNPAY","packageId",p)))).andExpect(status().is(code)).andExpect(header().string("Cache-Control","no-store")).andReturn());}
     UUID create(String key)throws Exception{return UUID.fromString(order(key,pkg,200).path("orderId").asText());}
     String sign(Map<String,String> fields)throws Exception{var sorted=new TreeMap<>(fields);String joined=String.join("&",sorted.entrySet().stream().filter(e->!e.getValue().isEmpty()).map(e->e.getKey()+"="+URLEncoder.encode(e.getValue(),UTF_8)).toList());var mac=Mac.getInstance("HmacSHA512");mac.init(new SecretKeySpec(SECRET.getBytes(UTF_8),"HmacSHA512"));return HexFormat.of().formatHex(mac.doFinal(joined.getBytes(UTF_8)));}
     String callback(UUID id,String route,String amount,String txn,boolean valid)throws Exception{
         var f=new TreeMap<String,String>();f.put("vnp_TxnRef",db.queryForObject("select code from topup_orders where id=?",String.class,id));f.put("vnp_Amount",amount);f.put("vnp_TmnCode",MERCHANT);f.put("vnp_ResponseCode","00");f.put("vnp_TransactionStatus","00");f.put("vnp_TransactionNo",txn);
         MockHttpServletRequestBuilder req=get(PUBLIC+route).header("X-SmartPark-Staging-Key",KEY);f.forEach(req::param);
-        return json(mvc.perform(req.param("vnp_SecureHash",valid?sign(f):"0".repeat(128))).andExpect(status().isOk()).andReturn()).path("RspCode").asText();
+        return json(mvc.perform(req.param("vnp_SecureHash",valid?sign(f):"0".repeat(128))).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn()).path("RspCode").asText();
     }
     long count(String table){return db.queryForObject("select count(*) from "+table,Long.class);} // fixture-only fixed table names
     long balance(){return db.queryForObject("select main_balance from wallets where user_id=?",Long.class,OWNER);}
     @Test void signedCheckoutOnlyDedicatedAndExactlyOneCredit()throws Exception{
         assertThat(catalog(token).path("channels").path(0).path("provider").asText()).isEqualTo("VNPAY");
         var first=order("first",pkg,200);UUID id=UUID.fromString(first.path("orderId").asText());
+        mvc.perform(get(BASE+"/orders/"+id).header("X-SmartPark-Staging-Key",KEY).header("Authorization",token))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"));
         URI url=URI.create(first.path("checkoutUrl").asText());assertThat(url.getScheme()).isEqualTo("https");assertThat(url.getHost()).isEqualTo("sandbox.vnpaytest.vn");assertThat(url.getPath()).isEqualTo("/paymentv2/vpcpay.html");
         assertThat(url.getRawQuery()).contains("vnp_Amount=10000000","vnp_SecureHash=");assertThat(url.getQuery()).contains("vnp_ReturnUrl="+ORIGIN+"/topup");
         assertThat(order("first",pkg,200).path("orderId").asText()).isEqualTo(id.toString());assertThat(count("topup_orders")).isOne();

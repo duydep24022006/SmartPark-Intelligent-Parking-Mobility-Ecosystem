@@ -31,6 +31,12 @@ function isEmailOtpPath(path: string): boolean {
   return ["api/v1/auth/go/email-otp", "api/v1/me/email-otp"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
 }
 
+function isPaymentNoStorePath(path: string): boolean {
+  return path === "api/v1/public/vnpay/ipn" || path === "api/v1/public/vnpay/return" ||
+    path === "api/v1/me/wallet/topups/catalog" || path === "api/v1/me/wallet/topups/orders" ||
+    /^api\/v1\/me\/wallet\/topups\/orders\/[^/]+$/.test(path);
+}
+
 // Explicit server-only origin list; never infer a trusted origin from arbitrary
 // X-Forwarded-Host/Proto, wildcard Vercel domains, or a browser-supplied Origin.
 function configuredOtpOrigins(): URL[] | null {
@@ -89,6 +95,7 @@ async function proxyRequest(
   const { path } = await context.params;
   const cleanRelPath = path.join("/");
   const emailOtp = isEmailOtpPath(cleanRelPath);
+  const paymentNoStore = isPaymentNoStorePath(cleanRelPath);
   const json = (body: unknown, init: ResponseInit) => {
     const headers = new Headers(init.headers);
     headers.set("Cache-Control", "no-store");
@@ -196,6 +203,8 @@ async function proxyRequest(
       // Preserve authoritative upstream no-store; fail safe even on upstream errors.
       resHeaders.set("Cache-Control", cacheControl && /(^|,)\s*no-store(?:\s*,|$)/i.test(cacheControl) ? cacheControl : "no-store");
     }
+    // VNPAY IPN is a signed GET with effects. Never allow an intermediary to serve a cached callback or private order response.
+    if (paymentNoStore) resHeaders.set("Cache-Control", "no-store");
     const ct = upstream.headers.get("content-type");
     if (ct) resHeaders.set("content-type", ct);
     const etag = upstream.headers.get("etag");
