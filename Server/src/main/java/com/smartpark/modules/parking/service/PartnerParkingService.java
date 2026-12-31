@@ -122,7 +122,9 @@ public class PartnerParkingService {
                 SELECT ps.id, ps.lot_id, ps.user_id, ps.plate_normalized, ps.vehicle_type,
                        COALESCE(u.full_name, 'Khách vãng lai') AS customer_name,
                        COALESCE(u.smart_id, 'Vãng lai') AS smart_id,
-                       ps.entry_at, ps.paid_at, ps.exit_at, ps.total_fee, ps.status, ps.parking_note,
+                       ps.entry_at, ps.paid_at, ps.exit_at,
+                       CASE WHEN ps.pricing_status = 'PENDING_CALCULATION' THEN NULL ELSE ps.total_fee END AS total_fee,
+                       ps.pricing_status, ps.status, ps.parking_note,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -148,7 +150,8 @@ public class PartnerParkingService {
                     toInstant(rs.getTimestamp("entry_at")),
                     toInstant(rs.getTimestamp("paid_at")),
                     toInstant(rs.getTimestamp("exit_at")),
-                    rs.getLong("total_fee"),
+                    rs.getObject("total_fee", Long.class),
+                    ParkingPricingStatus.valueOf(rs.getString("pricing_status")),
                     rs.getString("status"),
                     rs.getString("parking_note"),
                     effectiveTicket,

@@ -215,4 +215,11 @@ class EntryQrIntegrationTest {
         jdbc.update("UPDATE capacity_holds SET status='CONSUMED',consumed_at=? WHERE id=?",Timestamp.from(now),hold);
         return id;
     }
+    @Test void bookedConfirmRouteAbsentByDefault()throws Exception{
+        var issued=json(call(issuePath(),driverToken,null,200));
+        call("/api/v1/partner/lots/"+lot+"/booked-entry/confirm",guardToken,Map.of("entryQr",issued.path("qrToken").asText(),
+                "gateId",gate,"actualPlate","30A12345","actualVehicleType","CAR","physicalConfirmed",true,"evidenceState","MISSING_MANUAL","missingEvidenceReason","No camera"),404);
+        assertThat(count("SELECT count(*) FROM parking_sessions WHERE reservation_id=?",reservation)).isZero();
+        assertThat(count("SELECT count(*) FROM entry_qr_tokens WHERE reservation_id=? AND used_at IS NULL",reservation)).isEqualTo(1);
+    }
 }

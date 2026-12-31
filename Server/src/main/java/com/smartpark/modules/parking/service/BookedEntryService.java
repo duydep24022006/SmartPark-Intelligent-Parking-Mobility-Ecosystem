@@ -23,9 +23,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Internal operator-confirmed booked admission, not an HTTP endpoint or runtime bean.
+ * Operator-confirmed booked admission; runtime bean only behind an explicit default-off flag.
  * Fee finalization and the physical/evidence UI contract must be approved before
- * any production caller is wired. No barrier command, payment or evidence upload.
+ * production activation. No barrier command, payment or evidence upload.
  */
 public final class BookedEntryService {
     public enum EvidenceState { PENDING_UPLOAD, MISSING_MANUAL }

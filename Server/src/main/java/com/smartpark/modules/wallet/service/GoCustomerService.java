@@ -145,7 +145,9 @@ public class GoCustomerService {
 
         List<CustomerSessionDto> sessions = jdbcTemplate.query("""
                 SELECT ps.id, ps.lot_id, l.name AS lot_name, ps.plate_normalized, ps.vehicle_type,
-                       ps.entry_at, ps.paid_at, ps.exit_at, ps.total_fee, ps.status, ps.parking_note
+                       ps.entry_at, ps.paid_at, ps.exit_at,
+                       CASE WHEN ps.pricing_status = 'PENDING_CALCULATION' THEN NULL ELSE ps.total_fee END AS total_fee,
+                       ps.pricing_status, ps.status, ps.parking_note
                 FROM parking_sessions ps
                 JOIN lots l ON l.id = ps.lot_id
                 WHERE ps.user_id = ?
@@ -160,7 +162,8 @@ public class GoCustomerService {
                 toInstant(rs.getTimestamp("entry_at")),
                 toInstant(rs.getTimestamp("paid_at")),
                 toInstant(rs.getTimestamp("exit_at")),
-                rs.getLong("total_fee"),
+                rs.getObject("total_fee", Long.class),
+                ParkingPricingStatus.valueOf(rs.getString("pricing_status")),
                 rs.getString("status"),
                 rs.getString("parking_note")
         ), userId);
