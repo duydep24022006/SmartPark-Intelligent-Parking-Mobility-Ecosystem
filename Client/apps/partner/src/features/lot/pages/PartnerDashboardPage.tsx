@@ -10,8 +10,7 @@ import { usePartner } from "@/providers/PartnerContext";
 import { formatPartnerFee, isPartnerSessionClosed } from "@/features/parking/types/session-state";
 
 export default function PartnerDashboardPage() {
-  const { currentLot, selectedLotId, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
-  const [mode, setMode] = useState<"full" | "lite">("full");
+  const { dashboardView: mode, setDashboardView: setMode, currentLot, selectedLotId, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
   const [plateSearch, setPlateSearch] = useState("");
   const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
     Boolean(selectedLotId) && currentLot.id === selectedLotId;
@@ -49,6 +48,7 @@ export default function PartnerDashboardPage() {
         >
           <button
             type="button"
+            aria-pressed={mode === "full"}
             onClick={() => setMode("full")}
             className={`min-h-[40px] rounded-sm px-3 py-1 font-label text-label-sm ${
               mode === "full"
@@ -60,6 +60,7 @@ export default function PartnerDashboardPage() {
           </button>
           <button
             type="button"
+            aria-pressed={mode === "lite"}
             onClick={() => setMode("lite")}
             className={`min-h-[40px] rounded-sm px-3 py-1 font-label text-label-sm ${
               mode === "lite"

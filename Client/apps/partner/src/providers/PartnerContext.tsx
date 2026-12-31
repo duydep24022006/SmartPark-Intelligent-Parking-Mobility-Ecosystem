@@ -40,6 +40,7 @@ export interface PartnerLot {
   held: number;
   mode: "Tự động" | "Bán tự động" | "Thủ công";
   lotType: string;
+  uiPreset: LivePartnerLot["uiPreset"] | null;
 }
 
 const LOT_TYPE_VI: Record<string, string> = {
@@ -50,6 +51,12 @@ const LOT_TYPE_VI: Record<string, string> = {
   PUBLIC: "Công cộng",
   HOUSEHOLD: "Hộ gia đình",
 };
+
+function parseLotUiPreset(value: unknown): PartnerLot["uiPreset"] {
+  return value === "LITE" || value === "STANDARD" || value === "ADVANCED" ? value : null;
+}
+
+type DashboardView = "full" | "lite";
 
 function mapApiModeToVi(mode: string): PartnerLot["mode"] {
   if (mode === "AUTOMATED") return "Tự động";
@@ -133,6 +140,8 @@ interface PartnerStateValue {
   selectedLotId: string;
   setSelectedLotId: (id: string) => void;
   currentLot: PartnerLot;
+  dashboardView: DashboardView;
+  setDashboardView: (view: DashboardView) => void;
   publicLots: LiveLotSummary[];
   sessions: PartnerSession[];
   sessionsConfirmed: boolean;
@@ -241,6 +250,7 @@ const EMPTY_LOT: PartnerLot = {
   held: 0,
   mode: "Thủ công",
   lotType: "—",
+  uiPreset: null,
 };
 
 const PartnerContext = createContext<PartnerStateValue | null>(null);
@@ -282,6 +292,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const lastLoadedLotKeyRef = useRef<string>("");
 
   const [lots, setLots] = useState<PartnerLot[]>([]);
+  const [dashboardPreference, setDashboardPreference] = useState<{ scope: string; view: DashboardView } | null>(null);
   const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
   const [selectedLotId, setSelectedLotIdState] = useState<string>("");
   const selectedLotRef = useRef("");
@@ -644,6 +655,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         held: l.held,
         mode: mapApiModeToVi(l.operatingMode),
         lotType: LOT_TYPE_VI[l.lotType] ?? l.lotType,
+        uiPreset: parseLotUiPreset(l.uiPreset),
       }));
       setLots(mapped);
       // Respect a newer user selection while the network-wide list was loading.
@@ -1219,7 +1231,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       }
       capabilityProofRef.current = { ...proof, snapshot: receipt };
       setLiveCapabilities(receipt);
-      setLots(prev => prev.map(lot => lot.id === scope.lotId ? { ...lot, mode: mapApiModeToVi(receipt.operatingMode) } : lot));
+      setLots(prev => prev.map(lot => lot.id === scope.lotId ? { ...lot, mode: mapApiModeToVi(receipt.operatingMode), uiPreset: receipt.uiPreset } : lot));
       return { ok: true, data: receipt, message: `Máy chủ xác nhận đã lưu cấu hình (phiên bản v${receipt.configVersion}).` };
     } finally { capabilityMutations.current.delete(key); }
   }, [capabilityScopeConfirmed, reloadCapabilities, resolveRoleForLot]);
@@ -1509,6 +1521,28 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     };
   }
 
+  // Display preference is not an authorization grant. Scope epochs prevent an
+  // A→B→A switch or new login from restoring an old display override; ordinary
+  // token renewal and route navigation do not discard the current choice.
+  const dashboardScope = currentUser?.userId && selectedLotId &&
+    currentUser.grants.some(g => g.lotId === selectedLotId && g.role === role)
+    ? JSON.stringify([sessionEpoch.current, lotScopeEpoch.current, currentUser.userId, selectedLotId, role]) : null;
+  // Discard an override on any committed actor/role/scope transition, including
+  // a silent refresh that changes identity without advancing the session epoch.
+  // Returning to a previous key must use that lot's confirmed default.
+  useEffect(() => {
+    setDashboardPreference(previous => previous?.scope === dashboardScope ? previous : null);
+  }, [dashboardScope]);
+  const confirmedDashboardPreset = dashboardScope && backendConnected && !offlineMode && loadState.lots === "ready" &&
+    currentLot.id === selectedLotId
+    ? (capabilitiesConfirmed && liveCapabilities?.lotId === selectedLotId ? liveCapabilities.uiPreset : currentLot.uiPreset)
+    : null;
+  const dashboardView: DashboardView = dashboardScope && dashboardPreference?.scope === dashboardScope
+    ? dashboardPreference.view : confirmedDashboardPreset === "LITE" ? "lite" : "full";
+  const setDashboardView = useCallback((view: DashboardView) => {
+    if (dashboardScope) setDashboardPreference({ scope: dashboardScope, view });
+  }, [dashboardScope]);
+
   const gateWorkspaceRevision = `${sessionEpoch.current}:${lotScopeEpoch.current}:${gateWorkspaceTokenRevision.current}`;
   const contextValue = useMemo<PartnerStateValue>(
     () => ({
@@ -1520,6 +1554,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       selectedLotId,
       setSelectedLotId,
       currentLot,
+      dashboardView,
+      setDashboardView,
       publicLots,
       sessions,
       sessionsConfirmed,
@@ -1577,6 +1613,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       lots,
       selectedLotId,
       currentLot,
+      dashboardView,
+      setDashboardView,
       publicLots,
       sessions,
       sessionsConfirmed,
