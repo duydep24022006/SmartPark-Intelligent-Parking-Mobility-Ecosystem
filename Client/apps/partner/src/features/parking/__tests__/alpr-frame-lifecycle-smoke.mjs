@@ -24,7 +24,8 @@ async function setup(w,routePath="/gate/simulator"){
   let json=[];
   if(p.endsWith("/partner/lots")||p.endsWith("/public/lots"))json=[{id:lot,name:"Bãi thử nghiệm",address:"Synthetic",capacity:50,present:2,held:0,operatingMode:"MANUAL",lotType:"PUBLIC"},{id:otherLot,name:"Bãi thử khác",address:"Synthetic",capacity:50,present:0,held:0,operatingMode:"MANUAL",lotType:"PUBLIC"}];
   else if(p.endsWith("/sessions"))json=p.includes(otherLot)?[]:[make(a,"DEMO-A01"),make(b,"DEMO-B02")];
-  else if(p.endsWith("/capabilities"))json={capabilities:[],configVersion:1};
+  else if (p.endsWith("/workspace")) json = {lotId:p.split("/").at(-2), operatingMode:"AUTOMATED", configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};
+    else if(p.endsWith("/capabilities"))json={capabilities:[],configVersion:1};
   else if(p.endsWith("/finance")||p.endsWith("/devices"))json={devices:[]};
   return r.fulfill({json});
  });

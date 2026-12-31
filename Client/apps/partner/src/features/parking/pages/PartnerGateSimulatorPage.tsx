@@ -15,8 +15,9 @@ import type { EntryLaneForm, ExitLaneForm, GateLaneDirection } from "../types/ga
 import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
 import { SessionEvidenceDialog } from "../components/SessionEvidenceDialog";
 import { PartnerLaneFocus } from "../components/PartnerLaneFocus";
+import { gatePresentation, type GateWorkspace } from "../types/gate-workspace";
 import { PartnerLaneBarrier } from "../components/PartnerLaneBarrier";
-import { publishGateLiveEvent } from "@/features/parking/api/gate-live-channel";
+import { bindGateLivePublisher, type GateLivePublisher } from "@/features/parking/api/gate-live-channel";
 
 const LiveCameraScanner = dynamic(() => import("@smartpark/ui").then(mod => mod.LiveCameraScanner), { ssr: false });
 const RealQrCode = dynamic(() => import("@smartpark/ui").then(mod => mod.RealQrCode), { ssr: false });
@@ -36,11 +37,43 @@ export default function GateSimulatorPage() {
   const {
     lots, selectedLotId, setSelectedLotId, currentLot, sessions, sessionsConfirmed, canActOnSession, loadState, reloadSessions,
     offlineMode, setOfflineMode, offlineQueueCount, recordVehicleEntryLive, markSessionPaidLive, confirmVehicleExitedLive,
-    currentUser, role, backendConnected,
+    currentUser, role, backendConnected, readGateWorkspace, liveCapabilities, gateWorkspaceRevision, entryAdmission,
   } = usePartner();
+
+  // Bind this ephemeral publisher to the current authenticated operator, role and lot.
+  const gatePublisherRef = useRef<GateLivePublisher | null>(null);
+  const gateActorId = currentUser?.userId ?? "";
+  const gateActorGranted = Boolean(currentUser?.grants.some(grant => grant.lotId === selectedLotId && grant.role === role));
+  const publisherAllowed = backendConnected && !offlineMode && gateActorGranted && Boolean(gateActorId) &&
+    currentLot.id === selectedLotId && (loadState.lots === "ready" || loadState.lots === "loading");
+  useEffect(() => {
+    if (!publisherAllowed) return;
+    const publisher = bindGateLivePublisher({ actorId: gateActorId, actorRole: role, lotId: selectedLotId });
+    gatePublisherRef.current = publisher;
+    return () => { gatePublisherRef.current = null; publisher.close(); };
+  }, [publisherAllowed, gateActorId, role, selectedLotId]);
 
   const ownerScope = JSON.stringify([currentUser?.userId ?? "", selectedLotId, role, backendConnected, offlineMode,
     Boolean(currentUser?.grants.some(grant => grant.lotId === selectedLotId && grant.role === role))]);
+  const [workspaceResult, setWorkspaceResult] = useState<{ scope: string; workspace: GateWorkspace | null } | null>(null);
+  const [workspaceRetry, setWorkspaceRetry] = useState(0);
+  const workspaceKey = JSON.stringify([ownerScope, gateWorkspaceRevision, liveCapabilities?.lotId === selectedLotId ? liveCapabilities.configVersion : null, workspaceRetry]);
+  const workspaceGeneration = useRef({ key: workspaceKey, epoch: 0 });
+  if (workspaceGeneration.current.key !== workspaceKey) workspaceGeneration.current = { key: workspaceKey, epoch: workspaceGeneration.current.epoch + 1 };
+  const workspaceScope = JSON.stringify([workspaceKey, workspaceGeneration.current.epoch]);
+  useEffect(() => {
+    let active = true;
+    if (!backendConnected || offlineMode || loadState.lots !== "ready" || !selectedLotId || !currentUser?.userId) return;
+    void readGateWorkspace(selectedLotId, role).then(workspace => { if (active) setWorkspaceResult({ scope: workspaceScope, workspace }); });
+    return () => { active = false; };
+  }, [workspaceScope, readGateWorkspace, loadState.lots, backendConnected, offlineMode, selectedLotId, role, currentUser?.userId]);
+  const workspace = workspaceResult?.scope === workspaceScope && backendConnected && !offlineMode && (loadState.lots === "ready" || loadState.lots === "loading")
+    ? workspaceResult.workspace : null;
+  const policy = gatePresentation(workspace);
+  const livePolicy = useRef(policy);
+  livePolicy.current = policy;
+  const [captureChoice, setCaptureChoice] = useState<"QR" | "PHOTO">("QR");
+  const captureMode = policy.ocr ? "COMBINED" : policy.qr && (!policy.photo || captureChoice === "QR") ? "QR" : policy.photo ? "PHOTO" : null;
   const entryLane = useGateLaneState("ENTRY", ownerScope, entryInitial);
   const exitLane = useGateLaneState("EXIT", ownerScope, exitInitial);
   const { plate: entryPlate, vehicleType } = entryLane.state.form;
@@ -49,8 +82,10 @@ export default function GateSimulatorPage() {
   const anyBusy = entryBusy || exitBusy;
   const entryPriorRequestPending = entryLane.state.retired.some(lock => lock.correlation === normalizeEvidencePlate(entryPlate));
   const exitPriorRequestPending = exitLane.state.retired.some(lock => lock.correlation === selectedExitSessionId);
-  const [entryAutoBarrier, setEntryAutoBarrier] = useState(true);
-  const [exitAutoBarrier, setExitAutoBarrier] = useState(true);
+  const [entryBarrierChoice, setEntryAutoBarrier] = useState(true);
+  const [exitBarrierChoice, setExitAutoBarrier] = useState(true);
+  const entryAutoBarrier = policy.barrierSimulation && entryBarrierChoice;
+  const exitAutoBarrier = policy.barrierSimulation && exitBarrierChoice;
   const [ticketRecord, setTicketRecord] = useState<{ epoch: number; ticket: IssuedTicketCard } | null>(null);
   const issuedTicket = ticketRecord?.epoch === entryLane.state.ownerEpoch ? ticketRecord.ticket : null;
   const [logState, setLogState] = useState<{ epoch: number; items: GateLogItem[] }>({ epoch: entryLane.state.ownerEpoch, items: [] });
@@ -62,7 +97,7 @@ export default function GateSimulatorPage() {
     [sessions, sessionsConfirmed, canActOnSession]);
   const selectedExitSession = activeSessions.find(s => s.id === selectedExitSessionId) ?? null;
   const selectedActionable = Boolean(selectedExitSession && sessionsConfirmed && canActOnSession(selectedExitSession.id));
-  const entryReady = Boolean(currentLot.id && currentLot.id === selectedLotId && (offlineMode || (backendConnected && loadState.lots === "ready")));
+  const entryReady = Boolean(currentLot.id && currentLot.id === selectedLotId && entryAdmission === "allowed" && (offlineMode || (backendConnected && loadState.lots === "ready" && policy.manualEntry)));
   const { resetForm: resetExitForm } = exitLane;
   useEffect(() => {
     if (exitBusy || !selectedExitSessionId) return;
@@ -79,14 +114,17 @@ export default function GateSimulatorPage() {
   // Each draft, confirmation, committed upload/retry and image generation stays in its own fixed lane.
   const entryEvidence = useGateEvidence("ENTRY", "", entryPlate);
   const exitEvidence = useGateEvidence("EXIT", selectedExitSessionId, exitPlate);
+  useEffect(() => { if (policy.confirmed && !policy.photo) { entryEvidence.discardDraft(); exitEvidence.discardDraft(); } }, [policy.confirmed, policy.photo]); // eslint-disable-line react-hooks/exhaustive-deps
   const cameraOwner = useGateCameraOwner("ENTRY");
   const direction = cameraOwner.lease.lane ?? "ENTRY";
   function focusLane(next: GateLaneDirection) { cameraOwner.claim(next); }
   const focusedLane = direction === "ENTRY" ? entryLane : exitLane;
   const focusedEvidence = direction === "ENTRY" ? entryEvidence : exitEvidence;
   const focusedBusy = direction === "ENTRY" ? entryBusy : exitBusy;
-  const scannerScopeKey = `${ownerScope}|${cameraOwner.lease.revision}|${direction}|${focusedLane.state.cameraRevision}`;
-  const canUseScanner = () => cameraOwner.isCurrent(cameraOwner.lease) && focusedLane.canUseCamera(focusedLane.cameraTicket) &&
+  const scannerScopeKey = `${workspaceScope}|${captureMode}|${cameraOwner.lease.revision}|${direction}|${focusedLane.state.cameraRevision}`;
+  const liveScannerScope = useRef(scannerScopeKey);
+  liveScannerScope.current = scannerScopeKey;
+  const canUseScanner = () => liveScannerScope.current === scannerScopeKey && cameraOwner.isCurrent(cameraOwner.lease) && focusedLane.canUseCamera(focusedLane.cameraTicket) &&
     (direction === "ENTRY" ? entryReady : Boolean(selectedExitSession && canActOnSession(selectedExitSession.id)));
   const [viewer, setViewer] = useState<{ epoch: number; id: string; plate: string } | null>(null);
   useEffect(() => { setViewer(null); }, [ownerScope]);
@@ -98,7 +136,7 @@ export default function GateSimulatorPage() {
   }
 
   const available = computeAvailableCapacity(currentLot);
-  const capacityConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" && currentLot.id === selectedLotId;
+  const capacityConfirmed = backendConnected && !offlineMode && offlineQueueCount === 0 && loadState.lots === "ready" && currentLot.id === selectedLotId;
   function appendLog(lane: GateLaneDirection, status: GateLogItem["status"], message: string) {
     const now = new Date().toLocaleTimeString("vi-VN", { hour12: false });
     const epoch = entryLane.state.ownerEpoch;
@@ -112,7 +150,8 @@ export default function GateSimulatorPage() {
     qrPayload?: string; qrCaption?: string; barrierOpen: boolean;
   }) {
     // Existing G02 channel shows the latest event, tagged with its originating lane.
-    publishGateLiveEvent({ updatedAt: new Date().toISOString(), lotId: currentLot.id, lotName: currentLot.name,
+    if (!publisherAllowed) return;
+    gatePublisherRef.current?.publish({ updatedAt: new Date().toISOString(), lotId: currentLot.id, lotName: currentLot.name,
       lane: laneNames[lane], ...params });
   }
 
@@ -121,7 +160,7 @@ export default function GateSimulatorPage() {
     if (!entryReady) return;
     const operation = entryLane.beginOperation("ENTRY", normalizeEvidencePlate(entryPlate));
     if (!operation) return;
-    const captured = entryEvidence.snapshotForCommit();
+    const captured = policy.photo ? entryEvidence.snapshotForCommit() : { ...entryEvidence.snapshotForCommit(), draft: null };
     const values = operation.form;
     setTicketRecord(null);
     let res: Awaited<ReturnType<typeof recordVehicleEntryLive>>;
@@ -136,7 +175,7 @@ export default function GateSimulatorPage() {
       return;
     }
     const created = res.session;
-    entryEvidence.afterCommit(captured, created);
+    entryEvidence.afterCommit(livePolicy.current.photo ? captured : { ...captured, draft: null }, created);
     if (!entryLane.finishOperation(operation, { tone: created ? "success" : "info", text: res.message })) return;
     // Offline records keep their existing queue behavior, without claiming a confirmed server pass.
     if (!created) { appendLog("ENTRY", "PENDING", res.message); return; }
@@ -145,7 +184,8 @@ export default function GateSimulatorPage() {
     const entryTimeText = created.entryAt ? formatShortVnTime(created.entryAt) : "Vừa vào";
     if (ticketQr) setTicketRecord({ epoch: operation.ownerEpoch, ticket: { sessionId: created.id, plate: normalizedPlate,
       vehicleType: values.vehicleType, ticketQrCode: ticketQr, entryTime: entryTimeText, lotName: currentLot.name } });
-    if (entryAutoBarrier) {
+    const showEntryBarrier = entryAutoBarrier && livePolicy.current.barrierSimulation;
+    if (showEntryBarrier) {
       const barrier = entryLane.setBarrier("OPEN");
       if (barrier) window.setTimeout(() => entryLane.closeBarrier(barrier), 4000);
     }
@@ -153,11 +193,11 @@ export default function GateSimulatorPage() {
     broadcastToKiosk("ENTRY", { status: "ENTRY_WELCOME", plate: normalizedPlate, entryTime: entryTimeText, fee: 0,
       sessionCode: created.id.slice(0,8).toUpperCase(), headline: "Chào mừng quý khách — Mời xe vào bãi",
       instruction: ticketQr ? "Vui lòng chụp/lưu mã QR vé lượt để xuất trình khi ra cổng." : "Phiên gửi xe đã được ghi nhận trên hệ thống SmartPark.",
-      qrPayload: ticketQr || undefined, qrCaption: ticketQr ? `MÃ QR VÉ LƯỢT • ${ticketQr}` : undefined, barrierOpen: entryAutoBarrier });
+      qrPayload: ticketQr || undefined, qrCaption: ticketQr ? `MÃ QR VÉ LƯỢT • ${ticketQr}` : undefined, barrierOpen: showEntryBarrier });
   }
 
   function handleCameraQrScanned(code: string) {
-    if (!canUseScanner()) return;
+    if (!canUseScanner() || !policy.qr) return;
     const trimmed = code.trim();
     if (!trimmed) return;
     if (direction === "ENTRY") {
@@ -200,11 +240,12 @@ export default function GateSimulatorPage() {
         entryTime: session.entryTime, fee: session.fee, sessionCode: session.id.slice(0,8).toUpperCase(),
         headline: "Cổng ra bị chặn — Cần kiểm tra lại", instruction: res.message, barrierOpen: false }); return;
     }
-    if (exitAutoBarrier) exitLane.setBarrier("OPEN");
+    const showExitBarrier = exitAutoBarrier && livePolicy.current.barrierSimulation;
+    if (showExitBarrier) exitLane.setBarrier("OPEN");
     appendLog("EXIT", "PENDING", res.message);
     broadcastToKiosk("EXIT", { status: "PAID_OPEN_BARRIER", plate: session.plate, entryTime: session.entryTime, fee: session.fee,
       sessionCode: session.id.slice(0,8).toUpperCase(), headline: "Xác thực Biển số + QR & Thanh toán thành công",
-      instruction: "Thanh chắn đang mở — Mời quý khách di chuyển xe qua làn ra.", barrierOpen: exitAutoBarrier });
+      instruction: showExitBarrier ? "Mô phỏng thanh chắn mở — Nhân viên xác nhận xe đi qua." : "Đã xác thực thanh toán. Nhân viên xác nhận xe qua cổng.", barrierOpen: showExitBarrier });
   }
 
   async function handleExitStep2ConfirmLive() {
@@ -212,7 +253,7 @@ export default function GateSimulatorPage() {
     if (!session || !canActOnSession(session.id)) return;
     const operation = exitLane.beginOperation("EXIT", session.id);
     if (!operation) return;
-    const values = operation.form, captured = exitEvidence.snapshotForCommit();
+    const values = operation.form, captured = policy.photo ? exitEvidence.snapshotForCommit() : { ...exitEvidence.snapshotForCommit(), draft: null };
     let res: Awaited<ReturnType<typeof confirmVehicleExitedLive>>;
     try { res = await confirmVehicleExitedLive(operation.correlation, { exitPlate: values.plate,
       qrToken: values.manualOverride ? undefined : values.qrToken, manualOverrideReason: values.manualOverride ? values.overrideReason : undefined }); }
@@ -225,7 +266,7 @@ export default function GateSimulatorPage() {
         entryTime: session.entryTime, fee: session.fee, sessionCode: session.id.slice(0,8).toUpperCase(),
         headline: "Không thể xác nhận xe ra khỏi bãi", instruction: res.message, barrierOpen: false }); return;
     }
-    exitEvidence.afterCommit(captured, res.session);
+    exitEvidence.afterCommit(livePolicy.current.photo ? captured : { ...captured, draft: null }, res.session);
     exitLane.resetForm();
     if (!exitLane.finishOperation(operation, { tone: "success", text: res.message })) return;
     exitLane.setBarrier("CLOSED"); appendLog("EXIT", "SUCCESS", res.message);
@@ -236,9 +277,15 @@ export default function GateSimulatorPage() {
 
   // Exactly one physical scanner is mounted; a lease change stops the old stream.
   // The inactive lane keeps its evidence draft and inputs, not its stale OCR suggestion.
-  const scanner = focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
-    <LiveCameraScanner key={scannerScopeKey} title="Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)"
-      openButtonLabel="Mở Camera quét QR / Đọc biển số" enableQrScan enablePlateOcr={focusedEvidence.authorized} compact
+  const scanner = !captureMode ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Không có tính năng camera được xác nhận cho bãi này. Nhập biển số và mã vé trực tiếp; không cần thiết bị cố định.</p> : focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
+    <div className="flex flex-col gap-2">
+    {!policy.ocr && policy.qr && policy.photo && <div className="flex flex-wrap gap-2" role="group" aria-label="Chọn mục đích dùng camera">
+      <button type="button" aria-pressed={captureMode === "QR"} className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => setCaptureChoice("QR")}>Quét mã QR</button>
+      <button type="button" aria-pressed={captureMode === "PHOTO"} className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => setCaptureChoice("PHOTO")}>Chụp ảnh xe</button>
+    </div>}
+    <p className="text-xs text-text-secondary">Camera điện thoại hoặc trình duyệt là tùy chọn. Nếu không cấp quyền, nhập trực tiếp. Không ghi nhận đã có ảnh nếu chưa chụp và lưu thành công.</p>
+    <LiveCameraScanner key={scannerScopeKey} title={captureMode === "QR" ? "Camera quét mã QR" : captureMode === "PHOTO" ? "Camera chụp ảnh phương tiện" : "Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)"}
+      openButtonLabel={captureMode === "QR" ? "Mở Camera quét QR" : captureMode === "PHOTO" ? "Mở Camera chụp ảnh xe" : "Mở Camera quét QR / Đọc biển số"} enableQrScan={policy.qr && captureMode !== "PHOTO"} enablePlateOcr={policy.ocr && focusedEvidence.authorized} compact
       onQrDetected={handleCameraQrScanned}
       analysisContextKey={`${scannerScopeKey}|${focusedLane.state.analysisRevision}`}
       onPlateDetected={(detectedPlate) => {
@@ -254,9 +301,9 @@ export default function GateSimulatorPage() {
           exitLane.setFeedback({ tone: "info", text: "Đã dùng gợi ý OCR cho phiên đang chọn. Hãy kiểm tra biển số và xác nhận ảnh riêng." });
         }
       }}
-      onSnapshotDiscard={() => { if (canUseScanner()) focusedEvidence.discardDraft(); }}
-      onSnapshot={(dataUrl) => { if (canUseScanner()) void focusedEvidence.capture(dataUrl); }}
-    />
+      onSnapshotDiscard={() => { if (captureMode !== "QR" && canUseScanner()) focusedEvidence.discardDraft(); }}
+      onSnapshot={(dataUrl) => { if (captureMode !== "QR" && policy.photo && focusedEvidence.authorized && canUseScanner()) void focusedEvidence.capture(dataUrl); }}
+    /></div>
   );
 
   return (
@@ -273,7 +320,7 @@ export default function GateSimulatorPage() {
           <div>
             <h1 className="font-title text-xl font-bold">Trạm Điều Khiển Cổng Trực Tiếp</h1>
             <p className="text-sm text-white/80">
-              {currentLot.name} • Chế độ {currentLot.mode} • Kết nối trực tuyến, Camera QR &amp; Đồng bộ Màn hình Cổng G02
+              {currentLot.name} • {workspace ? `Chế độ ${workspace.operatingMode === "MANUAL" ? "Thủ công" : workspace.operatingMode === "SEMI_AUTOMATED" ? "Bán tự động" : "Tự động"}` : "Chưa xác nhận cấu hình vận hành"} • Đồng bộ màn hình cổng G02
             </p>
           </div>
         </div>
@@ -317,7 +364,10 @@ export default function GateSimulatorPage() {
       <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-5 p-3 sm:p-6">
         <section className="flex min-w-0 flex-col gap-3 rounded-2xl border border-border-default bg-surface p-4">
           <h2 className="font-title text-section-title text-primary-navy">Điều khiển hai làn cổng trực tiếp</h2>
-          <PartnerLaneFocus activeDirection={direction} onSelectEntry={() => focusLane("ENTRY")} onSelectExit={() => focusLane("EXIT")} />
+          {!policy.confirmed ? <AlertBanner tone="warning">Chưa xác nhận cấu hình và quyền vận hành của bãi. Không bật camera hoặc mô phỏng thiết bị; luồng xử lý xe đang gửi vẫn đối chiếu với máy chủ.
+            {!offlineMode && <button type="button" className="ml-2 min-h-11 underline" onClick={() => setWorkspaceRetry(n => n + 1)}>Tải lại cấu hình</button>}</AlertBanner> :
+            <p className="text-sm text-text-secondary">Cấu hình đã xác nhận • {policy.qr ? "Quét QR" : "Nhập mã trực tiếp"} • {policy.photo ? "Có chức năng ảnh bằng chứng (không bắt buộc theo hợp đồng hiện tại)" : "Không bật chức năng chụp ảnh"} • {policy.barrierSimulation ? "Hiển thị mô phỏng barrier (không xác nhận thiết bị thật)" : "Không bật mô phỏng barrier"} <button type="button" className="ml-2 min-h-11 underline" onClick={() => setWorkspaceRetry(n => n + 1)}>Tải lại cấu hình</button></p>}
+          <PartnerLaneFocus cameraAvailable={Boolean(captureMode)} activeDirection={direction} onSelectEntry={() => focusLane("ENTRY")} onSelectExit={() => focusLane("EXIT")} />
         </section>
 
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
@@ -327,8 +377,10 @@ export default function GateSimulatorPage() {
             {entryBusy && <StatusBadge tone="warning">Làn vào đang ghi nhận</StatusBadge>}
             {entryLane.state.feedback && <AlertBanner tone={entryLane.state.feedback.tone}>{entryLane.state.feedback.text}</AlertBanner>}
             {entryPriorRequestPending && <AlertBanner tone="warning">Xe này vẫn đang chờ kết quả thao tác trước. Chưa gửi lại yêu cầu.</AlertBanner>}
-            {direction === "ENTRY" ? <div data-camera-owner="ENTRY">{scanner}</div> : <p className="text-xs text-text-secondary">Camera đang ở làn ra; ảnh tạm làn vào được giữ.</p>}
-            <GateEvidenceDraftPanel flow={entryEvidence} busy={entryBusy || !entryReady}/>
+            {direction === "ENTRY" ? <div data-camera-owner="ENTRY">{scanner}</div> : <p className="text-xs text-text-secondary">Làn vào giữ nguyên dữ liệu và ảnh tạm khi chuyển làn.</p>}
+            {policy.photo && <GateEvidenceDraftPanel flow={entryEvidence} busy={entryBusy || !entryReady}/>}
+            {offlineMode && <AlertBanner tone={entryReady ? "info" : "warning"}>{entryReady ? "Chỉ ghi tạm trong phiên theo quyền đã xác nhận của bãi này. Chưa xác nhận xe vào, không cấp vé hoặc mở thanh chắn. Không tự đồng bộ; tải lại có thể mất dữ liệu tạm." : "Không có quyền ghi nhận xe vào đã xác nhận cho bãi này. Kết nối lại để kiểm tra; không lưu tạm."}</AlertBanner>}
+            {!offlineMode && !entryReady && <AlertBanner tone="warning">{!policy.confirmed ? "Chờ xác nhận cấu hình trước khi ghi nhận xe mới." : !policy.manualEntry ? "Bãi chưa cấp quyền ghi nhận xe vào thủ công." : loadState.lots === "loading" ? "Đang tải lại dữ liệu bãi. Chờ máy chủ xác nhận trước khi ghi nhận xe mới." : "Dữ liệu bãi chưa sẵn sàng. Kiểm tra lại trước khi ghi nhận xe mới."}</AlertBanner>}
             <GateEvidenceUploadStatus flow={entryEvidence} onView={session => openEvidence("ENTRY",session)}/>
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -364,7 +416,7 @@ export default function GateSimulatorPage() {
                 onClick={() => void handleConfirmEntryLive()}
                 className="min-h-[50px] rounded-xl bg-action-blue px-4 text-sm font-semibold text-white hover:bg-action-blue-hover disabled:opacity-50"
               >
-                {entryBusy ? "Đang ghi nhận..." : "Ghi nhận Xe Vào Bãi & Cấp Mã QR Vé Lượt"}
+                {entryBusy ? "Đang ghi nhận..." : offlineMode ? "Lưu tạm xe vào (chưa xác nhận)" : "Ghi nhận Xe Vào Bãi & Cấp Mã QR Vé Lượt"}
               </button>
 
               {issuedTicket ? (
@@ -398,8 +450,8 @@ export default function GateSimulatorPage() {
               ) : null}
             </div>
 
-            <PartnerLaneBarrier barrierState={entryLane.state.barrier} autoBarrierEnabled={entryAutoBarrier} busy={entryBusy}
-              onToggleAuto={() => setEntryAutoBarrier(prev => !prev)} onToggleBarrier={() => entryLane.setBarrier(entryLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN")} />
+            {policy.barrierSimulation && <PartnerLaneBarrier barrierState={entryLane.state.barrier} autoBarrierEnabled={entryAutoBarrier} busy={entryBusy}
+              onToggleAuto={() => setEntryAutoBarrier(prev => !prev)} onToggleBarrier={() => entryLane.setBarrier(entryLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN")} />}
           </section>
 
           <section data-gate-lane="EXIT" aria-label="Làn ra" aria-busy={exitBusy}
@@ -408,8 +460,8 @@ export default function GateSimulatorPage() {
             {exitBusy && <StatusBadge tone="warning">Làn ra đang xử lý</StatusBadge>}
             {exitLane.state.feedback && <AlertBanner tone={exitLane.state.feedback.tone}>{exitLane.state.feedback.text}</AlertBanner>}
             {exitPriorRequestPending && <AlertBanner tone="warning">Phiên này vẫn đang chờ kết quả thao tác trước. Chưa gửi lại yêu cầu.</AlertBanner>}
-            {direction === "EXIT" ? <div data-camera-owner="EXIT">{scanner}</div> : <p className="text-xs text-text-secondary">Camera đang ở làn vào; ảnh tạm làn ra được giữ.</p>}
-            <GateEvidenceDraftPanel flow={exitEvidence} busy={exitBusy || !selectedActionable}/>
+            {direction === "EXIT" ? <div data-camera-owner="EXIT">{scanner}</div> : <p className="text-xs text-text-secondary">Làn ra giữ nguyên dữ liệu và ảnh tạm khi chuyển làn.</p>}
+            {policy.photo && <GateEvidenceDraftPanel flow={exitEvidence} busy={exitBusy || !selectedActionable}/>}
             <GateEvidenceUploadStatus flow={exitEvidence} onView={session => openEvidence("EXIT",session)}/>
             <div className="flex flex-col gap-4">
               <label className="flex flex-col gap-1 text-sm">
@@ -442,7 +494,7 @@ export default function GateSimulatorPage() {
               {sessionsConfirmed && !selectedExitSession && activeSessions.length > 0 && <AlertBanner tone="info">Chọn đúng phiên xe trước khi quét QR hoặc đối chiếu biển số.</AlertBanner>}
               {selectedExitSession?.theftLocked ? (
                 <AlertBanner tone="error" title="CẢNH BÁO AN NINH: XE ĐANG BẬT KHÓA CHỐNG TRỘM">
-                  Phương tiện <strong>{selectedExitSession.plate}</strong> đang bật chế độ Khóa chống trộm từ ứng dụng SmartPark Go. Hệ thống đã <strong>khóa cứng thanh chắn Barrier</strong>!
+                  Phương tiện <strong>{selectedExitSession.plate}</strong> đang bật chế độ Khóa chống trộm từ ứng dụng SmartPark Go. Không được xác nhận cho xe ra khi khóa chống trộm còn hiệu lực.
                 </AlertBanner>
               ) : null}
 
@@ -522,8 +574,8 @@ export default function GateSimulatorPage() {
               </div>
             </div>
 
-            <PartnerLaneBarrier barrierState={exitLane.state.barrier} autoBarrierEnabled={exitAutoBarrier} busy={exitBusy}
-              onToggleAuto={() => setExitAutoBarrier(prev => !prev)} onToggleBarrier={() => exitLane.setBarrier(exitLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN")} />
+            {policy.barrierSimulation && <PartnerLaneBarrier barrierState={exitLane.state.barrier} autoBarrierEnabled={exitAutoBarrier} busy={exitBusy}
+              onToggleAuto={() => setExitAutoBarrier(prev => !prev)} onToggleBarrier={() => exitLane.setBarrier(exitLane.state.barrier === "OPEN" ? "CLOSED" : "OPEN")} />}
           </section>
         </div>
         {entryEvidence.authorized && viewer?.epoch === entryLane.state.ownerEpoch && <SessionEvidenceDialog
@@ -533,7 +585,7 @@ export default function GateSimulatorPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-title text-section-title text-primary-navy">Sức chứa &amp; nhật ký cổng</h2>
             <div className="flex flex-wrap items-center gap-2">
-              {offlineQueueCount > 0 && <StatusBadge tone="warning">Chờ đồng bộ: {offlineQueueCount}</StatusBadge>}
+              {offlineQueueCount > 0 && <StatusBadge tone="warning">Lượt đã ghi tạm trong phiên: {offlineQueueCount}</StatusBadge>}
               <StatusBadge tone={offlineMode || !backendConnected ? "warning" : "success"}>{offlineMode ? "Ngoại tuyến" : backendConnected ? "Trực tuyến" : "Chưa kết nối"}</StatusBadge>
               <button type="button" disabled={anyBusy} onClick={() => {
                 if (entryLane.isBusy() || exitLane.isBusy()) return;
@@ -545,6 +597,7 @@ export default function GateSimulatorPage() {
               </button>
             </div>
           </div>
+          {offlineQueueCount > 0 && <AlertBanner tone="warning">Ghi tạm trong phiên, chưa đồng bộ tự động; tải lại có thể mất dữ liệu tạm. Kiểm tra phiên xe trên máy chủ trước khi ghi nhận lại.</AlertBanner>}
           <p className="text-xs text-text-secondary">Màn hình Cổng hiển thị sự kiện gần nhất và tên làn. Điều khiển hai làn tại trang này; máy chủ xác nhận trạng thái phiên và sức chứa.</p>
           <div className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface-bg p-4">
             {!capacityConfirmed && <AlertBanner tone="warning">Dữ liệu sức chứa chưa được máy chủ xác nhận hiện tại; không coi số liệu tạm bên dưới là suất còn trống thật.</AlertBanner>}

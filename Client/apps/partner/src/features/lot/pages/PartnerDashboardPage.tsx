@@ -10,11 +10,12 @@ import { usePartner } from "@/providers/PartnerContext";
 import { isPartnerSessionClosed } from "@/features/parking/types/session-state";
 
 export default function PartnerDashboardPage() {
-  const { currentLot, selectedLotId, sessions, sessionsConfirmed, backendConnected, offlineMode, loadState, liveFinance, liveResidents } = usePartner();
+  const { currentLot, selectedLotId, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
   const [mode, setMode] = useState<"full" | "lite">("full");
   const [plateSearch, setPlateSearch] = useState("");
   const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
     Boolean(selectedLotId) && currentLot.id === selectedLotId;
+  const capacityConfirmed = lotConfirmed && offlineQueueCount === 0;
   const finance = lotConfirmed && loadState.finance === "ready" && liveFinance?.lotId === currentLot.id
     ? liveFinance : null;
   const residentsConfirmed = lotConfirmed && (loadState.residents === "ready" || loadState.residents === "empty");
@@ -29,7 +30,7 @@ export default function PartnerDashboardPage() {
   };
 
   const available = computeAvailableCapacity(currentLot);
-  const activeSessions = sessions.filter((s) => !isPartnerSessionClosed(s.state));
+  const activeSessions = sessionsConfirmed ? sessions.filter((s) => !isPartnerSessionClosed(s.state) && canActOnSession(s.id)) : [];
   const filteredLite = activeSessions.filter(
     (s) =>
       !plateSearch.trim() ||
@@ -71,6 +72,9 @@ export default function PartnerDashboardPage() {
         </div>
       }
     >
+      {!capacityConfirmed && <p role="status" className="rounded-lg border border-warning bg-warning-bg p-3 text-sm text-warning-text">
+        {offlineQueueCount > 0 ? "Có lượt ghi tạm trong phiên; số xe đang đỗ và chỗ trống chưa được xác nhận hiện tại. Không tính lượt ghi tạm là xe đang gửi." : "Chưa xác nhận sức chứa và số xe hiện tại của bãi đang chọn."}
+      </p>}
       {mode === "lite" ? (
         <section className="flex flex-col gap-5" aria-label="Không gian làm việc Desktop Lite">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -94,13 +98,13 @@ export default function PartnerDashboardPage() {
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Xe đang gửi</span>
               <div className="mt-1 font-mono text-mono-lg text-action-blue tabular-nums">
-                {lotConfirmed ? `${currentLot.present} xe` : "—"}
+                {capacityConfirmed ? `${currentLot.present} xe` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Chỗ trống khả dụng</span>
               <div className="mt-1 font-mono text-mono-lg text-success tabular-nums">
-                {lotConfirmed ? `${available} / ${currentLot.capacity}` : "—"}
+                {capacityConfirmed ? `${available} / ${currentLot.capacity}` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
@@ -133,6 +137,7 @@ export default function PartnerDashboardPage() {
                   className="min-h-[40px] min-w-0 max-w-full rounded-md border border-border-strong bg-surface-bg px-3 text-body-sm disabled:opacity-60"
                 />
               </div>
+              {sessionsConfirmed && offlineQueueCount > 0 && <p className="text-xs text-warning-text">Chỉ tra cứu phiên đã được máy chủ xác nhận trong danh sách đã tải; không gồm lượt ghi tạm.</p>}
               {sessionsConfirmed && sessions.length >= 80 ? <p className="text-xs text-warning-text">Tra cứu trong tối đa 80 phiên gần đây đã tải; chưa xác nhận toàn bộ xe tại bãi.</p> : null}
               <div className="divide-y divide-border-default text-body-sm">
                 {!sessionsConfirmed ? (
@@ -186,24 +191,24 @@ export default function PartnerDashboardPage() {
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
               <span className="text-body-sm text-text-secondary">Tổng sức chứa</span>
               <span className="font-mono text-mono-lg tabular-nums text-text-main">
-                {currentLot.capacity} chỗ
+                {lotConfirmed ? `${currentLot.capacity} chỗ` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
-              <span className="text-body-sm text-text-secondary">Xe đang đỗ thực tế</span>
+              <span className="text-body-sm text-text-secondary">{capacityConfirmed ? "Xe đang đỗ thực tế" : "Xe đang đỗ (chưa xác nhận)"}</span>
               <span className="font-mono text-mono-lg tabular-nums text-action-blue">
-                {currentLot.present} xe
+                {capacityConfirmed ? `${currentLot.present} xe` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
               <span className="text-body-sm text-text-secondary">Đã đặt trước</span>
               <span className="font-mono text-mono-lg tabular-nums text-warning-text">
-                {currentLot.held} chỗ
+                {lotConfirmed ? `${currentLot.held} chỗ` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
               <span className="text-body-sm text-text-secondary">Còn trống khả dụng</span>
-              <span className="font-mono text-mono-lg tabular-nums text-success">{available} chỗ</span>
+              <span className="font-mono text-mono-lg tabular-nums text-success">{capacityConfirmed ? `${available} chỗ` : "—"}</span>
             </article>
           </section>
 
@@ -215,6 +220,7 @@ export default function PartnerDashboardPage() {
                 Mở trung tâm vận hành
               </Link>
             </div>
+            {sessionsConfirmed && offlineQueueCount > 0 && <p className="px-5 py-2 text-xs text-warning-text">Chỉ hiển thị phiên đã được máy chủ xác nhận trong danh sách đã tải; không gồm lượt ghi tạm.</p>}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
@@ -237,7 +243,9 @@ export default function PartnerDashboardPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-default">
-                  {activeSessions.map((s) => (
+                  {!sessionsConfirmed ? <tr><td colSpan={5} className="p-4 text-sm text-text-secondary" role="status">{unknown(loadState.sessions, "danh sách xe")}</td></tr> :
+                    activeSessions.length === 0 ? <tr><td colSpan={5} className="p-4 text-sm text-text-secondary" role="status">{offlineQueueCount > 0 ? "Chưa có phiên xe được xác nhận trong danh sách đã tải; không tính lượt ghi tạm." : sessions.length >= 80 ? "Chưa thấy xe đang gửi trong các phiên đã tải." : "Danh sách đã tải và chưa có xe đang gửi."}</td></tr> :
+                    activeSessions.map((s) => (
                     <tr key={s.id} className="hover:bg-surface-bg">
                       <td className="px-4 py-3 font-mono text-mono-md text-text-main">{s.plate}</td>
                       <td className="px-4 py-3 text-body-sm text-text-main">

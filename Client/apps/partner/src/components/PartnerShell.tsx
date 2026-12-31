@@ -81,7 +81,10 @@ export function PartnerShell({
     loadState,
     offlineMode,
     offlineQueueCount,
-    recordVehicleEntry,
+    recordVehicleEntryLive,
+    readGateWorkspace,
+    gateWorkspaceRevision,
+    entryAdmission,
     logoutPartner,
   } = usePartner();
 
@@ -118,9 +121,22 @@ export function PartnerShell({
     desktop.addEventListener("change", closeOnDesktop);
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, [closeMore]);
-  const [plate, setPlate] = useState("29-B1 567.89");
+  const [plate, setPlate] = useState("");
   const [vehicleType, setVehicleType] = useState("Xe máy");
   const [entryFeedback, setEntryFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [entryPending, setEntryPending] = useState(false);
+  const quickEntryLock = useRef(false);
+  const quickEntryScope = JSON.stringify([selectedLotId, currentUser?.userId ?? "", role, gateWorkspaceRevision, offlineMode]);
+  const quickEntryScopeRef = useRef(quickEntryScope);
+  quickEntryScopeRef.current = quickEntryScope;
+  const quickEntryReady = currentLot.id === selectedLotId && entryAdmission === "allowed" &&
+    (offlineMode || (backendConnected && loadState.lots === "ready"));
+  useEffect(() => {
+    if (entryModalOpen && backendConnected && !offlineMode && loadState.lots === "ready" && selectedLotId) {
+      void readGateWorkspace(selectedLotId, role);
+    }
+  }, [entryModalOpen, backendConnected, offlineMode, loadState.lots, selectedLotId, role, gateWorkspaceRevision, readGateWorkspace]);
+  useEffect(() => { setEntryFeedback(null); setPlate(""); }, [quickEntryScope]);
   const { isTransitioning, isItemActive, isItemPending, handleNavClick } = useOptimisticNav(pathname);
 
   const statuses = Object.values(loadState);
@@ -142,10 +158,19 @@ export function PartnerShell({
     router.push("/login");
   }
 
-  function handleQuickEntry(e: FormEvent) {
+  async function handleQuickEntry(e: FormEvent) {
     e.preventDefault();
-    const res = recordVehicleEntry(plate, vehicleType);
-    setEntryFeedback(res);
+    if (!quickEntryReady || quickEntryLock.current) return;
+    quickEntryLock.current = true;
+    setEntryPending(true);
+    setEntryFeedback(null);
+    const scope = quickEntryScopeRef.current;
+    try {
+      const res = await recordVehicleEntryLive(plate, vehicleType);
+      if (quickEntryScopeRef.current === scope) setEntryFeedback(res);
+    } catch {
+      if (quickEntryScopeRef.current === scope) setEntryFeedback({ ok: false, message: "Chưa nhận được xác nhận từ máy chủ. Kiểm tra lại phiên xe trước khi thử tiếp." });
+    } finally { quickEntryLock.current = false; setEntryPending(false); }
   }
 
   return (
@@ -245,7 +270,7 @@ export function PartnerShell({
                 >
                   {lots.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.name} ({computeAvailableCapacity(l)}/{l.capacity} trống)
+                      {l.name} ({computeAvailableCapacity(l)}/{l.capacity} trống{offlineMode || offlineQueueCount > 0 ? " (tạm)" : ""})
                     </option>
                   ))}
                 </select>
@@ -254,7 +279,7 @@ export function PartnerShell({
               <div className="flex items-center gap-2 rounded-md border border-border-strong bg-surface-bg px-3 py-2 text-label-md font-semibold text-text-main">
                 <MapPin className="h-4 w-4 shrink-0 text-action-blue" aria-hidden="true" />
                 <span>
-                  {currentLot.name} ({computeAvailableCapacity(currentLot)}/{currentLot.capacity} trống)
+                  {currentLot.name} ({computeAvailableCapacity(currentLot)}/{currentLot.capacity} trống{offlineMode || offlineQueueCount > 0 ? " (tạm)" : ""})
                 </span>
               </div>
             )}
@@ -269,7 +294,7 @@ export function PartnerShell({
               {offlineMode ? (
                 <>
                   <WifiOff className="h-4 w-4" aria-hidden="true" />
-                  <span>Ngoại tuyến • {offlineQueueCount} lượt chờ đồng bộ</span>
+                  <span>Ngoại tuyến</span>
                 </>
               ) : (
                 <>
@@ -279,6 +304,9 @@ export function PartnerShell({
               )}
             </span>
 
+            {offlineQueueCount > 0 && <span role="status" className="max-w-full rounded-sm bg-warning-bg px-3 py-1.5 text-label-sm text-on-warning-bg">
+              Ghi tạm trong phiên: {offlineQueueCount}. Chưa đồng bộ tự động; tải lại có thể mất.
+            </span>}
             <span className="inline-flex items-center gap-1.5 rounded-sm bg-primary-tint px-3 py-1.5 text-label-sm text-on-primary-tint">
               <span className="hidden sm:inline">Quyền tại bãi này:</span>
               <strong className="font-semibold">{roleLabel}</strong>
@@ -291,6 +319,7 @@ export function PartnerShell({
               type="button"
               onClick={() => {
                 setEntryFeedback(null);
+                setPlate("");
                 setEntryModalOpen(true);
               }}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-brand-yellow px-4 py-2 font-label text-label-md text-on-brand-yellow hover:opacity-95"
@@ -429,17 +458,22 @@ export function PartnerShell({
                 type="button"
                 onClick={() => setEntryModalOpen(false)}
                 aria-label="Đóng hộp thoại"
+                disabled={entryPending}
                 className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-sm text-text-secondary hover:bg-surface-subtle"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
             </div>
-            <form onSubmit={handleQuickEntry} className="flex flex-col gap-4">
+            <form onSubmit={handleQuickEntry} className="flex flex-col gap-4" aria-busy={entryPending}>
+              {!quickEntryReady && <p role="status" className="text-sm text-warning-text">{entryAdmission === "denied" ? "Bãi chưa cấp quyền ghi nhận xe vào thủ công." : "Chưa xác nhận quyền ghi nhận xe vào của bãi và tài khoản hiện tại."}
+                {!offlineMode && backendConnected && <button type="button" className="ml-2 min-h-11 underline" onClick={() => void readGateWorkspace(selectedLotId, role)}>Kiểm tra lại quyền</button>}</p>}
+              {offlineMode && quickEntryReady && <p role="status" className="text-sm text-warning-text">Chỉ ghi tạm trong phiên, chưa xác nhận xe qua cổng hoặc cấp vé. Không tự đồng bộ; tải lại có thể mất dữ liệu tạm.</p>}
               <label className="flex flex-col gap-1">
                 <span className="text-label-sm text-text-secondary">Biển số xe</span>
                 <input
                   type="text"
                   required
+                  disabled={entryPending}
                   value={plate}
                   onChange={(e) => setPlate(e.target.value)}
                   className="min-h-[44px] rounded-md border border-border-strong bg-surface-bg px-3 font-mono text-mono-md text-text-main"
@@ -449,6 +483,7 @@ export function PartnerShell({
                 <span className="text-label-sm text-text-secondary">Loại phương tiện</span>
                 <select
                   value={vehicleType}
+                  disabled={entryPending}
                   onChange={(e) => setVehicleType(e.target.value)}
                   className="min-h-[44px] rounded-md border border-border-strong bg-surface-bg px-3 text-body-sm text-text-main"
                 >
@@ -478,9 +513,10 @@ export function PartnerShell({
                 </Link>
                 <button
                   type="submit"
-                  className="min-h-[44px] rounded-md bg-brand-yellow px-4 py-2 font-label text-label-md text-on-brand-yellow"
+                  disabled={entryPending || !quickEntryReady}
+                  className="min-h-[44px] rounded-md bg-brand-yellow px-4 py-2 font-label text-label-md text-on-brand-yellow disabled:opacity-50"
                 >
-                  Xác nhận xe vào
+                  {entryPending ? "Đang ghi nhận..." : offlineMode ? "Lưu tạm (chưa xác nhận)" : "Xác nhận xe vào"}
                 </button>
               </div>
             </form>

@@ -48,6 +48,7 @@ async function setup(width,height,{status=200,data=mixed,hold=false,role="OWNER"
       const selected=p.includes(otherLot); if(!selected){seq++;const r=next;if(r.hold) await holdA.promise;if(r.status===0) return intercept.abort();code=r.status;body=code===200?r.data:{code:"SYNTH_FAILURE"};}
       else body=[];
     } else if(p.endsWith("/devices"))body={devices:[]};
+    else if(p.endsWith("/workspace"))body={lotId:p.split("/").at(-2),operatingMode:"AUTOMATED",configVersion:1,actorRoles:[authRole],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};
     else if(p.endsWith("/capabilities"))body={capabilities:[],configVersion:1};
     else if(p.endsWith("/finance"))body={};
     else if(!/\/(residents|services|staff|support)$/.test(p)){unexpected.push(p);return intercept.abort();}

@@ -26,7 +26,8 @@ try {
       if (!u.pathname.startsWith('/api/backend/')) { if (u.pathname.startsWith('/api/')) return route.abort(); return route.continue(); }
       let json = [];
       if (u.pathname.endsWith('/partner/lots') || u.pathname.endsWith('/public/lots')) json = [{id:lot,name:'Bãi thử nghiệm',address:'Synthetic',capacity:50,present:0,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'}];
-      else if (u.pathname.endsWith('/capabilities')) json = {capabilities:[],configVersion:1};
+      else if (u.pathname.endsWith("/workspace")) json = {lotId:u.pathname.split("/").at(-2), operatingMode:"AUTOMATED", configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};
+    else if (u.pathname.endsWith('/capabilities')) json = {capabilities:[],configVersion:1};
       return route.fulfill({ json });
     });
     try {
@@ -35,6 +36,8 @@ try {
       const entry = page.getByRole('button',{name:'Làn Vào (Cấp vé QR)',exact:true});
       const exit = page.getByRole('button',{name:'Làn Ra (2 Yếu tố)',exact:true});
       await entry.waitFor(); await exit.waitFor();
+      await page.getByText(/Cấu hình đã xác nhận/).waitFor();
+      await page.locator('input[type=file]').waitFor({state:'attached'});
       const group = page.getByRole('group',{name:'Chọn làn đang làm việc'});
       check(width,'labelled focus group',await group.count()===1,await group.count());
       check(width,'both focus controls visible',await entry.isVisible()&&await exit.isVisible(),true);
@@ -42,9 +45,9 @@ try {
       check(width,'44px controls',ea.height>=44&&xa.height>=44,[ea.height,xa.height]);
       if(width>=1024) check(width,'desktop side by side',Math.abs(ea.y-xa.y)<=2&&xa.x>=ea.x+ea.width,[ea.x,ea.y,xa.x,xa.y]);
       check(width,'initial focus accurately announced',await entry.getAttribute('aria-pressed')==='true'&&await exit.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);
-      const explanation = await page.getByText('Màn hình rộng hiển thị cả hai làn; màn nhỏ chọn làn để thao tác. Chỉ một camera hoạt động theo làn đang chọn; ảnh tạm và thao tác mỗi làn được giữ riêng.',{exact:true}).isVisible();
+      const explanation = await page.getByText('Màn hình rộng hiển thị cả hai làn; màn nhỏ chọn làn để thao tác. Camera nếu mở chỉ thuộc làn đang chọn; Ảnh tạm và thao tác mỗi làn được giữ riêng.',{exact:true}).isVisible();
       check(width,'dual-lane / single-camera explanation',explanation,explanation);
-      const initialVisible = (await entry.innerText()).includes('Đang dùng camera') && (await exit.innerText()).includes('Không dùng camera');
+      const initialVisible = (await entry.innerText()).includes('Đang chọn • Camera nếu mở') && (await exit.innerText()).includes('Làn còn lại');
       check(width,'explicit visual focus not color alone',initialVisible,initialVisible);
       const entryPanel=page.locator('[data-gate-lane="ENTRY"]'),exitPanel=page.locator('[data-gate-lane="EXIT"]');
       check(width,'actual initial lane panels',await entryPanel.isVisible()&&(await exitPanel.isVisible())===(width>=1024),width>=1024);
@@ -52,7 +55,7 @@ try {
       await exit.focus(); await page.keyboard.press('Space');
       check(width,'keyboard focus state changes',await exit.getAttribute('aria-pressed')==='true'&&await entry.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);
       check(width,'keyboard focus retained',await exit.evaluate(e=>e===document.activeElement),true);
-      const switchedVisible = (await exit.innerText()).includes('Đang dùng camera') && (await entry.innerText()).includes('Không dùng camera');
+      const switchedVisible = (await exit.innerText()).includes('Đang chọn • Camera nếu mở') && (await entry.innerText()).includes('Làn còn lại');
       check(width,'visual status follows focus',switchedVisible,switchedVisible);
       check(width,'actual focused lane panels',await exitPanel.isVisible()&&(await entryPanel.isVisible())===(width>=1024),width>=1024);
       check(width,'one mounted camera in exit',await page.locator('[data-camera-owner="EXIT"]').count()===1&&await page.locator('input[type=file]').count()===1,true);

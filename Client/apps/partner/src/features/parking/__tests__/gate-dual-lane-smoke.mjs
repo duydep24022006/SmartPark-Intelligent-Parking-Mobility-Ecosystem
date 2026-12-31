@@ -23,7 +23,8 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
   const context = await browser.newContext({ viewport: { width, height: width < 500 ? 844 : 900 }, isMobile: width < 500, hasTouch: width < 500 });
   const page = await context.newPage(); page.setDefaultTimeout(16000); await page.clock.install();
   const sessions = [make(b, "DEMO-B02")], writes = [], uploads = [], ocr = [], errors = [], unexpected = [];
-  const entryHold = deferred(), payHold = deferred(), oldOcr = deferred(), lotOcr = deferred();
+  const entryHold = deferred(), payHold = deferred(), oldOcr = deferred(), lotOcr = deferred(), reloadHold = deferred();
+  let holdReload = false;
   let holdOcr = null, imageSerial = 0;
   page.on("pageerror", e => errors.push(e.message));
   await page.addInitScript(() => {
@@ -51,9 +52,9 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
     let json = [], status = 200;
     if (p.includes("/auth/") && m === "POST") json = { accessToken: "synthetic", userId: operator, fullName: "Synthetic guard",
       roles: [{ role: "GUARD", lotId: lot }, { role: "GUARD", lotId: otherLot }] };
-    else if (p.endsWith("/lots") && m === "GET") json = [
+    else if (p.endsWith("/lots") && m === "GET") { if (holdReload) await reloadHold.promise; json = [
       { id: lot, name: "Bãi hai làn", capacity: 50, present: sessions.filter(s => s.status !== "COMPLETED").length, held: 0, operatingMode: "MANUAL", lotType: "PUBLIC" },
-      { id: otherLot, name: "Bãi khác", capacity: 30, present: 0, held: 0, operatingMode: "MANUAL", lotType: "PUBLIC" }];
+      { id: otherLot, name: "Bãi khác", capacity: 30, present: 0, held: 0, operatingMode: "MANUAL", lotType: "PUBLIC" }]; }
     else if (p.endsWith("/sessions") && m === "GET") json = p.includes(otherLot) ? [] : sessions;
     else if (p.endsWith("/sessions/entry") && m === "POST") {
       const body = req.postDataJSON(); writes.push({ kind: "ENTRY", body });
@@ -78,7 +79,8 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
       uploads.push({ id, direction, bytes, key: req.headers()["idempotency-key"] });
       json = { imageId: "44000000-0000-4000-8000-" + String(++imageSerial).padStart(12, "0"), direction,
         capturedAt: "2026-12-30T10:00:00Z", deleteAfter: "2027-01-29T10:00:00Z", status: "READY" }; status = 201;
-    } else if (p.endsWith("/capabilities")) json = { capabilities: [], configVersion: 1 };
+    } else if (p.endsWith("/workspace")) json = {lotId:p.split("/").at(-2), operatingMode:"AUTOMATED", configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};
+    else if (p.endsWith("/capabilities")) json = { capabilities: [], configVersion: 1 };
     else if (p.endsWith("/devices")) json = { devices: [] };
     else if (p.endsWith("/finance")) json = {};
     else if (m !== "GET" || !/\/(residents|staff|services|support)$/.test(p)) { unexpected.push(m + " " + p); return route.abort(); }
@@ -117,6 +119,7 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
     assert.equal(await entry.isVisible(), true);
     assert.equal(await exit.isVisible(), width>=1024);
     if(width>=1024){const a=await entry.boundingBox(),z=await exit.boundingBox();assert(Math.abs(a.y-z.y)<=2 && z.x>=a.x+a.width);}
+    await page.locator('input[type=file]').waitFor({state:"attached"});
     assert.equal(await scanner.count(),1); assert.equal(await page.locator('input[type=file]').count(),1);
     pass(width,"responsive lane panels and single camera owner", { both:width>=1024, camera:await scanner.getAttribute("data-camera-owner") });
 
@@ -164,7 +167,19 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
       assert.equal(await exit.getAttribute("aria-busy"),"true");assert.equal(await pay.isDisabled(),true);
       payHold.release();
     }else{
-      payHold.release(); await exit.getByText(failPay?"SYNTH_EXIT_REJECTED":/Bước 1 hoàn tất.*DEMO-B02/).first().waitFor();
+      if(width===360 && !failPay){
+        holdReload=true; payHold.release();
+        await focus(focusEntry,"ENTRY");
+        await entry.getByText("Đang tải lại dữ liệu bãi. Chờ máy chủ xác nhận trước khi ghi nhận xe mới.",{exact:true}).waitFor();
+        assert.equal(await entry.getByText("Bãi chưa cấp quyền ghi nhận xe vào thủ công.",{exact:true}).count(),0);
+        assert.equal(await enter.isDisabled(),true);
+        assert.deepEqual(await draftBytes(entry),entryPhoto);
+        await focus(focusExit,"EXIT");
+        assert.deepEqual(await draftBytes(exit),exitPhoto);
+        holdReload=false;reloadHold.release();
+        pass(width,"same-lot held data reload retains both exact photos and shows loading, not permission denied",true);
+      } else payHold.release();
+      await exit.getByText(failPay?"SYNTH_EXIT_REJECTED":/Bước 1 hoàn tất.*DEMO-B02/).first().waitFor();
       assert.equal(await entry.getAttribute("aria-busy"),"true");assert.equal(await enter.isDisabled(),true);
       entryHold.release();
     }
@@ -206,7 +221,7 @@ async function run(width, { failEntry = false, failPay = false, entryFirst = fal
     pass(width,"lot change clears both old scopes; no stale OCR/real camera/unexpected writes/overflow",{writes:writes.length});
     if(process.env.DUAL_SCREENSHOTS){fs.mkdirSync(process.env.DUAL_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.DUAL_SCREENSHOTS+"/dual-"+width+".png",fullPage:true});}
   } finally {
-    for(const x of [entryHold,payHold,oldOcr,lotOcr])x.release();
+    for(const x of [entryHold,payHold,oldOcr,lotOcr,reloadHold])x.release();
     await context.close();
   }
 }
