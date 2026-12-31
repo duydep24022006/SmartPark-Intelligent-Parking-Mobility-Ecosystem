@@ -33,6 +33,8 @@ await page.route("**/*",async rt=>{
  if(p.endsWith("/partner/lots")){lists++;let n=lists;emit("partner list start",n);if(mode==="refresh"||n===2)await new Promise(r=>setTimeout(r,2600));emit("partner list done",n);finished++;return json([...data.lots,{...data.lots[0],id:lotB,name:"Synthetic Lot B"}]);}
  const key=p.split("/").at(-1);details++;emit("detail",key,p.includes(lotB)?"B":"A");
  if(key==="devices"){deviceReads++;if(mode==="switch"&&deviceReads===1)return json({},503);if(p.includes(lotB))return json({...data.devices,lotId:lotB,devices:[{...data.devices.devices[0],name:"Synthetic Device B"}]});}
+ // A successful lot switch must return sessions belonging to the requested lot.
+ if(key==="sessions"&&p.includes(lotB))return json(data.sessions.map(session=>({...session,lotId:lotB})));
  return json(data[key]??[]);
 });
 await page.goto(base+"/devices",{waitUntil:"domcontentloaded"});
