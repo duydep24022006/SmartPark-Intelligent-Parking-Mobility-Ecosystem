@@ -2,19 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useGo } from "@/providers/GoContext";
-import { generateTopupIntentKey, isValidOrderUuid, safeSandboxCheckoutUrl, savePendingTopupOrderId, readPendingTopupOrderId, readTopupRetryIntent, saveTopupRetryIntent, isTopupStorageOwner, clearTopupRetryIntent, isTerminalTopupOrderStatus, type TopupRetryIntent } from "../lib/topup-order";
-import type { TopupCatalogResponse } from "../types/topup-gateway-contract";
+import {
+  clearTopupRetryIntent, generateTopupIntentKey, isTopupPackageEligible,
+  isTopupProvider, isTopupStorageOwner, readPendingTopupOrderId,
+  readTopupRetryIntent, safeSandboxCheckoutUrl, savePendingTopupOrder,
+  saveTopupRetryIntent, type TopupOrderExpectation, type TopupRetryIntent,
+} from "../lib/topup-order";
+import type { TopupCatalogResponse, TopupProvider } from "../types/topup-gateway-contract";
 
 export function useTopupFlow() {
   const { mainBalance, bonusBalance, getTopupCatalogLive, createTopupOrderLive, userSmartId } = useGo();
   const [catalog, setCatalog] = useState<TopupCatalogResponse | null>(null);
+  const [catalogState, setCatalogState] = useState<"LOADING" | "READY" | "ERROR">("LOADING");
   const [selection, setSelection] = useState("");
-  const [method, setMethod] = useState("");
+  const [method, setMethod] = useState<TopupProvider | "">("");
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
   const [retry, setRetry] = useState(false);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [orderId, setOrderId] = useState<string | null>(null);
+  const [orderExpectation, setOrderExpectation] = useState<TopupOrderExpectation | null>(null);
   const [tracking, setTracking] = useState(false);
   const inFlight = useRef(false);
   const alive = useRef(false);
@@ -26,35 +33,65 @@ export function useTopupFlow() {
   }, []);
 
   useEffect(() => {
-    if (!isTopupStorageOwner(userSmartId)) return;
+    if (!isTopupStorageOwner(userSmartId)) {
+      setCatalogState("ERROR");
+      return;
+    }
     let cancelled = false;
     const saved = readTopupRetryIntent(userSmartId);
     intent.current = saved;
     setRetry(Boolean(saved));
     setNotice(saved ? "Lệnh nạp trước chưa được xác nhận. Vui lòng thử lại an toàn." : "");
     setCatalog(null);
+    setCatalogState("LOADING");
     void getTopupCatalogLive().then(res => {
       if (cancelled) return;
       if (!res.ok || !res.data) {
-        setNotice("Không thể tải danh mục nạp tiền. Vui lòng thử lại.");
+        setCatalogState("ERROR");
         return;
       }
-      setCatalog(res.data);
-      setSelection(saved?.packageId ?? res.data.packages.find(p => isValidOrderUuid(p.packageId))?.packageId ?? "");
-      setMethod(saved?.provider ?? res.data.channels.find(c => c.provider === "VNPAY")?.provider ?? "");
-    }).catch(() => { if (!cancelled) setNotice("Không thể tải danh mục nạp tiền."); });
+      const data = res.data;
+      const enabled = data.channels.map(c => c.provider).filter(isTopupProvider);
+      const first = enabled.includes("VNPAY") ? "VNPAY" : enabled[0] ?? "";
+      const provider = saved?.provider ?? first;
+      setCatalog(data);
+      setCatalogState("READY");
+      setMethod(provider);
+      setSelection(saved?.packageId ?? data.packages.find(p => provider && isTopupPackageEligible(p, provider))?.packageId ?? "");
+    }).catch(() => { if (!cancelled) setCatalogState("ERROR"); });
     return () => { cancelled = true; };
   }, [getTopupCatalogLive, userSmartId, catalogAttempt]);
 
-  const selected = catalog?.packages.find(p => p.packageId === selection);
+  const balanceLoaded = isTopupStorageOwner(userSmartId);
+  const channels = catalog?.channels.filter(c => isTopupProvider(c.provider)) ?? [];
+  const visiblePackages = method ? catalog?.packages.filter(p => isTopupPackageEligible(p, method)) ?? [] : [];
+  const selected = visiblePackages.find(p => p.packageId === selection);
+  const providerEnabled = channels.some(c => c.provider === method);
+  const pendingRecovery = balanceLoaded && Boolean(readPendingTopupOrderId());
+  const locked = retry || submitting || Boolean(orderId) || tracking || pendingRecovery;
+  const canSubmit = Boolean(balanceLoaded && selected && providerEnabled && method && !submitting && !orderId && !tracking && !pendingRecovery);
+  const retryUnavailable = retry && (!selected || !providerEnabled);
+
+  function selectProvider(provider: TopupProvider) {
+    if (locked || inFlight.current || !channels.some(c => c.provider === provider) || provider === method) return;
+    setMethod(provider);
+    const eligible = catalog?.packages.filter(p => isTopupPackageEligible(p, provider)) ?? [];
+    setSelection(eligible.some(p => p.packageId === selection) ? selection : eligible[0]?.packageId ?? "");
+    setNotice("");
+  }
+
+  function selectPackage(packageId: string) {
+    if (locked || inFlight.current || !visiblePackages.some(p => p.packageId === packageId)) return;
+    setSelection(packageId);
+    setNotice("");
+  }
 
   async function handleConfirm() {
-    if (inFlight.current || !selected || method !== "VNPAY" || orderId || tracking ||
-        (isTopupStorageOwner(userSmartId) && readPendingTopupOrderId())) return;
+    if (inFlight.current || !canSubmit || !selected || !method || readPendingTopupOrderId()) return;
     inFlight.current = true;
     setSubmitting(true);
     setNotice("");
-    const activeIntent = intent.current ?? { packageId: selection, provider: "VNPAY" as const, key: generateTopupIntentKey() };
+    const activeIntent = intent.current ?? { packageId: selection, provider: method, key: generateTopupIntentKey() };
     if (activeIntent.packageId !== selection || activeIntent.provider !== method ||
         !saveTopupRetryIntent(userSmartId, activeIntent)) {
       inFlight.current = false;
@@ -63,42 +100,55 @@ export function useTopupFlow() {
       return;
     }
     intent.current = activeIntent;
+    const current = () => alive.current && isTopupStorageOwner(userSmartId);
     try {
       const res = await createTopupOrderLive({ provider: method, packageId: selection }, { idempotencyKey: activeIntent.key });
-      if (!alive.current || !isTopupStorageOwner(userSmartId)) return;
+      if (!current()) return;
       if (!res.ok || !res.data) {
-        setRetry(res.retryable);
-        setNotice(res.retryable ? "Chưa xác nhận được lệnh nạp. Thử lại an toàn với cùng mã giao dịch." : "Không thể tạo lệnh nạp. Vui lòng kiểm tra lại.");
-        if (!res.retryable) { intent.current = null; clearTopupRetryIntent(); }
+        // An earlier ambiguous attempt must never be replaced by a fresh key on a later error.
+        const uncertain = res.retryable || retry || res.status === 401;
+        setRetry(uncertain);
+        setNotice(uncertain ? "Chưa xác nhận được lệnh nạp. Thử lại an toàn với cùng mã giao dịch." : "Không thể tạo lệnh nạp. Vui lòng kiểm tra lại.");
+        if (!uncertain) { intent.current = null; clearTopupRetryIntent(); }
         return;
       }
       const order = res.data;
-      if (!isValidOrderUuid(order.orderId)) {
+      if (order.amount !== selected.amount || order.bonusAmount !== selected.bonusAmount) {
         setRetry(true);
-        setNotice("Phản hồi máy chủ không hợp lệ. Vui lòng thử lại an toàn.");
+        setNotice("Mệnh giá máy chủ trả về không khớp danh mục. Không chuyển sang cổng thanh toán; vui lòng kiểm tra lại cùng mã giao dịch.");
         return;
       }
-      const storedPending = order.status === "PENDING" && savePendingTopupOrderId(order.orderId);
-      if (storedPending || isTerminalTopupOrderStatus(order.status)) {
+      // Track known orders (even a terminal create reply) until the owned status API confirms.
+      const expectation = { orderId: order.orderId, provider: method, amount: order.amount, bonusAmount: order.bonusAmount };
+      const stored = savePendingTopupOrder(userSmartId, expectation);
+      if (stored) {
         intent.current = null;
         clearTopupRetryIntent();
         setRetry(false);
+      } else {
+        setRetry(true);
       }
-      const checkout = safeSandboxCheckoutUrl(order.checkoutUrl);
-      if (storedPending && checkout) {
+      const checkout = safeSandboxCheckoutUrl(order.checkoutUrl, method);
+      if (order.status === "PENDING" && stored && checkout) {
         window.location.assign(checkout);
       } else {
         setOrderId(order.orderId);
-        setNotice("Đã nhận lệnh nạp. Kiểm tra trạng thái bên dưới; không chuyển sang nạp trực tiếp.");
+        setOrderExpectation(expectation);
+        setNotice(order.status === "PENDING" && !checkout
+          ? "Đã nhận mã lệnh nhưng chưa có liên kết Sandbox hợp lệ. Chỉ kiểm tra trạng thái; không nạp lặp lại."
+          : "Đã nhận lệnh nạp. Kiểm tra trạng thái bên dưới; không chuyển sang nạp trực tiếp.");
       }
     } catch {
-      if (alive.current) { setRetry(true); setNotice("Chưa xác nhận được lệnh nạp. Vui lòng thử lại an toàn."); }
+      if (current()) { setRetry(true); setNotice("Chưa xác nhận được lệnh nạp. Vui lòng thử lại an toàn."); }
     } finally {
       inFlight.current = false;
-      if (alive.current) setSubmitting(false);
+      if (current()) setSubmitting(false);
     }
   }
 
-  return { mainBalance, bonusBalance, catalog, selection, method, submitting, notice, retry, orderId, tracking,
-    selected, setCatalogAttempt, setOrderId, setTracking, setSelection, setMethod, setRetry, setNotice, inFlight, intent, handleConfirm };
+  return {
+    mainBalance, bonusBalance, balanceLoaded, catalogState, channels, visiblePackages,
+    selection, method, submitting, notice, retry, retryUnavailable, orderId, orderExpectation,
+    locked, canSubmit, setCatalogAttempt, dismissOrder: () => { setOrderId(null); setOrderExpectation(null); }, setTracking, selectPackage, selectProvider, handleConfirm,
+  };
 }

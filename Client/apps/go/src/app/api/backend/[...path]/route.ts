@@ -186,7 +186,10 @@ async function proxyRequest(
       ...(stagingEnabled || emailOtp ? { redirect: "error" as const } : {}),
     });
 
-    const respText = await upstream.text();
+    // Fetch responses with these statuses must have a null body (including an empty string).
+    const respText = upstream.status === 204 || upstream.status === 205 || upstream.status === 304
+      ? null
+      : await upstream.text();
     const resHeaders = new Headers();
     if (emailOtp) {
       const cacheControl = upstream.headers.get("cache-control");

@@ -1,9 +1,13 @@
 package com.smartpark.modules.wallet.controller;
 
 import com.smartpark.modules.wallet.dto.request.CreateTopupOrderRequest;
+import com.smartpark.modules.wallet.dto.request.MomoIpnRequest;
 import com.smartpark.modules.wallet.dto.response.TopupCatalogResponse;
 import com.smartpark.modules.wallet.dto.response.TopupOrderResponse;
 import com.smartpark.modules.wallet.service.TopupService;
+import com.smartpark.modules.wallet.service.MomoTopupService;
+import com.smartpark.modules.wallet.service.MomoSettlementService;
+import org.springframework.http.ResponseEntity;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -19,8 +23,13 @@ import java.util.UUID;
 public class TopupController {
     private final TopupService service;
 
-    public TopupController(TopupService service) {
+    private final MomoTopupService momo;
+    private final MomoSettlementService momoSettlement;
+
+    public TopupController(TopupService service, MomoTopupService momo, MomoSettlementService momoSettlement) {
         this.service = service;
+        this.momo = momo;
+        this.momoSettlement = momoSettlement;
     }
 
     @GetMapping("/me/wallet/topups/catalog")
@@ -33,7 +42,8 @@ public class TopupController {
                                      @Valid @RequestBody CreateTopupOrderRequest body, HttpServletRequest request,
                                      HttpServletResponse response) {
         response.setHeader("Cache-Control","no-store");
-        return service.create(key, body.packageId(), request.getRemoteAddr());
+        return "MOMO".equals(body.provider()) ? momo.create(key, body.packageId())
+                : service.create(key, body.packageId(), request.getRemoteAddr());
     }
 
     @GetMapping("/me/wallet/topups/orders/{id}")
@@ -55,6 +65,12 @@ public class TopupController {
             // The transactional service has rolled back. Never acknowledge conflicting references as paid.
             return reply("99");
         }
+    }
+
+    @PostMapping(value="/public/momo/ipn", consumes="application/json")
+    public ResponseEntity<Void> momoIpn(@Valid @RequestBody MomoIpnRequest body) {
+        momoSettlement.confirm(body);
+        return ResponseEntity.noContent().build();
     }
 
     private Map<String,String> reply(String code) {

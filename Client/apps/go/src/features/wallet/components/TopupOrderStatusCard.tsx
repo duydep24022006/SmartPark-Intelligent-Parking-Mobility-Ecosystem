@@ -6,6 +6,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertBanner, formatVnd } from "@smartpark/ui";
 import {
   clearPendingTopupOrderId,
+  matchesTopupOrderBinding,
+  readPendingTopupOrderBinding,
+  type TopupOrderBinding,
+  type TopupOrderExpectation,
   isTerminalTopupOrderStatus,
   isTopupStorageOwner,
   isValidOrderUuid,
@@ -63,12 +67,19 @@ function describeOrderStatus(status: TopupOrderStatus): {
   }
 }
 
-export function TopupOrderStatusCard({ newOrderId, onDismiss, onTrackingChange }: { newOrderId?: string | null; onDismiss?: () => void; onTrackingChange?: (tracking: boolean) => void } = {}) {
+type OrderSelectorProps = {
+  newOrderId?: string | null;
+  newOrderExpectation?: TopupOrderExpectation | null;
+  onDismiss?: () => void;
+  onTrackingChange?: (tracking: boolean) => void;
+};
+
+export function TopupOrderStatusCard({ newOrderId, newOrderExpectation, onDismiss, onTrackingChange }: OrderSelectorProps = {}) {
   const { userSmartId } = useGo();
-  return <OrderSelector key={userSmartId} newOrderId={newOrderId} onDismiss={onDismiss} onTrackingChange={onTrackingChange} />;
+  return <OrderSelector key={userSmartId} newOrderId={newOrderId} newOrderExpectation={newOrderExpectation} onDismiss={onDismiss} onTrackingChange={onTrackingChange} />;
 }
 
-function OrderSelector({ newOrderId, onDismiss, onTrackingChange }: { newOrderId?: string | null; onDismiss?: () => void; onTrackingChange?: (tracking: boolean) => void }) {
+function OrderSelector({ newOrderId, newOrderExpectation, onDismiss, onTrackingChange }: OrderSelectorProps) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
@@ -84,7 +95,10 @@ function OrderSelector({ newOrderId, onDismiss, onTrackingChange }: { newOrderId
   const tracking = isTopupStorageOwner(userSmartId) && Boolean(candidate);
   useEffect(() => { onTrackingChange?.(tracking); }, [tracking, onTrackingChange]);
   if (!tracking || !candidate) return null;
-  return <TrackedOrder key={candidate} trackedOrderId={candidate} dismiss={() => {
+  const binding: TopupOrderBinding = newOrderExpectation?.orderId === candidate
+    ? { kind: "BOUND", expectation: newOrderExpectation }
+    : readPendingTopupOrderBinding(userSmartId, candidate);
+  return <TrackedOrder key={candidate} trackedOrderId={candidate} initialBinding={binding} dismiss={() => {
     setDismissed(candidate);
     const currentPendingId = readPendingTopupOrderId();
     if (currentPendingId === candidate) {
@@ -100,8 +114,10 @@ function OrderSelector({ newOrderId, onDismiss, onTrackingChange }: { newOrderId
   }} />;
 }
 
-function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dismiss: () => void }) {
-  const { getTopupOrderStatusLive, refreshExtrasLive } = useGo();
+function TrackedOrder({ trackedOrderId, initialBinding, dismiss }: { trackedOrderId: string; initialBinding: TopupOrderBinding; dismiss: () => void }) {
+  const { getTopupOrderStatusLive, refreshExtrasLive, userSmartId } = useGo();
+  // Pin the binding for this keyed order, including after terminal cleanup removes storage.
+  const [binding] = useState(initialBinding);
   const [order, setOrder] = useState<TopupOrderResponse | null>(null);
   const [networkNotice, setNetworkNotice] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -116,8 +132,8 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
     setChecking(true);
     try {
       const res = await getTopupOrderStatusLive(trackedOrderId);
-      if (generation.current !== epoch) return "NETWORK_TRANSIENT";
-      if (!res.ok || !res.data || res.data.orderId !== trackedOrderId) {
+      if (generation.current !== epoch || !isTopupStorageOwner(userSmartId)) return "NETWORK_TRANSIENT";
+      if (!res.ok || !matchesTopupOrderBinding(res.data, trackedOrderId, binding)) {
         setNetworkNotice("Không thể xác nhận trạng thái lúc này. Vui lòng kiểm tra lại.");
         return "NETWORK_TRANSIENT";
       }
@@ -140,7 +156,7 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
         setChecking(false);
       }
     }
-  }, [getTopupOrderStatusLive, refreshExtrasLive, trackedOrderId]);
+  }, [getTopupOrderStatusLive, refreshExtrasLive, trackedOrderId, binding, userSmartId]);
 
   useEffect(() => {
     const epoch = generation.current;
@@ -164,7 +180,9 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
     };
   }, [checkOrderOnce]);
 
-  const meta = order
+  const meta = networkNotice
+    ? { tone: "warning" as const, title: "Chưa xác nhận được trạng thái lệnh nạp", detail: order ? "Trạng thái đã tải gần nhất: " + order.status + ". Không nạp lặp lại khi chưa có xác nhận mới." : "Chưa có trạng thái được máy chủ xác nhận. Không nạp lặp lại." }
+    : order
     ? describeOrderStatus(order.status)
     : {
         tone: "info" as const,
@@ -180,6 +198,11 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
       <AlertBanner tone={meta.tone} title={meta.title}>
         <div className="flex flex-col gap-2">
           <span>{meta.detail}</span>
+          {binding.kind === "UNBOUND" ? (
+            <span className="text-xs">Chỉ tra cứu theo mã lệnh; không có dữ liệu để đối chiếu kênh và mệnh giá đã chọn trước đó.</span>
+          ) : binding.kind === "INVALID" ? (
+            <span className="text-xs">Dữ liệu đối chiếu lệnh không hợp lệ. Không xác nhận thanh toán hoặc nạp lặp lại.</span>
+          ) : null}
           {order ? (
             <span className="font-mono text-xs">
               Mã lệnh: {order.orderId.slice(0, 8).toUpperCase()} • Số tiền: {formatVnd(order.amount)}
@@ -197,7 +220,7 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
               <button
                 type="button"
                 onClick={() => void checkOrderOnce()}
-                className="min-h-[40px] rounded-lg bg-primary-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
+                className="min-h-[44px] rounded-lg bg-primary-navy px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-blue"
               >
                 {checking ? "Đang kiểm tra..." : "Kiểm tra lại trạng thái"}
               </button>
@@ -205,7 +228,7 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
             {order?.status === "SUCCESS" ? (
               <Link
                 href="/wallet"
-                className="inline-flex min-h-[40px] items-center rounded-lg bg-action-blue px-3 py-1.5 text-xs font-semibold text-on-action-blue underline-offset-2 hover:bg-action-blue-hover"
+                className="inline-flex min-h-[44px] items-center rounded-lg bg-action-blue px-3 py-1.5 text-xs font-semibold text-on-action-blue underline-offset-2 hover:bg-action-blue-hover"
               >
                 Xem số dư ví →
               </Link>
@@ -214,7 +237,7 @@ function TrackedOrder({ trackedOrderId, dismiss }: { trackedOrderId: string; dis
               <button
                 type="button"
                 onClick={dismiss}
-                className="min-h-[40px] rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-text-main hover:bg-surface-subtle"
+                className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-text-main hover:bg-surface-subtle"
               >
                 Đóng thông báo lệnh cũ
               </button>

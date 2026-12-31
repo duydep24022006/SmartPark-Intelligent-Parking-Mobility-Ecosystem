@@ -14,6 +14,8 @@ import org.springframework.util.MultiValueMap;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -25,18 +27,22 @@ public class TopupService {
     private final TenantAuthorizationService auth;
     private final VnpaySandbox gateway;
     private final AuditService audit;
+    private final MomoTopupService momo;
 
-    public TopupService(JdbcTemplate db, TenantAuthorizationService auth, VnpaySandbox gateway, AuditService audit) {
+    public TopupService(JdbcTemplate db, TenantAuthorizationService auth, VnpaySandbox gateway, AuditService audit, MomoTopupService momo) {
         this.db = db;
         this.auth = auth;
         this.gateway = gateway;
         this.audit = audit;
+        this.momo = momo;
     }
 
     private List<TopupChannelResponse> channels() {
-        if (!gateway.enabled()) return List.of();
-        return db.query("select display_name from payment_channel_configs where provider='VNPAY' and enabled",
-                (rs,n) -> new TopupChannelResponse("VNPAY", rs.getString(1)));
+        List<TopupChannelResponse> channels = new ArrayList<>();
+        if (gateway.enabled()) channels.addAll(db.query("select display_name from payment_channel_configs where provider='VNPAY' and enabled",
+                (rs,n) -> new TopupChannelResponse("VNPAY", rs.getString(1))));
+        channels.addAll(momo.channels());
+        return List.copyOf(channels);
     }
 
     private static final String ELIGIBLE = """
@@ -51,8 +57,16 @@ public class TopupService {
     public TopupCatalogResponse catalog() {
         auth.requireGoUser();
         var channels = channels();
-        return new TopupCatalogResponse(channels, channels.isEmpty() ? List.of() :
-                db.query(ELIGIBLE, (rs,n) -> new TopupPackageResponse(rs.getObject(1,UUID.class),rs.getLong(2),rs.getLong(3))));
+        var packages = new LinkedHashMap<UUID,TopupPackageResponse>();
+        if (channels.stream().anyMatch(c -> "VNPAY".equals(c.provider()))) {
+            db.query(ELIGIBLE, (rs,n) -> new TopupPackageResponse(rs.getObject(1,UUID.class),rs.getLong(2),rs.getLong(3),List.of("VNPAY")))
+                    .forEach(p -> packages.put(p.packageId(),p));
+        }
+        if (channels.stream().anyMatch(c -> "MOMO".equals(c.provider()))) {
+            momo.packages().forEach(p -> packages.merge(p.packageId(),p,(v,m) ->
+                    new TopupPackageResponse(v.packageId(),v.amount(),v.bonusAmount(),List.of("VNPAY","MOMO"))));
+        }
+        return new TopupCatalogResponse(channels,List.copyOf(packages.values()));
     }
 
     @Transactional
@@ -96,17 +110,18 @@ public class TopupService {
 
     private TopupOrderResponse read(UUID id, UUID user, String ip) {
         return db.query("""
-                select code,amount,bonus_amount,created_at,expires_at,
+                select code,provider,amount,bonus_amount,created_at,expires_at,
                        case when status='PENDING' and expires_at<=clock_timestamp() then 'EXPIRED' else status end as state
-                from topup_orders where id=? and provider='VNPAY' and service_type='WALLET_TOPUP'
+                from topup_orders where id=? and provider in ('VNPAY','MOMO') and service_type='WALLET_TOPUP'
                   and payer_user_id=? and target_user_id=?
                 """,(rs,n) -> {
             Instant expires = rs.getTimestamp("expires_at").toInstant();
             String state = rs.getString("state");
             long amount = rs.getLong("amount");
-            String url = ip!=null && state.equals("PENDING") ? gateway.checkout(rs.getString("code"),amount,
+            String provider=rs.getString("provider");
+            String url = ip!=null && provider.equals("VNPAY") && state.equals("PENDING") ? gateway.checkout(rs.getString("code"),amount,
                     rs.getTimestamp("created_at").toInstant(),expires,ip) : null;
-            return new TopupOrderResponse(id,state,amount,rs.getLong("bonus_amount"),expires,url);
+            return new TopupOrderResponse(id,state,amount,rs.getLong("bonus_amount"),expires,url,provider);
         },id,user,user).stream().findFirst().orElseThrow(() -> new ApiException(NOT_FOUND));
     }
 

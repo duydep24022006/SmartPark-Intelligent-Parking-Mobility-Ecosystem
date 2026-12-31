@@ -6,7 +6,7 @@ import { ShieldAlert, Wallet } from "lucide-react";
 import { AlertBanner, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { TopupOrderStatusCard } from "@/features/wallet/components/TopupOrderStatusCard";
-import { isValidOrderUuid } from "@/features/wallet/lib/topup-order";
+import { isTopupProvider } from "@/features/wallet/lib/topup-order";
 import { useTopupFlow } from "@/features/wallet/hooks/use-topup-flow";
 import { useGo } from "@/providers/GoContext";
 
@@ -16,8 +16,9 @@ export default function GoTopupPage() {
 }
 
 function TopupFlow() {
-  const { mainBalance, bonusBalance, catalog, selection, method, submitting, notice, retry, orderId, tracking,
-    selected, setCatalogAttempt, setOrderId, setTracking, setSelection, setMethod, setRetry, setNotice, inFlight, intent, handleConfirm } = useTopupFlow();
+  const { mainBalance, bonusBalance, balanceLoaded, catalogState, channels, visiblePackages, selection, method,
+    submitting, notice, retry, retryUnavailable, orderId, orderExpectation, locked, canSubmit, setCatalogAttempt, dismissOrder,
+    setTracking, selectPackage, selectProvider, handleConfirm } = useTopupFlow();
 
   return (
     <GoShell
@@ -39,7 +40,7 @@ function TopupFlow() {
 
       {/* SP-07A Gateway Order Return & Bounded Status Polling (chỉ hiển thị khi có orderId hợp lệ) */}
       <Suspense fallback={null}>
-        <TopupOrderStatusCard newOrderId={orderId} onTrackingChange={setTracking} onDismiss={() => { setOrderId(null); }} />
+        <TopupOrderStatusCard newOrderId={orderId} newOrderExpectation={orderExpectation} onTrackingChange={setTracking} onDismiss={dismissOrder} />
       </Suspense>
 
       {/* Số dư thực tế từ máy chủ (không cộng tạm / optimistic) */}
@@ -49,52 +50,67 @@ function TopupFlow() {
             <Wallet className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <div className="text-label-sm text-text-secondary">Số dư ví chính hiện tại</div>
+            <div className="text-label-sm text-text-secondary">Số dư ví chính đã tải</div>
             <div className="font-mono text-mono-md font-bold tabular-nums text-text-main">
-              {formatVnd(mainBalance)}
+              {balanceLoaded ? formatVnd(mainBalance) : "—"}
             </div>
           </div>
         </div>
         <div className="text-right">
           <div className="text-label-sm text-text-secondary">Ví thưởng</div>
           <div className="font-mono text-body-sm font-semibold tabular-nums text-success">
-            {formatVnd(bonusBalance)}
+            {balanceLoaded ? formatVnd(bonusBalance) : "—"}
           </div>
         </div>
       </div>
 
       {notice ? <AlertBanner tone="warning" title="Thông báo">{notice}</AlertBanner> : null}
-      {!catalog ? (
-        <button type="button" onClick={() => setCatalogAttempt(n => n + 1)} className="min-h-[48px] rounded-lg border">Tải lại danh mục</button>
+      {catalogState === "LOADING" ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">Đang tải danh mục nạp tiền...</p>
+      ) : catalogState === "ERROR" ? (
+        <>
+          <AlertBanner tone="warning" title="Không thể tải danh mục nạp tiền">Chưa xác nhận được các kênh và mệnh giá hiện có.</AlertBanner>
+          <button type="button" onClick={() => setCatalogAttempt(n => n + 1)} className="min-h-[48px] rounded-lg border">Tải lại danh mục</button>
+        </>
       ) : (
         <>
-        <section className="rounded-xl border border-border-default bg-surface p-4">
-          <h2 className="font-title text-card-title">1. Chọn mệnh giá nạp</h2>
-          <div className="mt-3 grid grid-cols-2 gap-3" role="group" aria-label="Chọn mệnh giá">
-            {catalog.packages.filter(p => isValidOrderUuid(p.packageId)).map(pkg => (
-              <button key={pkg.packageId} type="button" disabled={retry || submitting || Boolean(orderId) || tracking}
-                aria-pressed={selection === pkg.packageId}
-                onClick={() => { if (!retry && !inFlight.current && selection !== pkg.packageId) { setSelection(pkg.packageId); intent.current = null; setRetry(false); setNotice(""); } }}
-                className={`min-h-[80px] rounded-xl border p-3 text-left ${selection === pkg.packageId ? "border-action-blue bg-action-tint" : "border-border-default"}`}>
-                <span className="block font-mono">{formatVnd(pkg.amount)}</span>
-                <span className="text-xs text-success">+{formatVnd(pkg.bonusAmount)}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-        <section className="rounded-xl border border-border-default bg-surface p-4">
-          <h2 className="font-title text-card-title">2. Kênh thanh toán</h2>
-          {catalog.channels.map(c => (
-            <button key={c.provider} type="button" disabled={retry || c.provider !== "VNPAY" || submitting || Boolean(orderId) || tracking}
-              aria-pressed={method === c.provider}
-              onClick={() => { if (!retry && !inFlight.current && method !== c.provider) { setMethod(c.provider); intent.current = null; setRetry(false); } }}
-              className="mt-2 min-h-[48px] w-full rounded-lg border border-border-default px-3">{c.displayName}</button>
-          ))}
-        </section>
-        <button type="button" disabled={!selected || method !== "VNPAY" || submitting || Boolean(orderId) || tracking} aria-busy={submitting}
-          onClick={() => void handleConfirm()} className="min-h-[52px] rounded-xl bg-action-blue px-4 font-title text-card-title text-on-action-blue disabled:opacity-60">
-          {submitting ? "Đang xử lý..." : retry ? "Thử lại an toàn" : "Xác nhận nạp Sandbox"}
-        </button>
+          <section className="rounded-xl border border-border-default bg-surface p-4">
+            <h2 className="font-title text-card-title">1. Kênh thanh toán</h2>
+            {channels.length === 0 ? <p className="mt-2 text-sm text-text-secondary">Chưa có kênh nạp Sandbox khả dụng.</p> : null}
+            <div role="group" aria-label="Chọn kênh thanh toán">
+              {channels.map(c => {
+                const provider = c.provider;
+                return isTopupProvider(provider) ? (
+                <button key={c.provider} type="button" disabled={locked} aria-pressed={method === c.provider}
+                  onClick={() => selectProvider(provider)}
+                  className={`mt-2 min-h-[48px] w-full rounded-lg border px-3 ${method === c.provider ? "border-action-blue bg-action-tint" : "border-border-default"}`}>
+                  {c.displayName}
+                </button>
+                ) : null;
+              })}
+            </div>
+          </section>
+          <section className="rounded-xl border border-border-default bg-surface p-4">
+            <h2 className="font-title text-card-title">2. Chọn mệnh giá nạp</h2>
+            {visiblePackages.length === 0 ? <p className="mt-2 text-sm text-text-secondary">Không có mệnh giá khả dụng cho kênh đã chọn.</p> : null}
+            <div className="mt-3 grid grid-cols-2 gap-3" role="group" aria-label="Chọn mệnh giá">
+              {visiblePackages.map(pkg => (
+                <button key={pkg.packageId} type="button" disabled={locked}
+                  aria-pressed={selection === pkg.packageId} onClick={() => selectPackage(pkg.packageId)}
+                  className={`min-h-[80px] rounded-xl border p-3 text-left ${selection === pkg.packageId ? "border-action-blue bg-action-tint" : "border-border-default"}`}>
+                  <span className="block font-mono">{formatVnd(pkg.amount)}</span>
+                  <span className="text-xs text-success">+{formatVnd(pkg.bonusAmount)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+          {retryUnavailable ? (
+            <AlertBanner tone="warning" title="Lệnh nạp trước chưa được xác nhận">Kênh hoặc mệnh giá của lệnh cũ không còn trong danh mục. Không tạo lệnh mới để tránh nạp lặp lại.</AlertBanner>
+          ) : null}
+          <button type="button" disabled={!canSubmit} aria-busy={submitting}
+            onClick={() => void handleConfirm()} className="min-h-[52px] rounded-xl bg-action-blue px-4 font-title text-card-title text-on-action-blue disabled:opacity-60">
+            {submitting ? "Đang xử lý..." : retry ? "Thử lại an toàn" : "Xác nhận nạp Sandbox"}
+          </button>
         </>
       )}
     </GoShell>
