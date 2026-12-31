@@ -12,6 +12,8 @@ export function GoAccountTab({
   onNotice: (notice: { tone: "success" | "error"; text: string }) => void;
 }) {
   const {
+    backendConnected,
+    userSmartId,
     userFullName,
     userEmail,
     userPhone,
@@ -91,6 +93,8 @@ export function GoAccountTab({
     onNotice({ tone: res.ok ? "success" : "error", text: res.message });
   }
 
+  // Identity indicates a previously received dashboard snapshot, not live freshness.
+  const hasDashboard = backendConnected && Boolean(userSmartId && userSmartId !== "—");
   const activeReservationsCount = reservations.filter(
     (r) => r.status === "CONFIRMED" || r.status === "PENDING"
   ).length;
@@ -99,9 +103,14 @@ export function GoAccountTab({
     <>
       <GoEmailVerificationCard />
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
-        <h2 className="font-title text-card-title">Phương tiện đã đăng ký ({vehicles.length})</h2>
+        <h2 className="font-title text-card-title">Phương tiện đã đăng ký{hasDashboard ? ` (${vehicles.length})` : ""}</h2>
+        <p className="text-xs text-text-secondary" role="status">
+          {hasDashboard
+            ? "Dữ liệu phương tiện đã tải gần nhất, chưa xác nhận cập nhật trực tiếp."
+            : "Chưa xác nhận danh sách phương tiện. Vui lòng chờ hoặc cập nhật lại."}
+        </p>
         <div className="flex flex-col gap-2.5">
-          {vehicles.map((v) => (
+          {hasDashboard && vehicles.map((v) => (
             <div key={v.id} className="flex flex-col gap-2 rounded-lg bg-surface-bg p-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -202,10 +211,13 @@ export function GoAccountTab({
         </div>
         <div className="flex items-center justify-between">
           <span className="text-text-secondary">Đặt chỗ đang giữ suất</span>
-          <StatusBadge tone={activeReservationsCount > 0 ? "info" : "neutral"}>
-            {activeReservationsCount} đặt chỗ
+          <StatusBadge tone={hasDashboard && activeReservationsCount > 0 ? "info" : "neutral"}>
+            {hasDashboard ? `${activeReservationsCount} đặt chỗ` : "Chưa xác nhận"}
           </StatusBadge>
         </div>
+        {hasDashboard ? (
+          <p className="text-xs text-text-secondary">Dữ liệu đặt chỗ đã tải gần nhất, chưa xác nhận cập nhật trực tiếp.</p>
+        ) : null}
         <div className="flex items-center justify-between">
           <span className="text-text-secondary">Hạn mức ví trả sau</span>
           <span className="font-mono text-xs font-semibold">{formatVnd(creditSummary.creditLimit)}</span>
