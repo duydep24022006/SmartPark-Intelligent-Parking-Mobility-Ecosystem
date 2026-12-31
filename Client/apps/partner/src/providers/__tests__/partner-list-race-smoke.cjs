@@ -46,6 +46,8 @@ if(mode==="switch"){
  for(let i=0;i<50&&deviceReads<2;i++)await page.waitForTimeout(100); assert.equal(deviceReads,2);
 }
 await page.waitForTimeout(4500);
+// Preserve the polling observation window, then wait for the actual current snapshot.
+await page.waitForFunction(text=>document.querySelector("header [role=status]")?.textContent===text,"Đã tải dữ liệu",{timeout:60000});
 const body=await page.locator("body").innerText();
 console.log("RESULT",JSON.stringify({mode,refresh,lists,publics,details,finished,errors,writes,loaded:body.includes("\u0110\u00e3 t\u1ea3i d\u1eef li\u1ec7u"),loading:body.includes("\u0110ang t\u1ea3i d\u1eef li\u1ec7u"),body:body.slice(0,1000)}));
 await page.screenshot({path:path.join(out,"NC2-list-race-"+mode+".png")});

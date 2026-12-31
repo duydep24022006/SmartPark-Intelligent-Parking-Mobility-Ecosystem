@@ -4,6 +4,11 @@ import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const origin = process.env.PARTNER_SESSION_SMOKE_URL ?? "http://127.0.0.1:3593";
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/, "only a loopback app is allowed");
+// A functional snapshot wait, not a latency SLO; keep the default and all action waits at 7s.
+const snapshotTimeout = Number(process.env.PARTNER_SESSION_SNAPSHOT_TIMEOUT_MS ?? 7000);
+assert(Number.isInteger(snapshotTimeout) && snapshotTimeout >= 7000 && snapshotTimeout <= 60000,
+  "PARTNER_SESSION_SNAPSHOT_TIMEOUT_MS must be an integer from 7000 to 60000");
+console.log("Snapshot wait timeout (ms):", snapshotTimeout);
 const lot = "lot-synthetic-a", otherLot = "lot-synthetic-b";
 const fixture = (status, i, lotId = lot) => ({
   id: `session-${i}`, lotId, plate: i === 0 ? "29A-123.45" : `30K-${10000+i}`,
@@ -57,7 +62,7 @@ async function setup(width,height,{status=200,data=mixed,hold=false,role="OWNER"
 }
 const sectionOf=page=>page.locator("[data-session-list]");
 const rowsOf=page=>sectionOf(page).locator("[data-session-row]:visible");
-const waitState=async(page,expected)=>await page.waitForFunction(text=>document.querySelector("header [role=status]")?.textContent===text,expected);
+const waitState=async(page,expected)=>await page.waitForFunction(text=>document.querySelector("header [role=status]")?.textContent===text,expected,{timeout:snapshotTimeout});
 const exitAction="Xử lý ra cổng";
 try {
   for(const [w,h] of [[360,800],[390,844],[1024,768],[1440,900]]){
