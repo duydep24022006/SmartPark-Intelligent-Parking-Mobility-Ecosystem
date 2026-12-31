@@ -43,7 +43,7 @@ public class MomoSandbox {
     private static final String HOST = "test-payment.momo.vn";
     private static final URI CREATE = URI.create("https://" + HOST + "/v2/gateway/api/create");
     private final String partner, access, secret, redirect, ipn;
-    private final boolean enabled;
+    private final boolean enabled, dedicatedDemo;
     private final Function<Map<String,Object>, JsonNode> transport;
 
     @Autowired
@@ -61,16 +61,31 @@ public class MomoSandbox {
                 String redirect, String ipn, Function<Map<String,Object>, JsonNode> transport) {
         this.partner=partner; this.access=access; this.secret=secret; this.redirect=redirect; this.ipn=ipn;
         this.transport=transport;
-        enabled=optIn && env.acceptsProfiles(Profiles.of("(dev | test) & !prod & !production & !staging"))
+        dedicatedDemo=env.acceptsProfiles(Profiles.of("prod & staging & staging-demo & !dev & !test & !production"))
+                && env.getProperty("smartpark.momo.sandbox.dedicated-demo.enabled",Boolean.class,false)
+                && dedicatedUrls(env.getProperty("smartpark.momo.sandbox.dedicated-demo.origin",""),redirect,ipn);
+        enabled=optIn && (dedicatedDemo || env.acceptsProfiles(Profiles.of("(dev | test) & !prod & !production & !staging & !staging-demo")))
                 && partner.matches("[A-Za-z0-9_-]{1,50}") && access.matches("[A-Za-z0-9_-]{1,128}")
                 && !secret.isBlank() && https(redirect, null) && https(ipn, null);
     }
 
     boolean enabled() { return enabled; }
+    boolean dedicatedDemo() { return dedicatedDemo; }
+
+    // The dedicated frontend is distinct from normal Go; callbacks enter only via the existing BFF.
+    private static boolean dedicatedUrls(String origin,String redirect,String ipn) {
+        try {
+            URI u=URI.create(origin);
+            return https(origin,null) && u.getHost().startsWith("momo-demo.")
+                    && u.getPath().isEmpty() && u.getQuery()==null
+                    && redirect.equals(origin+"/topup")
+                    && ipn.equals(origin+"/api/backend/api/v1/public/momo/ipn");
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
 
     /** Only integrity fingerprint stored; no secret, signed URL or personal data. */
     String configurationFingerprint() {
-        return sign("momo-local-v1\n" + partner + "\n" + access + "\n" + redirect + "\n" + ipn);
+        return sign((dedicatedDemo?"momo-dedicated-demo-v1\n":"momo-local-v1\n") + partner + "\n" + access + "\n" + redirect + "\n" + ipn);
     }
 
     static String orderInfo(String code) { return "SmartPark Sandbox " + code; }

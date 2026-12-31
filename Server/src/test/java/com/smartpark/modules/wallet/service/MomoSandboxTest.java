@@ -95,4 +95,23 @@ class MomoSandboxTest {
                 valid.transId(),valid.resultCode(),valid.message(),valid.payType(),valid.responseTime(),valid.extraData(),valid.signature());
         assertThat(g.verified(wrongType)).isFalse();
     }
+    @Test void onlyDedicatedStagingProfileAndExactBffCallbackCanOptIn() {
+        String origin="https://momo-demo.example.invalid";
+        for (String[] profiles:java.util.List.of(new String[]{"prod","staging","staging-demo"},
+                new String[]{"prod","staging"},new String[]{"prod"},new String[]{"prod","staging","staging-demo","dev"},
+                new String[]{"prod","staging","staging-demo","production"})) {
+            MockEnvironment env=new MockEnvironment(); env.setActiveProfiles(profiles);
+            env.setProperty("smartpark.momo.sandbox.dedicated-demo.enabled","true");
+            env.setProperty("smartpark.momo.sandbox.dedicated-demo.origin",origin);
+            var valid=new MomoSandbox(env,true,PARTNER,ACCESS,SECRET,origin+"/topup",
+                    origin+"/api/backend/api/v1/public/momo/ipn",x->{throw new AssertionError("no network");});
+            assertThat(valid.enabled()).isEqualTo(profiles.length==3);
+            var direct=new MomoSandbox(env,true,PARTNER,ACCESS,SECRET,origin+"/topup",
+                    origin+"/api/v1/public/momo/ipn",x->{throw new AssertionError("no network");});
+            assertThat(direct.enabled()).isFalse();
+            env.setProperty("smartpark.momo.sandbox.dedicated-demo.enabled","false");
+            assertThat(new MomoSandbox(env,true,PARTNER,ACCESS,SECRET,origin+"/topup",
+                    origin+"/api/backend/api/v1/public/momo/ipn",x->{throw new AssertionError("no network");}).enabled()).isFalse();
+        }
+    }
 }

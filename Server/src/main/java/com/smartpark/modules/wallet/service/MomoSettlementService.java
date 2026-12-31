@@ -18,9 +18,10 @@ public class MomoSettlementService {
     private final JdbcTemplate db;
     private final MomoSandbox gateway;
     private final AuditService audit;
+    private final MomoDemoIsolation isolation;
 
-    public MomoSettlementService(JdbcTemplate db,MomoSandbox gateway,AuditService audit) {
-        this.db=db; this.gateway=gateway; this.audit=audit;
+    public MomoSettlementService(JdbcTemplate db,MomoSandbox gateway,AuditService audit,MomoDemoIsolation isolation) {
+        this.db=db; this.gateway=gateway; this.audit=audit; this.isolation=isolation;
     }
 
     @Transactional
@@ -42,6 +43,7 @@ public class MomoSettlementService {
         long amount=(Long)row.get("amount");
         if (result.amount().longValue()!=amount) throw new ApiException(VALIDATION_ERROR);
         UUID id=(UUID)row.get("id"), user=(UUID)row.get("target_user_id");
+        if (!isolation.permits(user)) throw new ApiException(DEPENDENCY_UNAVAILABLE);
         String previous=(String)row.get("status");
         String priorTxn=(String)row.get("provider_txn_id"),txn=Long.toString(result.transId().longValue());
         int code=result.resultCode().intValue();

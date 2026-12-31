@@ -33,17 +33,18 @@ public class MomoTopupService {
     private final JdbcTemplate db;
     private final TenantAuthorizationService auth;
     private final MomoSandbox gateway;
+    private final MomoDemoIsolation isolation;
     private final TransactionTemplate reservation;
 
     public MomoTopupService(JdbcTemplate db, TenantAuthorizationService auth, MomoSandbox gateway,
-                            PlatformTransactionManager transactionManager) {
-        this.db=db; this.auth=auth; this.gateway=gateway;
+                            PlatformTransactionManager transactionManager,MomoDemoIsolation isolation) {
+        this.db=db; this.auth=auth; this.gateway=gateway; this.isolation=isolation;
         reservation=new TransactionTemplate(transactionManager);
         reservation.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     List<TopupChannelResponse> channels() {
-        if (!gateway.enabled()) return List.of();
+        if (!gateway.enabled() || !isolation.permits(auth.requireGoUser().userId())) return List.of();
         return db.query("select display_name from payment_channel_configs where provider='MOMO' and enabled",
                 (rs,n) -> new TopupChannelResponse("MOMO",rs.getString(1)));
     }
@@ -56,17 +57,23 @@ public class MomoTopupService {
     public TopupOrderResponse create(String key,UUID pack) {
         UUID user=auth.requireGoUser().userId();
         if (!key.matches("[A-Za-z0-9_-]{1,64}")) throw new ApiException(VALIDATION_ERROR);
-        if (!gateway.enabled()) throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        if (!gateway.enabled() || !isolation.permits(user)) throw new ApiException(DEPENDENCY_UNAVAILABLE);
         var order=Objects.requireNonNull(reservation.execute(tx -> reserve(user,key,pack)));
         if (!order.state().equals("PENDING")) return order.response(null);
         // The transaction (including idempotency row) has committed before this operation.
         if (!gateway.configurationFingerprint().equals(order.configuration())) throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        if (!isolation.permits(user)) throw new ApiException(DEPENDENCY_UNAVAILABLE);
         String url=gateway.checkout(order.id().toString(),order.amount());
         var current=Objects.requireNonNull(reservation.execute(tx -> read(order.id(),user)));
         return current.response(current.state().equals("PENDING") ? url : null);
     }
 
     private Order reserve(UUID user,String key,UUID pack) {
+        if (!isolation.permits(user)) throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        if (gateway.dedicatedDemo()) {
+            if (db.queryForList("select id from users where id=? and status='ACTIVE' for update",user).isEmpty())
+                throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        }
         if (db.queryForList("select provider from payment_channel_configs where provider='MOMO' and enabled for share").isEmpty())
             throw new ApiException(DEPENDENCY_UNAVAILABLE);
         UUID proposed=UUID.randomUUID();
@@ -86,6 +93,10 @@ public class MomoTopupService {
             if (!hash.equals(prior.get("request_hash"))) throw new ApiException(IDEMPOTENCY_CONFLICT);
             return read(UUID.fromString((String)prior.get("result_ref")),user);
         }
+        if (gateway.dedicatedDemo() && db.queryForObject("""
+                select count(*) from topup_orders where provider='MOMO' and target_user_id=?
+                and created_at>=clock_timestamp()-interval '1 hour'
+                """,Long.class,user)>=10) throw new ApiException(RATE_LIMITED);
         String code=proposed.toString().replace("-","").substring(0,20);
         int created=db.update("""
                 insert into topup_orders(id,code,target_user_id,payer_user_id,package_id,service_type,provider,amount,bonus_amount,expires_at)
