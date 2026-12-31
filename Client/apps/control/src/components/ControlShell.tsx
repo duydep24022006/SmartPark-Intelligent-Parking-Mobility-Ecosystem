@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useOptimisticNav, type PlatformRole } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
+import { controlSessionSearchStatus } from "@/features/lot/types/control-system-session";
 
 interface NavItem {
   href: string;
@@ -123,7 +124,7 @@ export function ControlShell({
             ...liveSessions
               .filter((s) => s.plate.toLowerCase().includes(q) || s.smartId.toLowerCase().includes(q))
               .slice(0, 3)
-              .map((s) => ({ key: `ses-${s.id}`, label: s.plate, sub: `Phiên • ${s.lotName} (${s.status})`, href: "/lots" })),
+              .map((s) => ({ key: `ses-${s.id}`, label: s.plate, sub: `Phiên • ${s.lotName} (${controlSessionSearchStatus(s)})`, href: "/lots" })),
             ...liveCustomers
               .filter((c) => c.fullName.toLowerCase().includes(q) || c.smartId.toLowerCase().includes(q) || c.email.toLowerCase().includes(q))
               .slice(0, 3)

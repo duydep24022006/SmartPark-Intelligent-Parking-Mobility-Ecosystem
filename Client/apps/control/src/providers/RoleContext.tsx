@@ -28,12 +28,12 @@ import {
   type LivePostpaidAccount,
   type LivePostpaidHistoryItem,
   type LiveSettlementItem,
-  type LiveSystemSession,
   type LiveTopupDenominationConfig,
   type PlatformRole,
 } from "@smartpark/ui";
 import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
 import type { AuditLogItem } from "@/lib/mock-data";
+import type { ControlSystemSession } from "@/features/lot/types/control-system-session";
 
 export interface ActionResult {
   ok: boolean;
@@ -46,7 +46,7 @@ interface RoleContextValue {
   setRole: (role: PlatformRole) => void;
   backendConnected: boolean;
   liveLots: LiveLotSummary[];
-  liveSessions: LiveSystemSession[];
+  liveSessions: ControlSystemSession[];
   livePostpaid: LivePostpaidAccount[];
   liveCustomers: LiveCustomerSummary[];
   livePartners: LivePartnerSummary[];
@@ -258,7 +258,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const authTransition = useRef(false);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
-  const [liveSessions, setLiveSessions] = useState<LiveSystemSession[]>([]);
+  const [liveSessions, setLiveSessions] = useState<ControlSystemSession[]>([]);
   const [livePostpaid, setLivePostpaid] = useState<LivePostpaidAccount[]>([]);
   const [liveCustomers, setLiveCustomers] = useState<LiveCustomerSummary[]>([]);
   const [livePartners, setLivePartners] = useState<LivePartnerSummary[]>([]);
@@ -335,7 +335,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
     const [lotsRes, sessRes, partnerRes, custRes] = await Promise.all([
       smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }),
-      smartParkFetch<LiveSystemSession[]>("/api/v1/super-admin/sessions", { token }),
+      smartParkFetch<ControlSystemSession[]>("/api/v1/super-admin/sessions", { token }),
       smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }),
       smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }),
     ]);

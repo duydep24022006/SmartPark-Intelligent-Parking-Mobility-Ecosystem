@@ -19,6 +19,7 @@ import {
 import { CheckCircle2, Info, RefreshCw, ShieldAlert, Sliders } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
+import { controlSessionPricing } from "@/features/lot/types/control-system-session";
 import type { ParkingLotItem } from "@/lib/mock-data";
 
 const ParkingLotsMap = dynamic(
@@ -112,7 +113,7 @@ const EMPTY_GOVERNANCE: LotGovernanceRecord = {
   capabilities: EMPTY_CAPABILITIES,
 };
 
-type DisplaySessionState = SessionLifecycleState | "CANCELLED";
+type DisplaySessionState = SessionLifecycleState | "CANCELLED" | "PENDING_PRICING" | "PRICING_UNCONFIRMED";
 type WorkspacePanel = "sessions" | "network" | "governance";
 
 const STATE_LABELS: Record<
@@ -121,6 +122,8 @@ const STATE_LABELS: Record<
 > = {
   ENTRY_PENDING: { label: "Chờ vào cổng", tone: "neutral" },
   ACTIVE: { label: "Đang gửi", tone: "info" },
+  PENDING_PRICING: { label: "Chờ tính phí", tone: "warning" },
+  PRICING_UNCONFIRMED: { label: "Chưa xác nhận phí", tone: "warning" },
   AWAITING_PAYMENT: { label: "Chờ thanh toán", tone: "warning" },
   PAID_PENDING_EXIT: { label: "Đã thanh toán (Chờ ra cổng)", tone: "success" },
   EXIT_AUTHORIZED: { label: "Được phép ra", tone: "success" },
@@ -291,28 +294,35 @@ export default function ControlLotsAndSessionsPage() {
     }
   }
 
-  const effectiveSessions = (backendConnected ? liveSessions : []).map((s) => ({
-    key: s.id,
-    id: s.id.slice(0, 8).toUpperCase(),
-    plate: s.plate,
-    customer: s.customerName,
-    smartId: s.smartId,
-    lotName: s.lotName,
-    entryTime: formatShortVnTime(s.entryAt),
-    fee: s.totalFee,
-    state: (s.status === "PAID"
-      ? "PAID_PENDING_EXIT"
-      : s.status === "COMPLETED"
-        ? "EXITED"
-        : s.status === "AWAITING_PAYMENT"
-          ? "AWAITING_PAYMENT"
-          : s.status === "EXCEPTION"
-            ? "EXCEPTION"
-            : s.status === "CANCELLED" ? "CANCELLED" : "ACTIVE") as DisplaySessionState,
-  }));
+  const effectiveSessions = (backendConnected ? liveSessions : []).map((s) => {
+    const pricing = controlSessionPricing(s);
+    const paymentState = s.status === "AWAITING_PAYMENT" || s.status === "PAID" || s.status === "COMPLETED";
+    const state: DisplaySessionState = paymentState && pricing.kind !== "confirmed"
+      ? pricing.kind === "pending" ? "PENDING_PRICING" : "PRICING_UNCONFIRMED"
+      : s.status === "PAID" ? "PAID_PENDING_EXIT"
+        : s.status === "COMPLETED" ? "EXITED"
+          : s.status === "AWAITING_PAYMENT" ? "AWAITING_PAYMENT"
+            : s.status === "EXCEPTION" ? "EXCEPTION"
+              : s.status === "CANCELLED" ? "CANCELLED" : "ACTIVE";
+    return {
+      key: s.id,
+      id: s.id.slice(0, 8).toUpperCase(),
+      plate: s.plate,
+      customer: s.customerName,
+      smartId: s.smartId,
+      lotName: s.lotName,
+      entryTime: formatShortVnTime(s.entryAt),
+      pricingKind: pricing.kind,
+      feeLabel: pricing.kind === "confirmed" ? formatVnd(pricing.amount) :
+        pricing.kind === "pending" ? "Chưa chốt phí" : "Chưa xác nhận phí",
+      state,
+    };
+  });
 
   const filteredSessions = effectiveSessions.filter((s) => {
-    const matchState = filterState === "ALL" || s.state === filterState;
+    const matchState = filterState === "ALL" || s.state === filterState ||
+      (filterState === "PENDING_PRICING" && s.pricingKind === "pending") ||
+      (filterState === "PRICING_UNCONFIRMED" && s.pricingKind === "unknown");
     const matchPlate =
       !plateQuery.trim() ||
       s.plate.toLowerCase().includes(plateQuery.trim().toLowerCase()) ||
@@ -397,6 +407,8 @@ export default function ControlLotsAndSessionsPage() {
               >
                 <option value="ALL">Tất cả trạng thái</option>
                 <option value="ACTIVE">Đang gửi</option>
+                <option value="PENDING_PRICING">Chờ tính phí</option>
+                <option value="PRICING_UNCONFIRMED">Chưa xác nhận phí</option>
                 <option value="AWAITING_PAYMENT">Chờ thanh toán</option>
                 <option value="PAID_PENDING_EXIT">Đã thanh toán (Chờ ra cổng)</option>
                 <option value="EXITED">Đã ra khỏi bãi</option>
@@ -433,7 +445,7 @@ export default function ControlLotsAndSessionsPage() {
                   <div className="min-w-0"><dt className="text-text-secondary">Khách hàng</dt><dd className="break-words">{s.customer} • {s.smartId}</dd></div>
                   <div className="min-w-0"><dt className="text-text-secondary">Bãi xe</dt><dd className="break-words">{s.lotName}</dd></div>
                   <div><dt className="text-text-secondary">Giờ vào</dt><dd>{s.entryTime}</dd></div>
-                  <div><dt className="text-text-secondary">Phí</dt><dd className="font-semibold">{formatVnd(s.fee)}</dd></div>
+                  <div><dt className="text-text-secondary">Phí</dt><dd className="font-semibold">{s.feeLabel}</dd></div>
                 </dl>
               </li>
             ))}
@@ -465,7 +477,7 @@ export default function ControlLotsAndSessionsPage() {
                       </td>
                       <td className="px-4 py-3">{s.lotName}</td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums">{s.entryTime}</td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums">{formatVnd(s.fee)}</td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums">{s.feeLabel}</td>
                       <td className="px-4 py-3">
                         <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
                       </td>
