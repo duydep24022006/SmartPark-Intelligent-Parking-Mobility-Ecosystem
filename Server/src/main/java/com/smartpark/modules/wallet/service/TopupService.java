@@ -28,18 +28,20 @@ public class TopupService {
     private final VnpaySandbox gateway;
     private final AuditService audit;
     private final MomoTopupService momo;
+    private final VnpayDemoIsolation isolation;
 
-    public TopupService(JdbcTemplate db, TenantAuthorizationService auth, VnpaySandbox gateway, AuditService audit, MomoTopupService momo) {
+    public TopupService(JdbcTemplate db, TenantAuthorizationService auth, VnpaySandbox gateway, AuditService audit, MomoTopupService momo,VnpayDemoIsolation isolation) {
         this.db = db;
         this.auth = auth;
         this.gateway = gateway;
         this.audit = audit;
         this.momo = momo;
+        this.isolation = isolation;
     }
 
-    private List<TopupChannelResponse> channels() {
+    private List<TopupChannelResponse> channels(UUID user) {
         List<TopupChannelResponse> channels = new ArrayList<>();
-        if (gateway.enabled()) channels.addAll(db.query("select display_name from payment_channel_configs where provider='VNPAY' and enabled",
+        if (gateway.enabled() && isolation.permits(user)) channels.addAll(db.query("select display_name from payment_channel_configs where provider='VNPAY' and enabled",
                 (rs,n) -> new TopupChannelResponse("VNPAY", rs.getString(1))));
         channels.addAll(momo.channels());
         return List.copyOf(channels);
@@ -55,8 +57,8 @@ public class TopupService {
 
     @Transactional(readOnly=true)
     public TopupCatalogResponse catalog() {
-        auth.requireGoUser();
-        var channels = channels();
+        UUID user=auth.requireGoUser().userId();
+        var channels = channels(user);
         var packages = new LinkedHashMap<UUID,TopupPackageResponse>();
         if (channels.stream().anyMatch(c -> "VNPAY".equals(c.provider()))) {
             db.query(ELIGIBLE, (rs,n) -> new TopupPackageResponse(rs.getObject(1,UUID.class),rs.getLong(2),rs.getLong(3),List.of("VNPAY")))
@@ -73,24 +75,33 @@ public class TopupService {
     public TopupOrderResponse create(String key, UUID pack, String ip) {
         UUID user = auth.requireGoUser().userId();
         if (!key.matches("[A-Za-z0-9_-]{1,64}")) throw new ApiException(VALIDATION_ERROR);
-        if (!gateway.enabled() || db.queryForList("""
+        if (!gateway.enabled() || !isolation.permits(user)) throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        if (gateway.dedicatedDemo() && (db.queryForList("select id from users where id=? and status='ACTIVE' for update",user).isEmpty()
+                || !isolation.permits(user))) throw new ApiException(DEPENDENCY_UNAVAILABLE);
+        if (db.queryForList("""
                 select provider from payment_channel_configs where provider='VNPAY' and enabled for share
                 """).isEmpty()) throw new ApiException(DEPENDENCY_UNAVAILABLE);
         UUID id = UUID.randomUUID();
         // Fixed provider and operation. The package UUID uniquely identifies the complete request.
         int inserted = db.update("""
-                insert into idempotency_records(scope,operation,idempotency_key,request_hash,status,result_ref,response_status,expires_at)
-                values (?,'VNPAY_TOPUP',?,?,'COMPLETED',?,200,now()+interval '24 hours')
+                insert into idempotency_records(scope,operation,idempotency_key,request_hash,status,result_ref,response_status,response_body,expires_at)
+                values (?,'VNPAY_TOPUP',?,?,'COMPLETED',?,200,jsonb_build_object('configuration',?::text),now()+interval '24 hours')
                 on conflict(scope,operation,idempotency_key) do nothing
-                """,user.toString(),key,pack.toString(),id.toString());
+                """,user.toString(),key,pack.toString(),id.toString(),gateway.configurationFingerprint());
         if (inserted == 0) {
             var existing = db.queryForMap("""
-                    select request_hash,result_ref from idempotency_records
+                    select request_hash,result_ref,response_body->>'configuration' as configuration from idempotency_records
                     where scope=? and operation='VNPAY_TOPUP' and idempotency_key=?
                     """,user.toString(),key);
             if (!pack.toString().equals(existing.get("request_hash"))) throw new ApiException(IDEMPOTENCY_CONFLICT);
+            if (gateway.dedicatedDemo() && !gateway.configurationFingerprint().equals(existing.get("configuration")))
+                throw new ApiException(DEPENDENCY_UNAVAILABLE);
             return read(UUID.fromString((String)existing.get("result_ref")),user,ip);
         }
+        if (gateway.dedicatedDemo() && db.queryForObject("""
+                select count(*) from topup_orders where provider='VNPAY' and target_user_id=?
+                and created_at>=clock_timestamp()-interval '1 hour'
+                """,Long.class,user)>=10) throw new ApiException(RATE_LIMITED);
         String code = id.toString().replace("-","").substring(0,20);
         int created = db.update("""
                 insert into topup_orders(id,code,target_user_id,payer_user_id,package_id,service_type,provider,amount,bonus_amount,expires_at)
@@ -119,6 +130,8 @@ public class TopupService {
             String state = rs.getString("state");
             long amount = rs.getLong("amount");
             String provider=rs.getString("provider");
+            if (provider.equals("VNPAY") && (!VnpaySandbox.validAmount(amount) || !isolation.permits(user)))
+                throw new ApiException(DEPENDENCY_UNAVAILABLE);
             String url = ip!=null && provider.equals("VNPAY") && state.equals("PENDING") ? gateway.checkout(rs.getString("code"),amount,
                     rs.getTimestamp("created_at").toInstant(),expires,ip) : null;
             return new TopupOrderResponse(id,state,amount,rs.getLong("bonus_amount"),expires,url,provider);
@@ -141,7 +154,7 @@ public class TopupService {
         boolean success = "00".equals(response) && "00".equals(transaction);
         if (success && !txn.matches("[1-9][0-9]{0,14}")) return "99";
         var rows = db.queryForList("""
-                select o.id,o.target_user_id,o.amount,o.bonus_amount,o.status,o.expires_at
+                select o.id,o.target_user_id,o.amount,o.bonus_amount,o.status,o.expires_at,i.response_body->>'configuration' as configuration
                 from topup_orders o join idempotency_records i on i.result_ref=o.id::text
                   and i.scope=o.target_user_id::text and i.operation='VNPAY_TOPUP'
                   and i.request_hash=o.package_id::text and i.status='COMPLETED'
@@ -151,9 +164,10 @@ public class TopupService {
         if (rows.isEmpty()) return "01";
         var row = rows.getFirst();
         long amount = (Long)row.get("amount");
-        if (!Long.toString(Math.multiplyExact(amount,100)).equals(f.get("vnp_Amount"))) return "04";
+        if (!VnpaySandbox.validAmount(amount) || !VnpaySandbox.scaledAmount(amount).equals(f.get("vnp_Amount"))) return "04";
         UUID id = (UUID)row.get("id");
         UUID user = (UUID)row.get("target_user_id");
+        if (!isolation.permits(user) || (gateway.dedicatedDemo() && !gateway.configurationFingerprint().equals(row.get("configuration")))) return "99";
         String previous = (String)row.get("status");
         if (!previous.equals("PENDING") && !(success && previous.equals("EXPIRED"))) return "02";
         boolean late = previous.equals("EXPIRED") || db.queryForObject("select clock_timestamp()>=?",Boolean.class,row.get("expires_at"));
