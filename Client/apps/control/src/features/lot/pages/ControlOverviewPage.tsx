@@ -7,6 +7,7 @@ import { AlertBanner, KpiCard, StatusBadge } from "@smartpark/ui";
 import { RefreshCw } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
+import { isOverviewConfirmed, overviewStatusText } from "@/features/lot/types/control-overview-sources";
 
 type LotFilter = "all" | "commercial" | "residential";
 
@@ -22,17 +23,27 @@ const unknown = "Chưa có dữ liệu";
 const openStatuses = new Set(["ACTIVE", "AWAITING_PAYMENT", "PAID", "EXCEPTION"]);
 
 export default function ControlDashboardPage() {
-  const { role, backendConnected, liveLots, liveSessions, livePartners, liveKycVehicles, refreshControlData } = useControlRole();
+  const { role, backendConnected, liveLots, lotListStatus, liveSessions, livePartners, liveKycVehicles, overviewReadStates, refreshControlData } = useControlRole();
   const [lotFilter, setLotFilter] = useState<LotFilter>("all");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
 
-  // The provider cannot distinguish a successful empty response from a failed
-  // or not-yet-loaded slice. Do not replace unknown values with zero.
-  const lots = backendConnected ? liveLots : [];
-  const sessions = backendConnected ? liveSessions : [];
-  const partners = backendConnected ? livePartners : [];
-  const vehicles = backendConnected ? liveKycVehicles : [];
+  const lotsConfirmed = backendConnected && isOverviewConfirmed(lotListStatus);
+  const sessionsConfirmed = backendConnected && isOverviewConfirmed(overviewReadStates.sessions);
+  const partnersConfirmed = backendConnected && isOverviewConfirmed(overviewReadStates.partners);
+  const vehiclesConfirmed = backendConnected && isOverviewConfirmed(overviewReadStates.kyc);
+  const lots = lotsConfirmed ? liveLots : [];
+  const sessions = sessionsConfirmed ? liveSessions : [];
+  const partners = partnersConfirmed ? livePartners : [];
+  const vehicles = vehiclesConfirmed ? liveKycVehicles : [];
+  const sources = [
+    { label: "Bãi xe", status: lotListStatus, confirmed: lotsConfirmed },
+    { label: "Phiên gửi xe", status: overviewReadStates.sessions, confirmed: sessionsConfirmed },
+    { label: "Hồ sơ đối tác", status: overviewReadStates.partners, confirmed: partnersConfirmed },
+    { label: "KYC phương tiện", status: overviewReadStates.kyc, confirmed: vehiclesConfirmed },
+  ];
+  const unconfirmed = sources.filter(source => !source.confirmed);
+  const sourceText = (status: Parameters<typeof overviewStatusText>[0]) => overviewStatusText(backendConnected ? status : "idle");
   const activeLots = lots.filter((lot) => lot.status === "ACTIVE").length;
   const capacity = lots.reduce((sum, lot) => sum + lot.capacity, 0);
   const present = lots.reduce((sum, lot) => sum + lot.present, 0);
@@ -89,29 +100,32 @@ export default function ControlDashboardPage() {
       {!backendConnected || refreshFailed ? (
         <AlertBanner tone="warning">Chưa xác nhận kết nối dữ liệu. Hãy tải lại để kiểm tra.</AlertBanner>
       ) : null}
-      {backendConnected && (!lots.length || !sessions.length || !partners.length || !vehicles.length) ? (
-        <AlertBanner tone="info">Một số danh sách đang trống hoặc chưa tải được. Không dùng số 0 thay cho dữ liệu chưa xác nhận.</AlertBanner>
+      {backendConnected && unconfirmed.length > 0 ? (
+        <AlertBanner tone={unconfirmed.some(source => source.status === "error" || source.status === "forbidden") ? "warning" : "info"}>
+          <p className="font-semibold">Chưa xác nhận đầy đủ số liệu điều hành.</p>
+          <p className="mt-1">{unconfirmed.map(source => `${source.label}: ${sourceText(source.status)}`).join(" • ")}. Hãy tải lại nếu cần.</p>
+        </AlertBanner>
       ) : null}
       <section aria-label="Chỉ số điều hành" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
           label="Bãi xe đang hoạt động"
-          value={lots.length ? `${number(activeLots)} / ${number(lots.length)}` : unknown}
-          hint="Theo trạng thái đăng ký bãi, không phải trạng thái thiết bị."
+          value={lotsConfirmed ? `${number(activeLots)} / ${number(lots.length)}` : unknown}
+          hint={lotsConfirmed ? "Theo trạng thái đăng ký bãi, không phải trạng thái thiết bị." : sourceText(lotListStatus)}
         />
         <KpiCard
           label="Xe đang đỗ / Tổng sức chứa"
-          value={lots.length ? `${number(present)} / ${number(capacity)}` : unknown}
-          hint={lots.length ? `${number(held)} chỗ đang giữ` : "Chưa xác nhận sức chứa."}
+          value={lotsConfirmed ? `${number(present)} / ${number(capacity)}` : unknown}
+          hint={lotsConfirmed ? `${number(held)} chỗ đang giữ` : sourceText(lotListStatus)}
         />
         <KpiCard
           label="Phiên chưa kết thúc"
-          value={sessions.length ? number(openSessions) : unknown}
-          hint={sessions.length ? `Trong ${number(sessions.length)} phiên tải về (tối đa 100).` : "Chưa xác nhận danh sách phiên."}
+          value={sessionsConfirmed ? number(openSessions) : unknown}
+          hint={sessionsConfirmed ? `Trong ${number(sessions.length)} phiên tải về (tối đa 100).` : sourceText(overviewReadStates.sessions)}
         />
         <KpiCard
           label="Hồ sơ chờ xử lý"
-          value={partners.length && vehicles.length ? number(pendingPartners + pendingVehicles) : unknown}
-          hint={`Đối tác: ${partners.length ? number(pendingPartners) : "—"} • Phương tiện: ${vehicles.length ? number(pendingVehicles) : "—"}. Trong danh sách tải về (tối đa 50 mỗi loại).`}
+          value={partnersConfirmed && vehiclesConfirmed ? number(pendingPartners + pendingVehicles) : unknown}
+          hint={`Đối tác: ${partnersConfirmed ? number(pendingPartners) : sourceText(overviewReadStates.partners)} • Phương tiện: ${vehiclesConfirmed ? number(pendingVehicles) : sourceText(overviewReadStates.kyc)}. Trong danh sách tải về (tối đa 50 mỗi loại).`}
         />
       </section>
 
@@ -137,13 +151,13 @@ export default function ControlDashboardPage() {
                   ? "bg-action-tint text-on-action-tint"
                   : "bg-surface-subtle text-on-surface-subtle hover:bg-border-default"}`}
               >
-                {tab.label}{lots.length ? ` (${tab.count})` : ""}
+                {tab.label}{lotsConfirmed ? ` (${tab.count})` : ""}
               </button>
             ))}
           </div>
         </div>
         {!lots.length ? (
-          <p role="status" className="p-5 text-sm text-text-secondary">Danh sách bãi đang trống hoặc chưa tải được. Hãy tải lại để kiểm tra.</p>
+          <p role="status" className="p-5 text-sm text-text-secondary">{lotsConfirmed ? "Danh sách bãi xe đã xác nhận và đang trống." : `${sourceText(lotListStatus)} cho danh sách bãi xe. Hãy tải lại để kiểm tra.`}</p>
         ) : !visibleLots.length ? (
           <p role="status" className="p-5 text-sm text-text-secondary">Không có bãi phù hợp bộ lọc. Chọn Tất cả để xem lại.</p>
         ) : (

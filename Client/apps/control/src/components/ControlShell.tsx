@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useOptimisticNav, type PlatformRole } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
+import { isOverviewConfirmed, overviewStatusText, type OverviewReadStatus } from "@/features/lot/types/control-overview-sources";
 import { controlSessionSearchStatus } from "@/features/lot/types/control-system-session";
 
 interface NavItem {
@@ -73,6 +74,9 @@ export function ControlShell({
   const {
     role,
     setRole,
+    backendConnected,
+    overviewReadStates,
+    monitoringState,
     liveLots,
     liveSessions,
     liveCustomers,
@@ -134,26 +138,36 @@ export function ControlShell({
     [q, liveLots, liveSessions, liveCustomers]
   );
 
-  const pendingPartners = livePartners.filter((p) => p.status === "PENDING_APPROVAL").length;
-  const pendingKyc = liveKycVehicles.filter((v) => v.status === "PENDING").length;
-  const overduePostpaid = livePostpaid.filter((a) => a.creditStatus === "OVERDUE" || a.creditStatus === "SUSPENDED").length;
-  const openDisputes = liveDisputes.filter((d) => d.status === "OPEN" || d.status === "IN_PROGRESS").length;
-  const warnDevices = liveMonitoring?.warningDevices ?? 0;
+  const confirmed = (status: OverviewReadStatus) => backendConnected && isOverviewConfirmed(status);
+  const pendingPartners = confirmed(overviewReadStates.partners) ? livePartners.filter(p => p.status === "PENDING_APPROVAL").length : null;
+  const pendingKyc = confirmed(overviewReadStates.kyc) ? liveKycVehicles.filter(v => v.status === "PENDING").length : null;
+  const overduePostpaid = confirmed(overviewReadStates.postpaid) ? livePostpaid.filter(a => a.creditStatus === "OVERDUE" || a.creditStatus === "SUSPENDED").length : null;
+  const openDisputes = confirmed(overviewReadStates.disputes) ? liveDisputes.filter(d => d.status === "OPEN" || d.status === "IN_PROGRESS").length : null;
+  const monitoringConfirmed = backendConnected && monitoringState === "ready" && liveMonitoring !== null;
+  const warnDevices = monitoringConfirmed ? liveMonitoring.warningDevices : null;
+  const alertSources = [
+    { label: "Đối tác", status: overviewReadStates.partners, confirmed: pendingPartners !== null },
+    { label: "KYC phương tiện", status: overviewReadStates.kyc, confirmed: pendingKyc !== null },
+    { label: "Ví trả sau", status: overviewReadStates.postpaid, confirmed: overduePostpaid !== null },
+    { label: "Tranh chấp / CSKH", status: overviewReadStates.disputes, confirmed: openDisputes !== null },
+    { label: "Thiết bị", status: monitoringState === "unavailable" ? "error" as const : monitoringState, confirmed: monitoringConfirmed },
+  ];
+  const unknownAlerts = alertSources.filter(source => !source.confirmed);
 
   const liveNotifications = [
-    pendingPartners > 0
+    pendingPartners !== null && pendingPartners > 0
       ? { key: "partners", href: "/partners", title: `${pendingPartners} hồ sơ đối tác mới`, desc: "đang chờ phê duyệt kích hoạt." }
       : null,
-    pendingKyc > 0
+    pendingKyc !== null && pendingKyc > 0
       ? { key: "kyc", href: "/customers", title: `${pendingKyc} hồ sơ KYC phương tiện`, desc: "đang chờ kiểm duyệt giấy đăng ký xe." }
       : null,
-    overduePostpaid > 0
+    overduePostpaid !== null && overduePostpaid > 0
       ? { key: "postpaid", href: "/postpaid", title: `${overduePostpaid} tài khoản Ví trả sau`, desc: "đang quá hạn hoặc tạm khóa cần đối soát." }
       : null,
-    openDisputes > 0
+    openDisputes !== null && openDisputes > 0
       ? { key: "disputes", href: "/support", title: `${openDisputes} phiếu tranh chấp / CSKH`, desc: "đang mở chờ xử lý." }
       : null,
-    warnDevices > 0
+    warnDevices !== null && warnDevices > 0
       ? { key: "devices", href: "/monitoring", title: `${warnDevices} thiết bị cổng cảnh báo`, desc: "độ trễ vượt ngưỡng hoặc đang bảo trì." }
       : null,
   ].filter((x): x is { key: string; href: string; title: string; desc: string } => x !== null);
@@ -375,7 +389,7 @@ export function ControlShell({
               >
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-title text-sm font-semibold text-text-main">
-                    Nhóm cảnh báo ({liveNotifications.length})
+                    Nhóm cảnh báo đã xác nhận ({liveNotifications.length})
                   </span>
                   <button
                     type="button"
@@ -385,14 +399,17 @@ export function ControlShell({
                     Đóng
                   </button>
                 </div>
+                {unknownAlerts.length > 0 ? <p role="status" className="mb-2 break-words rounded-md bg-warning-bg p-2.5 text-xs text-warning-text">
+                  Chưa xác nhận đầy đủ nguồn cảnh báo: {unknownAlerts.map(source => `${source.label}: ${overviewStatusText(backendConnected ? source.status : "idle")}`).join(" • ")}.
+                </p> : null}
                 {liveNotifications.length === 0 ? (
                   <p className="rounded-md bg-surface-bg p-3 text-xs text-text-secondary">
-                    Không có nhóm cảnh báo trong dữ liệu hiện có; chưa xác nhận tình trạng hệ thống.
+                    {unknownAlerts.length > 0 ? "Chưa xác nhận đầy đủ cảnh báo; không thể kết luận không có vấn đề." : "Không có nhóm cảnh báo trong các nguồn đang theo dõi đã xác nhận."}
                   </p>
                 ) : (
                   <>
                     <p className="mb-2 text-xs text-text-secondary">
-                      Các nhóm cảnh báo theo dữ liệu hiện có; chưa xác nhận độ mới của từng nguồn.
+                      Chỉ hiển thị nhóm cảnh báo từ dữ liệu đã xác nhận trong phiên hiện tại.
                     </p>
                     <ul className="flex flex-col gap-2 text-xs text-text-secondary">
                       {liveNotifications.map((n) => (
