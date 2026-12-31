@@ -43,6 +43,10 @@ export interface LiveCameraScannerProps {
   enablePlateOcr?: boolean;
   /** Đường dẫn API ALPR (mặc định /api/alpr) */
   alprEndpoint?: string;
+  /** Partner may authenticate a scoped OCR request without exposing its bearer to this component. */
+  requestPlateOcr?: (image: string, signal: AbortSignal) => Promise<Response>;
+  /** Partner evidence capture rejects a decoded QR frame even when QR scanning is disabled. */
+  rejectQrEvidence?: boolean;
   /** Callback khi quét được mã QR thật từ camera hoặc ảnh tải lên */
   onQrDetected?: (code: string) => void;
   /** Chỉ gọi sau khi người vận hành chủ động dùng gợi ý OCR. */
@@ -79,6 +83,8 @@ export function LiveCameraScanner({
   enableQrScan = true,
   enablePlateOcr = false,
   alprEndpoint = "/api/alpr",
+  requestPlateOcr,
+  rejectQrEvidence = false,
   onQrDetected,
   onPlateDetected,
   onSnapshot,
@@ -164,43 +170,55 @@ export function LiveCameraScanner({
     async (canvas: HTMLCanvasElement, frame: { generation: number; context: string }) => {
       if (!currentAnalysis(frame)) return;
       const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
-      // A recognized QR-only frame is not a vehicle photograph. Preserve
-      // existing non-OCR capture behavior, but wait for QR decoding before
-      // offering the same source to the plate OCR and evidence draft.
-      if (!enablePlateOcr) {
+      // Preserve other consumers' existing non-OCR capture behavior. For
+      // Partner evidence, decode locally first even when QR scanning is disabled.
+      // Decoding no QR is not proof that the frame contains a vehicle.
+      if (!enablePlateOcr && !rejectQrEvidence) {
         setSnapshotUrl(dataUrl);
         onSnapshot?.(dataUrl);
       }
 
-      if (enableQrScan) {
+      if (enableQrScan || rejectQrEvidence) {
         const qrFromSnap = await decodeQrFromCanvas(canvas);
         if (!currentAnalysis(frame)) return;
         if (qrFromSnap) {
-          lastCodeRef.current = qrFromSnap;
-          setLastScanned(qrFromSnap);
-          onQrDetected?.(qrFromSnap);
-          if (enablePlateOcr && currentAnalysis(frame)) {
-            setAlprRunning(false);
-            setInfoMessage("Đã đọc mã QR. Hãy chụp ảnh phương tiện riêng để đọc biển số và chuẩn bị ảnh bằng chứng.");
+          if (enableQrScan) {
+            lastCodeRef.current = qrFromSnap;
+            setLastScanned(qrFromSnap);
+            onQrDetected?.(qrFromSnap);
           }
-          if (enablePlateOcr) return;
+          if (enablePlateOcr || rejectQrEvidence) {
+            if (!currentAnalysis(frame)) return;
+            setAlprRunning(false);
+            setInfoMessage(enableQrScan
+              ? "Đã đọc mã QR. Hãy chụp ảnh phương tiện riêng để đọc biển số và chuẩn bị ảnh bằng chứng."
+              : "Ảnh chứa mã QR. Chụp ảnh xe riêng, không dùng ảnh mã QR làm bằng chứng.");
+            return;
+          }
         }
       }
 
-      if (!enablePlateOcr || !currentAnalysis(frame)) return;
+      if (!currentAnalysis(frame)) return;
+      if (!enablePlateOcr) {
+        if (rejectQrEvidence) {
+          setSnapshotUrl(dataUrl);
+          onSnapshot?.(dataUrl);
+        }
+        return;
+      }
       setSnapshotUrl(dataUrl);
       onSnapshot?.(dataUrl);
       const controller = new AbortController();
       analysisControllerRef.current = controller;
       const timeout = window.setTimeout(() => controller.abort(), 30000);
       try {
-        const resp = await fetch(alprEndpoint, {
+        const resp = await (requestPlateOcr ? requestPlateOcr(dataUrl, controller.signal) : fetch(alprEndpoint, {
           method: "POST",
           headers: { "content-type": "application/json" },
           credentials: "same-origin",
           body: JSON.stringify({ image: dataUrl }),
           signal: controller.signal,
-        });
+        }));
         const data = (await resp.json()) as AlprApiResponse;
         if (!currentAnalysis(frame)) return;
 
@@ -230,7 +248,7 @@ export function LiveCameraScanner({
         }
       }
     },
-    [alprEndpoint, enablePlateOcr, enableQrScan, onQrDetected, onSnapshot, currentAnalysis]
+    [alprEndpoint, requestPlateOcr, rejectQrEvidence, enablePlateOcr, enableQrScan, onQrDetected, onSnapshot, currentAnalysis]
   );
 
   const startCamera = useCallback(

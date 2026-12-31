@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Monitor, QrCode, ShieldAlert, WifiOff, X } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
 import { useGateEvidence } from "../hooks/useGateEvidence";
+import { gatePresentation, type GateWorkspace } from "../types/gate-workspace";
 import { useGateLaneState } from "../hooks/useGateLaneState";
 import type { ExitLaneForm, GateLaneFeedback } from "../types/gate-lane-state";
 import { GateEvidenceDraftPanel, GateEvidenceUploadStatus } from "../components/GateEvidenceDraftPanel";
@@ -30,11 +31,21 @@ export default function PartnerOperationsPage() {
     setOfflineMode,
     markSessionPaidLive,
     confirmVehicleExitedLive,
-    currentUser, selectedLotId, role, backendConnected,
+    currentUser, selectedLotId, role, backendConnected, readGateWorkspace, requestPlateOcrLive, gateWorkspaceRevision, liveCapabilities,
   } = usePartner();
 
   const ownerScope = JSON.stringify([currentUser?.userId ?? "", selectedLotId, role, backendConnected, offlineMode,
     Boolean(currentUser?.grants.some(grant => grant.lotId === selectedLotId && grant.role === role))]);
+  const workspaceKey = JSON.stringify([ownerScope, gateWorkspaceRevision, liveCapabilities?.lotId === selectedLotId ? liveCapabilities.configVersion : null]);
+  const [workspaceResult, setWorkspaceResult] = useState<{ key: string; workspace: GateWorkspace | null } | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!backendConnected || offlineMode || loadState.lots !== "ready" || !currentUser?.userId || !selectedLotId) return;
+    void readGateWorkspace(selectedLotId, role).then(workspace => { if (active) setWorkspaceResult({ key: workspaceKey, workspace }); });
+    return () => { active = false; };
+  }, [workspaceKey, backendConnected, offlineMode, loadState.lots, selectedLotId, role, currentUser?.userId, readGateWorkspace]);
+  const cameraPolicy = gatePresentation(workspaceResult?.key === workspaceKey && loadState.lots === "ready" ? workspaceResult.workspace : null);
+  const [captureChoice, setCaptureChoice] = useState<"QR" | "PHOTO">("QR");
   const lane = useGateLaneState("EXIT", ownerScope, emptyExitForm);
   const { form, pending, feedback, cameraRevision, analysisRevision } = lane.state;
   const { selectedSessionId, plate: exitPlate, qrToken, manualOverride, overrideReason } = form;
@@ -52,6 +63,11 @@ export default function PartnerOperationsPage() {
   const selectedSettleReady = selectedActionable && selectedSession !== null && canSettleSession(selectedSession.id);
   const priorRequestPending = lane.state.retired.some(lock => lock.correlation === selectedSessionId);
   const evidence = useGateEvidence("EXIT",selectedSession?.id??"",exitPlate);
+  const qrAllowed = evidence.authorized && cameraPolicy.qr;
+  const photoAllowed = evidence.authorized && cameraPolicy.photo;
+  const ocrAllowed = evidence.authorized && cameraPolicy.ocr;
+  const photoOnly = !ocrAllowed && photoAllowed && (!qrAllowed || captureChoice === "PHOTO");
+  const scannerAvailable = ocrAllowed || qrAllowed || photoOnly;
   const viewerKey=`${currentUser?.userId??""}|${selectedLotId}|${role}|${evidence.authorized?"online":"blocked"}`;
   const [viewer,setViewer]=useState<{key:string;id:string;plate:string}|null>(null);
   const showViewer=sessionsConfirmed&&evidence.authorized&&viewer?.key===viewerKey;
@@ -261,22 +277,29 @@ export default function PartnerOperationsPage() {
                 </div>
               </div>
 
-              {selectedSettleReady ? <LiveCameraScanner
-                key={`${viewerKey}|${selectedSession.id}`}
-                title="Camera cổng (Quét QR + Đọc biển số OCR)"
-                openButtonLabel="Mở Camera quét QR / Đọc biển số"
-                enableQrScan
-                enablePlateOcr={evidence.authorized}
+              {selectedSettleReady && !ocrAllowed && photoAllowed && qrAllowed && <div className="flex flex-wrap gap-2" role="group" aria-label="Chọn mục đích dùng camera">
+                <button type="button" aria-pressed={!photoOnly} onClick={() => setCaptureChoice("QR")} className="min-h-11 rounded-lg border px-3 text-sm">Quét mã QR</button>
+                <button type="button" aria-pressed={photoOnly} onClick={() => setCaptureChoice("PHOTO")} className="min-h-11 rounded-lg border px-3 text-sm">Chụp ảnh xe</button>
+              </div>}
+              {selectedSettleReady && !scannerAvailable && <p className="rounded-lg bg-surface-bg p-3 text-sm">Chưa xác nhận tính năng camera cho bãi này. Nhập biển số và mã vé trực tiếp.</p>}
+              {selectedSettleReady && scannerAvailable ? <LiveCameraScanner
+                key={`${viewerKey}|${selectedSession.id}|${ocrAllowed ? qrAllowed ? "OCR-QR" : "OCR" : photoOnly ? "PHOTO" : "QR"}`}
+                title={ocrAllowed ? qrAllowed ? "Camera cổng (Quét QR + Đọc biển số OCR)" : "Camera đọc biển số OCR và chụp ảnh xe" : photoOnly ? "Camera chụp ảnh phương tiện" : "Camera quét mã QR"}
+                openButtonLabel={ocrAllowed ? qrAllowed ? "Mở Camera quét QR / Đọc biển số" : "Mở Camera đọc biển số" : photoOnly ? "Mở Camera chụp ảnh xe" : "Mở Camera quét QR"}
+                enableQrScan={qrAllowed && !photoOnly}
+                enablePlateOcr={ocrAllowed}
+                rejectQrEvidence={ocrAllowed || photoOnly}
+                requestPlateOcr={(image, signal) => requestPlateOcrLive({ lotId: selectedLotId, operatorId: currentUser?.userId ?? "", role }, image, signal)}
                 compact
                 onQrDetected={(code) => {
-                  if (canUseScanner(selectedSession.id) && !manualOverride && !selectedSession.exitQrVerified) {
+                  if (qrAllowed && !photoOnly && canUseScanner(selectedSession.id) && !manualOverride && !selectedSession.exitQrVerified) {
                     lane.patchForm({ qrToken: code });
                     setFeedback({ tone: "success", text: "Camera đã đọc được mã QR." });
                   }
                 }}
                 analysisContextKey={`${cameraRevision}|${analysisRevision}|${selectedSettleReady}`}
                 onPlateDetected={(detectedPlate) => {
-                  if (!canUseScanner(selectedSession.id) || !lane.canUseAnalysis(lane.analysisTicket) || !evidence.authorized) return;
+                  if (!canUseScanner(selectedSession.id) || !lane.canUseAnalysis(lane.analysisTicket) || !ocrAllowed) return;
                   const normalize = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
                   if (normalize(detectedPlate) !== normalize(selectedSession.plate)) {
                     setFeedback({ tone: "warning", text: "Gợi ý OCR khác phiên đang chọn. Hãy kiểm tra và chọn phiên phù hợp; ảnh chưa được chuyển sang phiên khác." });
@@ -285,9 +308,9 @@ export default function PartnerOperationsPage() {
                   lane.patchForm({ plate: detectedPlate });
                   setFeedback({ tone: "info", text: "Đã dùng gợi ý OCR cho phiên đang chọn. Hãy kiểm tra biển số và xác nhận ảnh riêng." });
                 }}
-                onSnapshotDiscard={() => { if (canUseScanner(selectedSession.id)) evidence.discardDraft(); }}
+                onSnapshotDiscard={() => { if (canUseScanner(selectedSession.id) && (ocrAllowed || photoOnly)) evidence.discardDraft(); }}
                 onSnapshot={(dataUrl) => {
-                  if (!canUseScanner(selectedSession.id)) return;
+                  if (!canUseScanner(selectedSession.id) || (!ocrAllowed && !photoOnly)) return;
                   void evidence.capture(dataUrl);
                 }}
               /> : null}

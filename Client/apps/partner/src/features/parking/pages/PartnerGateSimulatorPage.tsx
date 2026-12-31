@@ -37,7 +37,7 @@ export default function GateSimulatorPage() {
   const {
     lots, selectedLotId, setSelectedLotId, currentLot, sessions, sessionsConfirmed, canActOnSession, canSettleSession, loadState, reloadSessions,
     offlineMode, setOfflineMode, offlineQueueCount, recordVehicleEntryLive, markSessionPaidLive, confirmVehicleExitedLive,
-    currentUser, role, backendConnected, readGateWorkspace, liveCapabilities, gateWorkspaceRevision, entryAdmission,
+    currentUser, role, backendConnected, readGateWorkspace, requestPlateOcrLive, liveCapabilities, gateWorkspaceRevision, entryAdmission,
   } = usePartner();
 
   // Bind this ephemeral publisher to the current authenticated operator, role and lot.
@@ -201,7 +201,7 @@ export default function GateSimulatorPage() {
   }
 
   function handleCameraQrScanned(code: string) {
-    if (!canUseScanner() || !policy.qr) return;
+    if (!canUseScanner() || !policy.qr || captureMode === "PHOTO") return;
     const trimmed = code.trim();
     if (!trimmed) return;
     if (direction === "ENTRY") {
@@ -294,8 +294,9 @@ export default function GateSimulatorPage() {
       <button type="button" aria-pressed={captureMode === "PHOTO"} className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => setCaptureChoice("PHOTO")}>Chụp ảnh xe</button>
     </div>}
     <p className="text-xs text-text-secondary">Camera điện thoại hoặc trình duyệt là tùy chọn. Nếu không cấp quyền, nhập trực tiếp. Không ghi nhận đã có ảnh nếu chưa chụp và lưu thành công.</p>
-    <LiveCameraScanner key={scannerScopeKey} title={captureMode === "QR" ? "Camera quét mã QR" : captureMode === "PHOTO" ? "Camera chụp ảnh phương tiện" : "Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)"}
-      openButtonLabel={captureMode === "QR" ? "Mở Camera quét QR" : captureMode === "PHOTO" ? "Mở Camera chụp ảnh xe" : "Mở Camera quét QR / Đọc biển số"} enableQrScan={policy.qr && captureMode !== "PHOTO"} enablePlateOcr={policy.ocr && focusedEvidence.authorized} compact
+    <LiveCameraScanner key={scannerScopeKey} title={captureMode === "QR" ? "Camera quét mã QR" : captureMode === "PHOTO" ? "Camera chụp ảnh phương tiện" : policy.qr ? "Camera làn cổng (Quét QR + Đọc biển số OCR + Chụp ảnh)" : "Camera đọc biển số OCR và chụp ảnh xe"}
+      openButtonLabel={captureMode === "QR" ? "Mở Camera quét QR" : captureMode === "PHOTO" ? "Mở Camera chụp ảnh xe" : policy.qr ? "Mở Camera quét QR / Đọc biển số" : "Mở Camera đọc biển số"} enableQrScan={policy.qr && captureMode !== "PHOTO"} enablePlateOcr={policy.ocr && focusedEvidence.authorized} rejectQrEvidence={captureMode !== "QR"} compact
+      requestPlateOcr={(image, signal) => requestPlateOcrLive({ lotId: selectedLotId, operatorId: gateActorId, role }, image, signal)}
       onQrDetected={handleCameraQrScanned}
       analysisContextKey={`${scannerScopeKey}|${focusedLane.state.analysisRevision}`}
       onPlateDetected={(detectedPlate) => {

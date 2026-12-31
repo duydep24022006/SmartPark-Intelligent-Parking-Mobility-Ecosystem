@@ -147,6 +147,7 @@ interface PartnerStateValue {
   gateWorkspaceRevision: string;
   entryAdmission: "allowed" | "denied" | "unknown";
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
+  requestPlateOcrLive: (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal) => Promise<Response>;
   liveResidents: LiveResidentRoom[];
   liveServices: LiveServicePlan[];
   liveStaff: StaffListMember[];
@@ -1106,6 +1107,20 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     }
   }, [gateAdmissionKey]);
 
+  // Use the existing in-memory access token only; no refresh/replay for OCR.
+  // The BFF independently checks the authoritative workspace on every image.
+  const requestPlateOcrLive = useCallback(async (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal): Promise<Response> => {
+    const token = tokenRef.current, key = gateAdmissionKey(scope.lotId, scope.role);
+    const current = () => key !== null && gateAdmissionKey(scope.lotId, scope.role) === key &&
+      tokenRef.current === token && currentUserRef.current?.userId === scope.operatorId &&
+      lotLoadStatusRef.current === "ready" && !offlineModeRef.current && !signal.aborted;
+    const denied = () => new Response(JSON.stringify({ detected: false }), { status: 403, headers: { "content-type": "application/json" } });
+    if (!token || !current()) return denied();
+    const result = await fetch("/api/alpr", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      credentials: "omit", cache: "no-store", body: JSON.stringify({ image, lotId: scope.lotId, role: scope.role }), signal });
+    return current() ? result : denied();
+  }, [gateAdmissionKey]);
+
   // Evidence requests never silently refresh/replay under an identity or lot change.
   const withEvidenceScope = useCallback(async <T,>(scope: EvidenceScope, action: (token: string) => Promise<EvidenceResult<T>>): Promise<EvidenceResult<T>> => {
     const token=tokenRef.current, epoch=sessionEpoch.current, scopeEpoch=lotScopeEpoch.current;
@@ -1463,6 +1478,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadSessions,
       liveCapabilities,
       readGateWorkspace,
+      requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,
       liveResidents,
@@ -1518,6 +1534,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadSessions,
       liveCapabilities,
       readGateWorkspace,
+      requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,
       liveResidents,

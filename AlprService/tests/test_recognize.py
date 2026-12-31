@@ -100,6 +100,113 @@ class RecognizeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["confidence"], 12.0)
 
+    def assert_no_usable_ocr(self, body, *, bbox=True):
+        self.assertFalse(body["detected"])
+        self.assertIsNone(body["plate"])
+        self.assertEqual(body["confidence"], 0.0)
+        if bbox:
+            self.assertEqual(body["bbox"], {"x1": 12, "y1": 18, "x2": 240, "y2": 95})
+            self.assertTrue(body["annotatedImage"].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(len(body["candidates"]), 1)
+            self.assertIsNone(body["candidates"][0]["plate"])
+            self.assertEqual(body["candidates"][0]["confidence"], 0.0)
+
+    def test_malformed_or_non_string_text_is_not_a_plate(self):
+        for raw in ("PARKING12345", "00A1@12345", "OOA1-12345", "00A1_12345",
+                    "００A1-12345", "00A1-123.45 EXTRA", {"invalid": "text"}, None):
+            with self.subTest(raw=raw):
+                service.alpr.responses = [[detection(raw, .99)]]
+                response = self.post(synthetic_image())
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assert_no_usable_ocr(body)
+                self.assertEqual(body["candidates"][0]["detectorConfidence"], 83.0)
+
+    def test_missing_zero_and_invalid_ocr_scores_never_fall_back_to_detector(self):
+        for confidence in (None, [], [None], [.91, None], 0.0, [0.0, 0.0], .00001, True, 10**400,
+                           "0.95", float("nan"), float("inf"), -.1, 1.1, [.9, 1.1],
+                           [[.9]], np.array([.8, float("nan")])):
+            with self.subTest(confidence=confidence):
+                service.alpr.responses = [[detection("00A112345", confidence)]]
+                response = self.post(synthetic_image())
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assert_no_usable_ocr(body)
+                self.assertEqual(body["rawPlate"], "00A112345")
+                self.assertEqual(body["candidates"][0]["detectorConfidence"], 83.0)
+
+    def test_detector_only_candidate_retains_geometry_not_ocr_confidence(self):
+        result = detection("00A112345", .9)
+        result.ocr = None
+        service.alpr.responses = [[result]]
+        response = self.post(synthetic_image())
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assert_no_usable_ocr(body)
+        self.assertEqual(body["rawPlate"], "")
+        self.assertEqual(body["candidates"][0]["detectorConfidence"], 83.0)
+
+    def test_valid_ocr_beats_malformed_high_score_candidate(self):
+        service.alpr.responses = [[detection("UNRELATED1234", .99, detector_confidence=.99),
+                                   detection("00A112345", [.1, .14])]]
+        response = self.post(synthetic_image())
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["detected"])
+        self.assertEqual(body["plate"], "00A1-123.45")
+        self.assertEqual(body["confidence"], 12.0)
+        self.assertEqual(len(body["candidates"]), 2)
+        self.assertIsNone(body["candidates"][1]["plate"])
+
+    def test_two_usable_plates_rank_by_ocr_not_detector_score(self):
+        service.alpr.responses = [[detection("00A112345", .6, detector_confidence=.99),
+                                   detection("00B212345", .9, detector_confidence=.2, box=(20, 22, 220, 90))]]
+        response = self.post(synthetic_image())
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["detected"])
+        self.assertEqual(body["plate"], "00B2-123.45")
+        self.assertEqual(body["confidence"], 90.0)
+        self.assertEqual(body["bbox"], {"x1": 20, "y1": 22, "x2": 220, "y2": 90})
+        self.assertEqual([c["plate"] for c in body["candidates"]], ["00B2-123.45", "00A1-123.45"])
+        self.assertEqual([c["detectorConfidence"] for c in body["candidates"]], [20.0, 99.0])
+
+    def test_valid_numeric_array_and_explicit_supported_format(self):
+        for raw, expected in (("00A-123.45", "00A-123.45"), ("00A1\n123.45", "00A1-123.45"),
+                              ("00B 1234", "00B-1234"), ("00AB-123.45", "00AB-123.45")):
+            with self.subTest(raw=raw):
+                service.alpr.responses = [[detection(raw, np.array([.8, .9]))]]
+                response = self.post(synthetic_image())
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assertTrue(body["detected"])
+                self.assertEqual(body["plate"], expected)
+                self.assertEqual(body["confidence"], 85.0)
+
+    def test_invalid_detector_geometry_cannot_offer_a_plate(self):
+        missing = detection("00A112345", .95)
+        missing.detection = None
+        malformed = detection("00A112345", .95, box=(float("nan"), 18, 240, 95))
+        for result in (missing, malformed):
+            with self.subTest(result=result):
+                service.alpr.responses = [[result]]
+                response = self.post(synthetic_image())
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assert_no_usable_ocr(body, bbox=False)
+                self.assertIsNone(body["bbox"])
+                self.assertEqual(body["candidates"], [])
+
+    def test_invalid_detector_score_retains_geometry_but_no_plate(self):
+        for confidence in (None, True, -1, float("nan"), 1.5, 10**400):
+            with self.subTest(confidence=confidence):
+                service.alpr.responses = [[detection("00A112345", .95, detector_confidence=confidence)]]
+                response = self.post(synthetic_image())
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assert_no_usable_ocr(body)
+                self.assertEqual(body["candidates"][0]["detectorConfidence"], 0.0)
+
     def test_no_detection_preserves_manual_fallback(self):
         response = self.post(synthetic_image())
         self.assertEqual(response.status_code, 200)

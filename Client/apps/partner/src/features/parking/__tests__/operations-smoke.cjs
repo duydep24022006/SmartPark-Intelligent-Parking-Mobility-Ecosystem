@@ -39,6 +39,7 @@ let data=[];let http=200;
 if(p.includes('/auth/'))data={accessToken:'synthetic-test-only',fullName:'Nhân viên thử',userId:'synthetic-user',smartId:'SP-TEST',roles:[{role:'OWNER',lotId:lot},{role:'OWNER',lotId:otherLot}]};
 else if(p.endsWith('/partner/lots')||p.endsWith('/public/lots')) data=[{id:lot,name:'Bãi thử nghiệm',address:'Địa chỉ mẫu',capacity:50,present:10,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'},{id:otherLot,name:'Bãi thử thứ hai',address:'Địa chỉ mẫu',capacity:50,present:0,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'}];
 else if(p.endsWith('/sessions'))data=p.includes(otherLot)?[]:sessions.filter(s=>s.id!==hiddenId);
+else if(p.endsWith('/workspace'))data={lotId:p.split('/').at(-2),operatingMode:'AUTOMATED',configVersion:1,actorRoles:['OWNER'],enabledCapabilities:['MANUAL_ENTRY','QR_SCAN','PHOTO_CAPTURE','ALPR'],allowedActions:['GATE_MANUAL_ENTRY','GATE_MANUAL_EXIT','GATE_QR_SCAN']};
 else if(p.endsWith('/capabilities'))data={capabilities:[],configVersion:1};
 else if(p.endsWith('/finance')||p.endsWith('/devices'))data={};
 else if(method==='POST'&&(/\/(pay|exit)$/).test(p)){const target=sessions.find(s=>p.includes('/'+s.id+'/'));mutations.push({path:p,body:request.postDataJSON()});if(target){if(p.endsWith('/pay')){
@@ -70,6 +71,7 @@ await page.getByRole('button',{name:/Tất cả/}).click();
 const active=page.locator('[data-session-row]:visible').filter({hasText:'29A-123.45'});await active.getByRole('button',{name:/Xử lý ra cổng/}).click();
 const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(mutations.length,0);assert.equal(await dialog.evaluate(e=>e.scrollWidth-e.clientWidth),0);assert.equal(await dialog.evaluate(()=>document.activeElement?.id),'exit-details-title');
 await dialog.getByPlaceholder(/SmartPark Go/).fill('SYNTH-QR');
+await dialog.getByRole('button',{name:'Mở Camera quét QR / Đọc biển số'}).waitFor();
 // Start a synthetic uploaded-image recognition before pay; release its result while pay is pending.
 await dialog.locator('input[type=file]').setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64')});
 await awaitSignal(alprStarted,'ALPR request');
