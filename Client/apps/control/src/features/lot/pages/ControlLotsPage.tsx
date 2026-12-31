@@ -2,6 +2,7 @@
 
 // SRS Traceability: S21-S24, S49, S50, V31-01, BE-04 (Parking Lots, Lot Capability Governance & System Sessions)
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertBanner,
@@ -50,18 +51,32 @@ export default function ControlLotsAndSessionsPage() {
     role,
     backendConnected,
     liveLots,
+    lotListStatus,
+    lotListRevision,
     liveSessions,
     refreshControlData,
     governanceSessionRevision,
   } = useControlRole();
-  const [lots, setLots] = useState<ParkingLotItem[]>([]);
-  const [selectedLotId, setSelectedLotId] = useState<string>("");
+  const searchParams = useSearchParams();
+  const requestedValues = searchParams.getAll("configureLot");
+  const hasLotHandoff = requestedValues.length > 0;
+  const requestKey = hasLotHandoff ? JSON.stringify(requestedValues) : "";
+  const requestedId = requestedValues.length === 1 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedValues[0]!)
+    ? requestedValues[0]!.toLowerCase() : "";
+  const selectionKey = JSON.stringify([requestKey, role, governanceSessionRevision]);
+  const [lotChoice, setLotChoice] = useState<{ key: string; id: string } | null>(null);
 
   const [filterState, setFilterState] = useState<string>("ALL");
   const [plateQuery, setPlateQuery] = useState("");
-  const [panel, setPanel] = useState<WorkspacePanel>("sessions");
+  const [panelChoice, setPanelChoice] = useState<{ key: string; panel: WorkspacePanel } | null>(null);
+  const panel = panelChoice?.key === requestKey ? panelChoice.panel : hasLotHandoff ? "governance" : "sessions";
+  function setPanel(next: WorkspacePanel) { setPanelChoice({ key: requestKey, panel: next }); }
+  // A new handoff always targets its own lot; don't revive an old manual choice
+  // on back/forward navigation to a previously visited query.
+  useEffect(() => {
+    setPanelChoice(previous => previous?.key === requestKey ? previous : null);
+  }, [requestKey]);
   const [refreshing, setRefreshing] = useState(false);
-  const [governanceRefreshRevision, setGovernanceRefreshRevision] = useState(0);
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   async function handleRefresh() {
@@ -69,7 +84,6 @@ export default function ControlLotsAndSessionsPage() {
     setRefreshFailed(false);
     try {
       await refreshControlData();
-      if (panel === "governance") setGovernanceRefreshRevision(revision => revision + 1);
     } catch {
       setRefreshFailed(true);
     } finally {
@@ -77,30 +91,30 @@ export default function ControlLotsAndSessionsPage() {
     }
   }
 
+  const lots = useMemo<ParkingLotItem[]>(() => backendConnected && lotListStatus === "ready" ? liveLots.map(l => ({
+    id: l.id,
+    name: l.name,
+    partnerName: l.partnerName,
+    lotType: l.lotType,
+    operatingMode: l.operatingMode === "SEMI_AUTOMATED" ? "SEMI_AUTO" : l.operatingMode,
+    indoor: l.environment === "INDOOR",
+    snapshot: { capacity: l.capacity, present: l.present, held: l.held },
+    status: l.status === "ACTIVE" ? "ONLINE" : "DEGRADED",
+  })) : [], [backendConnected, lotListStatus, liveLots]);
+  // Pin the initial normal selection, so a refreshed list losing that lot cannot
+  // silently switch the active editor to whichever lot happens to be first.
   useEffect(() => {
-    if (!backendConnected || liveLots.length === 0) {
-      setLots([]);
-      setSelectedLotId("");
-      return;
-    }
-    const mappedLots: ParkingLotItem[] = liveLots.map((l) => ({
-      id: l.id,
-      name: l.name,
-      partnerName: l.partnerName,
-      lotType: l.lotType,
-      operatingMode: l.operatingMode === "SEMI_AUTOMATED" ? "SEMI_AUTO" : l.operatingMode,
-      indoor: l.environment === "INDOOR",
-      snapshot: { capacity: l.capacity, present: l.present, held: l.held },
-      status: l.status === "ACTIVE" ? "ONLINE" : "DEGRADED",
-    }));
-    setLots(mappedLots);
-    setSelectedLotId((prev) => (prev && mappedLots.some((m) => m.id === prev) ? prev : mappedLots[0]!.id));
-  }, [backendConnected, liveLots]);
-
-  const selectedLot = backendConnected && liveLots.length > 0
-    ? lots.find((l) => l.id === selectedLotId) ?? lots[0] ?? null
-    : null;
-  function handleSelectLot(lotId: string) { setSelectedLotId(lotId); }
+    setLotChoice(previous => previous?.key === selectionKey ? previous :
+      !hasLotHandoff && lots.length ? { key: selectionKey, id: lots[0]!.id } : null);
+  }, [selectionKey, hasLotHandoff, lots]);
+  const chosen = lotChoice?.key === selectionKey ? lotChoice : null;
+  const wantedId = chosen?.id ?? (hasLotHandoff ? requestedId : "");
+  const matching = lots.filter(lot => lot.id === wantedId);
+  const selectedLot = matching.length === 1 ? matching[0]! : hasLotHandoff || chosen ? null : lots[0] ?? null;
+  const selectedLotId = selectedLot?.id ?? "";
+  function handleSelectLot(lotId: string) {
+    if (lots.filter(lot => lot.id === lotId).length === 1) setLotChoice({ key: selectionKey, id: lotId });
+  }
 
   const effectiveSessions = (backendConnected ? liveSessions : []).map((s) => {
     const pricing = controlSessionPricing(s);
@@ -186,6 +200,11 @@ export default function ControlLotsAndSessionsPage() {
         </button>
       </div>
       {refreshFailed ? <AlertBanner tone="warning">Không thể tải lại dữ liệu. Hãy thử lại.</AlertBanner> : null}
+      {lotListStatus === "loading" ? <AlertBanner tone="info">Đang tải danh sách bãi xe…</AlertBanner> : null}
+      {lotListStatus === "empty" ? <AlertBanner tone="info">Danh sách bãi xe đã xác nhận và đang trống.</AlertBanner> : null}
+      {lotListStatus === "error" || lotListStatus === "forbidden" ? <AlertBanner tone="warning">
+        {lotListStatus === "forbidden" ? "Chưa xác nhận quyền xem danh sách bãi xe. Hãy kiểm tra phiên đăng nhập và tải lại dữ liệu." : "Không thể xác nhận danh sách bãi xe. Phản hồi không hợp lệ hoặc tải thất bại; hãy tải lại dữ liệu."}
+      </AlertBanner> : null}
       <p className="text-xs text-text-secondary">Dữ liệu đã tải gần nhất; chưa xác nhận cập nhật trực tiếp.</p>
       {panel === "sessions" ? (
       <section className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface p-3 sm:p-5">
@@ -355,8 +374,14 @@ export default function ControlLotsAndSessionsPage() {
 
         </>
       ) : (
-      <ControlLotGovernancePanel key={JSON.stringify([selectedLot?.id, role, governanceSessionRevision, governanceRefreshRevision])}
+      <>
+      {(hasLotHandoff || chosen) && !selectedLot ? <AlertBanner tone="warning">
+        <p>{hasLotHandoff ? "Chưa xác nhận bãi được yêu cầu từ liên kết." : "Chưa xác nhận bãi đã chọn."} Không tự chọn bãi khác. Hãy tải lại dữ liệu hoặc chọn đúng bãi trong danh sách.</p>
+        <button type="button" onClick={() => setPanel("network")} className="mt-2 min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-xs font-semibold text-primary-navy">Mở danh sách bãi xe</button>
+      </AlertBanner> : null}
+      <ControlLotGovernancePanel key={JSON.stringify([selectedLot?.id, role, governanceSessionRevision, lotListRevision])}
         lots={lots} lotId={selectedLot?.id ?? ""} onSelectLot={handleSelectLot} />
+      </>
       )}
     </ControlShell>
   );

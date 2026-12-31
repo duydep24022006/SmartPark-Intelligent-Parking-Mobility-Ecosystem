@@ -35,6 +35,7 @@ import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identi
 import type { AuditLogItem } from "@/lib/mock-data";
 import type { ControlSystemSession } from "@/features/lot/types/control-system-session";
 import { parseGovernance, confirmedGovernanceReceipt, validGovernanceUpdate, governanceFlags, type GovernanceRead, type GovernanceSnapshot, type GovernanceUpdate } from "@/features/lot/types/control-lot-governance";
+import { parseControlLotList, type ControlLotListStatus } from "@/features/lot/types/control-lot-list";
 
 type GovernanceRequest = { lotId: string; token: string; epoch: number; role: PlatformRole };
 const EMPTY_GOVERNANCE_READ: GovernanceRead = { lotId: "", status: "idle", snapshot: null };
@@ -50,6 +51,8 @@ interface RoleContextValue {
   setRole: (role: PlatformRole) => void;
   backendConnected: boolean;
   liveLots: LiveLotSummary[];
+  lotListStatus: ControlLotListStatus;
+  lotListRevision: number;
   liveSessions: ControlSystemSession[];
   livePostpaid: LivePostpaidAccount[];
   liveCustomers: LiveCustomerSummary[];
@@ -256,6 +259,14 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const authTransition = useRef(false);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
+  const [lotListStatus, setLotListStatus] = useState<ControlLotListStatus>("idle");
+  const [lotListRevision, setLotListRevision] = useState(0);
+  const lotListGeneration = useRef(0);
+  const clearControlLots = useCallback(() => {
+    lotListGeneration.current++;
+    setLiveLots([]);
+    setLotListStatus("idle");
+  }, []);
   const governanceRequest = useRef<GovernanceRequest | null>(null);
   const governanceProof = useRef<{ request: GovernanceRequest; snapshot: GovernanceSnapshot } | null>(null);
   const governanceMutations = useRef(new Set<string>());
@@ -286,12 +297,12 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
 
   const clearProtected = useCallback(() => {
     clearLotGovernance();
-    setLiveLots([]); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
+    clearControlLots(); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
     setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
     setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
     monitoringGeneration.current++; setLiveMonitoring(null); setMonitoringState("idle");
     setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
-  }, [clearLotGovernance]);
+  }, [clearLotGovernance, clearControlLots]);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
       roleRef.current = nextRole;
@@ -334,6 +345,22 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     await readMonitoring(token, current, generation);
   }, [beginMonitoring, readMonitoring]);
 
+  const readControlLots = useCallback(async (token: string, activeRole: PlatformRole) => {
+    if (!token || authTransition.current || tokenRef.current !== token || roleRef.current !== activeRole) return;
+    const epoch = sessionEpoch.current, generation = ++lotListGeneration.current;
+    const current = () => !authTransition.current && tokenRef.current === token && sessionEpoch.current === epoch &&
+      roleRef.current === activeRole && lotListGeneration.current === generation;
+    setLiveLots([]);
+    setLotListStatus("loading");
+    clearLotGovernance();
+    const response = await smartParkFetch<unknown>("/api/v1/super-admin/lots", { token });
+    if (!current()) return;
+    const rows = response.ok ? parseControlLotList(response.data) : null;
+    setLiveLots(rows ?? []);
+    setLotListStatus(rows ? rows.length ? "ready" : "empty" : response.status === 401 || response.status === 403 ? "forbidden" : "error");
+    setLotListRevision(revision => revision + 1);
+  }, [clearLotGovernance]);
+
   const loadWithToken = useCallback(async (token: string, activeRole: PlatformRole) => {
     const generation = ++loadGeneration.current;
     const epoch = sessionEpoch.current;
@@ -342,15 +369,14 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     const monitoringRequest = beginMonitoring();
     // Wave 1 (max 4 concurrent requests): critical Shell global search, Partner/Lot badges, and Overview KPIs.
     // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
-    const [lotsRes, sessRes, partnerRes, custRes] = await Promise.all([
-      smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }),
+    const [, sessRes, partnerRes, custRes] = await Promise.all([
+      readControlLots(token, activeRole),
       smartParkFetch<ControlSystemSession[]>("/api/v1/super-admin/sessions", { token }),
       smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }),
       smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }),
     ]);
 
     if (!current()) return;
-    if (current() && lotsRes.ok && lotsRes.data) setLiveLots(lotsRes.data);
     if (current() && sessRes.ok && sessRes.data) setLiveSessions(sessRes.data);
     if (current() && partnerRes.ok && partnerRes.data) setLivePartners(partnerRes.data);
     if (current() && custRes.ok && custRes.data) setLiveCustomers(custRes.data);
@@ -428,16 +454,17 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       ],
       3
     );
-  }, [beginMonitoring, readMonitoring]);
+  }, [beginMonitoring, readMonitoring, readControlLots]);
 
   const saveToken = useCallback((token: string | null) => {
     if (tokenRef.current !== token) {
       clearLotGovernance();
+      clearControlLots();
       setGovernanceSessionRevision(revision => revision + 1);
     }
     tokenRef.current = token;
     if (!token) { loadGeneration.current++; clearProtected(); }
-  }, [clearProtected, clearLotGovernance]);
+  }, [clearProtected, clearLotGovernance, clearControlLots]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
@@ -453,7 +480,9 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         const refreshedRole = refreshRes.data.roles?.[0]?.role;
         if (!refreshedRole || refreshedRole === activeRole) {
           setBackendConnected(true);
+          const changedToken = tokenRef.current !== refreshRes.data.accessToken;
           saveToken(refreshRes.data.accessToken);
+          if (changedToken) void readControlLots(refreshRes.data.accessToken, activeRole);
           return refreshRes.data.accessToken;
         }
       }
@@ -466,7 +495,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       return null;
     },
-    [saveToken, onOtpLoginRoute]
+    [saveToken, onOtpLoginRoute, readControlLots]
   );
 
   const authedFetch = useCallback(
@@ -588,9 +617,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       ];
       if (domain === "lots" || domain === "partners") {
         tasks.push(
-          smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }).then((r) => {
-            if (r.ok && r.data) setLiveLots(r.data);
-          }),
+          readControlLots(token, roleRef.current),
           smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }).then((r) => {
             if (r.ok && r.data) setLivePartners(r.data);
           })
@@ -666,7 +693,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       await Promise.all(tasks);
     },
-    [role, refreshOrReauthenticate, refreshMonitoring]
+    [role, refreshOrReauthenticate, refreshMonitoring, readControlLots]
   );
 
   const loginWithCredentials = useCallback(
@@ -1194,6 +1221,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       setRole,
       backendConnected,
       liveLots,
+      lotListStatus,
+      lotListRevision,
       liveSessions,
       livePostpaid,
       liveCustomers,
@@ -1249,6 +1278,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       role,
       backendConnected,
       liveLots,
+      lotListStatus,
+      lotListRevision,
       liveSessions,
       livePostpaid,
       liveCustomers,
