@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
+import { readSessionFee } from "@/features/parking/lib/session-pricing";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,14 +35,15 @@ function GoReceiptContent() {
   const params = useSearchParams();
   const ids = params.getAll("sessionId");
   const ref = ids.length === 1 && SESSION_ID.test(ids[0] ?? "") ? ids[0] : undefined;
-  const { backendConnected, userSmartId, sessionHistory, refreshExtrasLive } = useGo();
+  const { backendConnected, userSmartId, sessionHistory, sessionPricingFreshness, refreshExtrasLive } = useGo();
   // A loaded dashboard identity is evidence of a received snapshot, not a
   // fresh read. Never use activeSession, balance deltas, local storage or
   // another reference as a substitute for this session's exact identity.
   const hasDashboard = backendConnected && Boolean(userSmartId && userSmartId !== "—");
   const matches = hasDashboard && ref ? sessionHistory.filter((row) => row.id === ref) : [];
   const session = matches.length === 1 ? matches[0] : undefined;
-  const canDisplay = session?.status === "PAID" || session?.status === "COMPLETED";
+  const fee = readSessionFee(session?.totalFee, session?.pricingStatus);
+  const canDisplay = (session?.status === "PAID" || session?.status === "COMPLETED") && fee.kind !== "pending";
   const unavailable = !ref
     ? "Mã phiên không hợp lệ hoặc còn thiếu."
     : !hasDashboard
@@ -50,7 +52,9 @@ function GoReceiptContent() {
         ? "Không xác định được một phiên duy nhất trong dữ liệu đã tải."
         : !session
           ? "Không tìm thấy mã phiên trong dữ liệu đã tải của tài khoản."
-          : "Chưa xác nhận biên nhận cho trạng thái phiên này.";
+          : fee.kind === "pending"
+            ? "Chưa tính phí. Chưa xác nhận biên nhận cho phiên này."
+            : "Chưa xác nhận biên nhận cho trạng thái phiên này.";
   const [refreshing, setRefreshing] = useState(false);
 
   async function handleRefresh() {
@@ -70,6 +74,9 @@ function GoReceiptContent() {
           Dữ liệu đã tải gần nhất của tài khoản (tối đa 20 phiên), chưa xác nhận cập nhật trực tiếp.
         </p>
       )}
+      {hasDashboard && sessionPricingFreshness !== "ready" && (
+        <p role="status" className="text-body-sm text-warning-text">Dữ liệu cũ, chưa xác nhận cập nhật. Chỉ tham khảo.</p>
+      )}
       {session && canDisplay ? (
         <section aria-label="Thông tin phiên gửi xe" className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border-default bg-surface p-4">
           <StatusBadge tone={session.status === "PAID" ? "warning" : "neutral"}>
@@ -86,7 +93,7 @@ function GoReceiptContent() {
             <ReceiptField label="Thời điểm thanh toán đã ghi nhận" value={displayTime(session.paidAt)} />
             <ReceiptField label="Thời điểm ra cổng" value={displayTime(session.exitAt)} />
             <ReceiptField label="Phí phiên ghi nhận" mono value={
-              Number.isSafeInteger(session.totalFee) && session.totalFee >= 0 ? formatVnd(session.totalFee) : "Chưa xác nhận"
+              fee.kind === "known" ? formatVnd(fee.amount) : fee.label
             } />
           </dl>
           <p className="text-body-sm text-text-secondary">

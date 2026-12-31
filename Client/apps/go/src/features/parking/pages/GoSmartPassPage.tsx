@@ -8,6 +8,7 @@ import { Copy, RefreshCw, Sparkles, UserCheck, WifiOff } from "lucide-react";
 import { StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
+import { readSessionFee } from "@/features/parking/lib/session-pricing";
 
 const LiveCameraScanner = dynamic(
   () => import("@smartpark/ui").then((mod) => mod.LiveCameraScanner),
@@ -246,6 +247,7 @@ export default function GoSmartPassPage() {
     userFullName,
     userSmartId,
     sessionPaid,
+    sessionPricingFreshness,
     activeSession,
     sessionHistory,
     vehicles,
@@ -254,22 +256,24 @@ export default function GoSmartPassPage() {
     issueSmartPassQrLive,
   } = useGo();
 
-  // The provider has no dashboard-specific loading/error/freshness field.
   // A connection alone does not prove that dashboard data has arrived.
   const hasDashboard = backendConnected && Boolean(userSmartId && userSmartId !== "—");
   const displayedSession = hasDashboard ? activeSession : null;
   const hasException = hasDashboard && !displayedSession && sessionHistory.some((s) => s.status === "EXCEPTION");
-  const paid = Boolean(displayedSession && sessionPaid);
+  const displayedFee = readSessionFee(displayedSession?.fee, displayedSession?.pricingStatus, sessionPricingFreshness);
+  const paid = Boolean(displayedSession && sessionPaid && displayedFee.kind === "known");
   const awaitingPayment = displayedSession?.status === "AWAITING_PAYMENT";
   const journeyStatus = !hasDashboard
     ? "Chưa xác nhận phiên gửi"
     : !displayedSession
       ? hasException ? "Có phiên ngoại lệ trong dữ liệu đã tải" : "Không có phiên gửi đang hoạt động trong dữ liệu đã tải"
-      : paid
-        ? "Đã thanh toán • Chờ ra cổng"
-        : awaitingPayment
-          ? "Chờ thanh toán"
-          : "Đang gửi xe";
+      : displayedFee.kind !== "known"
+        ? displayedFee.label
+        : paid
+          ? "Đã thanh toán • Chờ ra cổng"
+          : awaitingPayment
+            ? "Chờ thanh toán"
+            : "Đang gửi xe";
   const displayedVehicle = displayedSession ?? (hasDashboard ? vehicles[0] : undefined);
   const primaryPlate = displayedVehicle?.plate ?? "Chưa có thông tin xe";
   const primaryType =
@@ -314,12 +318,18 @@ export default function GoSmartPassPage() {
         </div>
         {hasDashboard ? (
           <div className="flex flex-wrap gap-2">
-            <Link
-              href={displayedSession ? "/payment" : hasException ? "/profile?tab=SUPPORT" : "/discover"}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-action-blue px-4 font-label text-label-md text-on-action-blue"
-            >
-              {displayedSession ? (paid ? "Biên nhận" : "Thanh toán") : hasException ? "Xem hỗ trợ" : "Tìm bãi"}
-            </Link>
+            {displayedSession && displayedFee.kind !== "known" ? (
+              <span role="status" className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border-default px-4 font-label text-label-sm text-text-secondary">
+                {displayedFee.kind === "pending" ? "Chờ tính phí" : "Chưa xác nhận phí"}
+              </span>
+            ) : (
+              <Link
+                href={displayedSession ? (paid ? `/receipt?sessionId=${encodeURIComponent(displayedSession.id)}` : "/payment") : hasException ? "/profile?tab=SUPPORT" : "/discover"}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-action-blue px-4 font-label text-label-md text-on-action-blue"
+              >
+                {displayedSession ? (paid ? "Biên nhận" : "Thanh toán") : hasException ? "Xem hỗ trợ" : "Tìm bãi"}
+              </Link>
+            )}
             <Link
               href="/booking"
               className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-border-strong px-3 font-label text-label-sm text-text-main"
@@ -356,10 +366,10 @@ export default function GoSmartPassPage() {
             </p>
           </div>
           {displayedSession ? (
-            <div className="shrink-0 text-right">
+            <div className="min-w-0 text-right">
               <span className="block text-xs text-text-secondary">Phí đã ghi nhận</span>
-              <span className="whitespace-nowrap font-mono text-mono-lg tabular-nums text-action-blue">
-                {formatVnd(displayedSession.fee)}
+              <span className="break-words font-mono text-mono-lg tabular-nums text-action-blue">
+                {displayedFee.kind === "known" ? formatVnd(displayedFee.amount) : displayedFee.label}
               </span>
             </div>
           ) : null}
@@ -400,13 +410,19 @@ export default function GoSmartPassPage() {
       {/* Session Journey History — SRS U11/U29 */}
       <section id="journey-history" className="scroll-mt-4 flex flex-col gap-2.5 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-card-title">Lịch sử hành trình gửi xe{hasDashboard ? ` (${sessionHistory.length} đã tải)` : ""}</h2>
+        {hasDashboard && sessionPricingFreshness !== "ready" && (
+          <p role="status" className="text-body-sm text-text-secondary">Dữ liệu cũ, chưa xác nhận cập nhật. Chỉ tham khảo.</p>
+        )}
         {!hasDashboard ? (
           <p className="text-body-sm text-text-secondary">Chưa nhận được dữ liệu lịch sử.</p>
         ) : sessionHistory.length === 0 ? (
           <p className="text-body-sm text-text-secondary">Chưa có lịch sử trong dữ liệu đã tải.</p>
         ) : (
           <div className="flex flex-col gap-2">
-            {sessionHistory.slice(0, 8).map((s) => (
+            {sessionHistory.slice(0, 8).map((s) => {
+              const fee = readSessionFee(s.totalFee, s.pricingStatus);
+              const inconsistentPaid = fee.kind === "pending" && (s.status === "PAID" || s.status === "COMPLETED");
+              return (
               <div key={s.id} className="flex items-start justify-between gap-2 rounded-lg bg-surface-bg p-3 text-xs">
                 <div>
                   <div className="font-semibold text-primary-navy">{s.lotName}</div>
@@ -418,14 +434,14 @@ export default function GoSmartPassPage() {
                 <div className="flex flex-col items-end gap-1">
                   <StatusBadge
                     tone={
-                      s.status === "COMPLETED" || s.status === "PAID"
+                      inconsistentPaid ? "warning" : s.status === "COMPLETED" || s.status === "PAID"
                         ? "success"
                         : s.status === "ACTIVE"
                           ? "info"
                           : "neutral"
                     }
                   >
-                    {s.status === "COMPLETED"
+                    {inconsistentPaid ? "Chưa xác nhận" : s.status === "COMPLETED"
                       ? "Hoàn tất"
                       : s.status === "PAID"
                         ? "Đã trả"
@@ -433,10 +449,11 @@ export default function GoSmartPassPage() {
                           ? "Đang gửi"
                           : s.status}
                   </StatusBadge>
-                  <span className="font-mono font-semibold text-text-main">{formatVnd(s.totalFee)}</span>
+                  <span className="font-mono font-semibold text-text-main">{fee.kind === "known" ? formatVnd(fee.amount) : fee.label}</span>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

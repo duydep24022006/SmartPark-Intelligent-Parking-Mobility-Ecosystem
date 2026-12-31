@@ -7,7 +7,6 @@ import {
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
-  type LiveGoDashboard,
   type LiveGoLoyaltyOverview,
   type LiveGoNotification,
   type LiveGoPassesOverview,
@@ -20,6 +19,7 @@ import {
 import { PUBLIC_GO_AUTH_ROUTES, type OtpChallenge, type EmailOtpStatus } from "@/features/identity/api/email-otp";
 import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/lib/topup-order";
 import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
+import { readSessionFee, type GoDashboard as LiveGoDashboard, type GoPricingStatus, type SessionPricingFreshness } from "@/features/parking/lib/session-pricing";
 
 interface GoTransaction {
   id: string;
@@ -36,7 +36,8 @@ export interface GoActiveSession {
   plate: string;
   vehicleType: string;
   entryTime: string;
-  fee: number;
+  fee: number | null;
+  pricingStatus?: GoPricingStatus;
   status: string;
 }
 
@@ -63,6 +64,7 @@ interface GoStateValue {
   autoPay: boolean;
   toggleAutoPayLive: (enabled: boolean) => Promise<{ ok: boolean; message: string }>;
   sessionPaid: boolean;
+  sessionPricingFreshness: SessionPricingFreshness;
   activeSessionId: string | null;
   activeSession: GoActiveSession | null;
   sessionHistory: LiveGoDashboard["sessions"];
@@ -174,6 +176,14 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [creditSummary, setCreditSummary] = useState<GoCreditSummary>(DEFAULT_CREDIT);
   const [autoPay, setAutoPay] = useState(false);
   const [sessionPaid, setSessionPaid] = useState(false);
+  const [sessionPricingFreshness, setSessionPricingFreshnessState] = useState<SessionPricingFreshness>("idle");
+  const sessionPricingFreshnessRef = useRef<SessionPricingFreshness>("idle");
+  const sessionPricingSnapshotRef = useRef<GoActiveSession | null>(null);
+  const dashboardResponseGeneration = useRef(new WeakMap<object, number>());
+  const setSessionPricingFreshness = useCallback((freshness: SessionPricingFreshness) => {
+    sessionPricingFreshnessRef.current = freshness;
+    setSessionPricingFreshnessState(freshness);
+  }, []);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<GoActiveSession | null>(null);
   const [sessionHistory, setSessionHistory] = useState<LiveGoDashboard["sessions"]>([]);
@@ -201,18 +211,21 @@ export function GoProvider({ children }: { children: ReactNode }) {
 
   const saveToken = useCallback((token: string | null) => {
     if (!token) {
+      setSessionPricingFreshness("idle");
+      sessionPricingSnapshotRef.current = null;
       setLoyaltyOverview(null);
       setLoyaltyStatus("idle");
       setNotifications([]);
       setNotificationsStatus("idle");
     } else if (tokenRef.current && tokenRef.current !== token) {
       // Old-token responses are ignored by refreshGoLive. Do not leave cancelled loads spinning.
+      if (sessionPricingFreshnessRef.current === "loading") setSessionPricingFreshness("error");
       setLoyaltyStatus((status) => status === "loading" ? "error" : status);
       setNotificationsStatus((status) => status === "loading" ? "error" : status);
     }
     tokenRef.current = token;
     setAccessToken(token);
-  }, []);
+  }, [setSessionPricingFreshness]);
 
   const applyDashboard = useCallback((data: LiveGoDashboard) => {
     emailOtpScopeRef.current = data.smartId;
@@ -232,48 +245,57 @@ export function GoProvider({ children }: { children: ReactNode }) {
     });
     setVehicles(data.vehicles);
     setReservations(data.reservations ?? []);
-    setSessionHistory(data.sessions ?? []);
+    // A mutation started before a newer dashboard refresh cannot overwrite its pricing snapshot.
+    const responseGeneration = dashboardResponseGeneration.current.get(data);
+    if (responseGeneration === undefined || responseGeneration === refreshGeneration.current) {
+      setSessionHistory(data.sessions ?? []);
 
-    const openSession = data.sessions.find(
-      (s) => s.status === "ACTIVE" || s.status === "AWAITING_PAYMENT" || s.status === "PAID"
-    );
-    if (openSession) {
-      const mappedActive: GoActiveSession = {
-        id: openSession.id,
-        shortCode: openSession.id.slice(0, 8).toUpperCase(),
-        lotName: openSession.lotName,
-        plate: openSession.plate,
-        vehicleType: openSession.vehicleType,
-        entryTime: formatShortVnTime(openSession.entryAt),
-        fee: openSession.totalFee,
-        status: openSession.status,
-      };
-      setActiveSessionId(openSession.id);
-      setActiveSession(mappedActive);
-      setSessionPaid(openSession.status === "PAID");
-      setParkingNote(openSession.parkingNote ?? "");
-      try {
-        window.localStorage.setItem(
-          "smartpark_go_offline_snapshot",
-          JSON.stringify({
-            userSmartId: data.smartId,
-            activeSession: mappedActive,
-            sessionPaid: openSession.status === "PAID",
-            savedAt: new Date().toISOString(),
-          })
-        );
-      } catch {
-        // Ignore storage quota errors
-      }
-    } else {
-      setActiveSessionId(null);
-      setActiveSession(null);
-      setSessionPaid(false);
-      setParkingNote("");
-      try {
-        window.localStorage.removeItem("smartpark_go_offline_snapshot");
-      } catch {
-        // Ignore storage errors
+      const openSession = data.sessions.find(
+        (s) => s.status === "ACTIVE" || s.status === "AWAITING_PAYMENT" || s.status === "PAID"
+      );
+      if (openSession) {
+        const fee = readSessionFee(openSession.totalFee, openSession.pricingStatus);
+        const paid = openSession.status === "PAID" && fee.kind === "known";
+        const mappedActive: GoActiveSession = {
+          id: openSession.id,
+          shortCode: openSession.id.slice(0, 8).toUpperCase(),
+          lotName: openSession.lotName,
+          plate: openSession.plate,
+          vehicleType: openSession.vehicleType,
+          entryTime: formatShortVnTime(openSession.entryAt),
+          fee: fee.amount,
+          pricingStatus: openSession.pricingStatus,
+          status: openSession.status,
+        };
+        setActiveSessionId(openSession.id);
+        sessionPricingSnapshotRef.current = mappedActive;
+        setActiveSession(mappedActive);
+        setSessionPaid(paid);
+        setParkingNote(openSession.parkingNote ?? "");
+        try {
+          window.localStorage.setItem(
+            "smartpark_go_offline_snapshot",
+            JSON.stringify({
+              userSmartId: data.smartId,
+              activeSession: mappedActive,
+              sessionPaid: paid,
+              savedAt: new Date().toISOString(),
+            })
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      } else {
+        setActiveSessionId(null);
+        sessionPricingSnapshotRef.current = null;
+        setActiveSession(null);
+        setSessionPaid(false);
+        setParkingNote("");
+        try {
+          window.localStorage.removeItem("smartpark_go_offline_snapshot");
+        } catch {
+          // Ignore storage errors
+        }
       }
     }
     setTransactions(
@@ -326,9 +348,11 @@ export function GoProvider({ children }: { children: ReactNode }) {
         idempotencyKey?: string | null;
         body?: unknown;
         retryUnauthorized?: boolean;
+        beforeRequest?: () => boolean;
       } = {}
     ): Promise<ApiResult<T>> => {
       const epoch = sessionEpoch.current;
+      const generation = refreshGeneration.current;
       const current = () => !authTransition.current && sessionEpoch.current === epoch;
       const stale = (): ApiResult<T> => ({ ok: false, status: 401, errorMessage: "Phiên làm việc đã thay đổi." });
       if (!current()) return stale();
@@ -344,14 +368,20 @@ export function GoProvider({ children }: { children: ReactNode }) {
           errorMessage: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại SmartPark Go.",
         };
       }
+      const pricingChanged = (): ApiResult<T> => ({ ok: false, status: 409, errorMessage: "Chưa xác nhận phí. Chưa thể thanh toán." });
+      if (options.beforeRequest && !options.beforeRequest()) return pricingChanged();
       let res = await smartParkFetch<T>(path, { ...options, token });
       if (!current()) return stale();
       if (!res.ok && res.status === 401 && options.retryUnauthorized !== false) {
         const fresh = await refreshOrReauthenticate();
         if (!current()) return stale();
         if (fresh) {
+          if (options.beforeRequest && !options.beforeRequest()) return pricingChanged();
           res = await smartParkFetch<T>(path, { ...options, token: fresh });
         }
+      }
+      if (current() && res.ok && res.data && typeof res.data === "object" && "sessions" in res.data) {
+        dashboardResponseGeneration.current.set(res.data, generation);
       }
       return current() ? res : stale();
     },
@@ -386,6 +416,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       const epoch = sessionEpoch.current;
       const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token && generation === refreshGeneration.current;
       if (token && current()) {
+        setSessionPricingFreshness("loading");
         // Hide prior results while fetching so other consumers do not mistake stale data for current data.
         setNotifications([]);
         setNotificationsStatus("loading");
@@ -404,7 +435,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
       if (token) {
         wave1.push(
           smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }).then((dashRes) => {
-            if (current() && dashRes.ok && dashRes.data) applyDashboard(dashRes.data);
+            if (!current()) return;
+            if (dashRes.ok && dashRes.data && Array.isArray(dashRes.data.sessions)) {
+              applyDashboard(dashRes.data);
+              setSessionPricingFreshness("ready");
+            } else {
+              setSessionPricingFreshness("error");
+            }
           }),
           smartParkFetch<LiveGoNotification[]>("/api/v1/me/notifications", { token }).then((notifRes) => {
             if (!current()) return;
@@ -464,7 +501,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [applyDashboard, applyPublicLotsResult]
+    [applyDashboard, applyPublicLotsResult, setSessionPricingFreshness]
   );
 
   useEffect(() => {
@@ -625,9 +662,13 @@ export function GoProvider({ children }: { children: ReactNode }) {
   }
 
   async function payCurrentSession(usePostpaid = false): Promise<{ ok: boolean; message: string }> {
-    if (!activeSessionId) {
+    if (!activeSessionId || !activeSession || activeSession.id !== activeSessionId) {
       return { ok: false, message: "Hiện chưa có phiên gửi xe đang hoạt động để thanh toán." };
     }
+    const latest = sessionPricingSnapshotRef.current;
+    if (latest !== activeSession) return { ok: false, message: "Phiên gửi xe đã thay đổi. Vui lòng kiểm tra lại." };
+    const fee = readSessionFee(activeSession.fee, activeSession.pricingStatus, sessionPricingFreshnessRef.current);
+    if (fee.kind !== "known") return { ok: false, message: `${fee.label}. Chưa thể thanh toán.` };
     if (sessionPaid) {
       return { ok: true, message: "Phiên gửi xe đã được thanh toán trước đó." };
     }
@@ -635,6 +676,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
     const res = await authedFetch<LiveGoDashboard>(`/api/v1/me/sessions/${activeSessionId}/pay${query}`, {
       method: "POST",
       idempotencyKey: `go-pay-${activeSessionId}-${usePostpaid ? "pp" : "wl"}-${Date.now()}`,
+      beforeRequest: () => sessionPricingFreshnessRef.current === "ready" && sessionPricingSnapshotRef.current === activeSession,
     });
     if (!res.ok || !res.data) {
       return { ok: false, message: res.errorMessage ?? "Thanh toán phiên gửi xe thất bại." };
@@ -892,6 +934,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       autoPay,
       toggleAutoPayLive,
       sessionPaid,
+      sessionPricingFreshness,
       activeSessionId,
       activeSession,
       sessionHistory,
@@ -950,6 +993,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       creditSummary,
       autoPay,
       sessionPaid,
+      sessionPricingFreshness,
       activeSessionId,
       activeSession,
       sessionHistory,

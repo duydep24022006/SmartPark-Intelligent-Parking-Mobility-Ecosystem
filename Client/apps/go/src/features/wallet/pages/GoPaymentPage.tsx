@@ -6,25 +6,33 @@ import { useState } from "react";
 import { AlertBanner, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
+import { readSessionFee } from "@/features/parking/lib/session-pricing";
 
 export default function GoPaymentPage() {
-  const { mainBalance, bonusBalance, creditSummary, sessionPaid, activeSession, payCurrentSession } = useGo();
+  const { mainBalance, bonusBalance, creditSummary, sessionPaid, sessionPricingFreshness, activeSession, payCurrentSession } = useGo();
   const [usePostpaid, setUsePostpaid] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
-  const feeAmount = activeSession?.fee ?? 0;
-  const postpaidAvailable =
+  const fee = readSessionFee(activeSession?.fee, activeSession?.pricingStatus, sessionPricingFreshness);
+  const canPay = Boolean(activeSession && fee.kind === "known" && !sessionPaid);
+  const postpaidAvailable = fee.kind === "known" &&
     creditSummary.creditEnabled &&
     creditSummary.creditStatus === "ACTIVE" &&
-    creditSummary.creditLimit - creditSummary.creditUsed >= feeAmount;
+    creditSummary.creditLimit - creditSummary.creditUsed >= fee.amount;
+  const selectedPostpaid = usePostpaid && postpaidAvailable;
 
   async function handlePay() {
     if (!activeSession) {
       setFeedback({ ok: false, message: "Hiện chưa có phiên gửi xe đang hoạt động để thanh toán." });
       return;
     }
+    if (fee.kind !== "known") {
+      setFeedback({ ok: false, message: `${fee.label}. Chưa thể thanh toán.` });
+      return;
+    }
+    if (!canPay) return;
     setSubmitting(true);
-    const res = await payCurrentSession(usePostpaid);
+    const res = await payCurrentSession(selectedPostpaid);
     setSubmitting(false);
     setFeedback(res);
   }
@@ -64,12 +72,12 @@ export default function GoPaymentPage() {
         <div className="flex justify-between border-t border-border-default pt-3 text-body-md">
           <span className="font-semibold">Tổng tiền thanh toán</span>
           <strong className="font-mono text-mono-lg tabular-nums text-action-blue">
-            {formatVnd(feeAmount)}
+            {fee.kind === "known" ? formatVnd(fee.amount) : activeSession ? fee.label : "Chưa có phiên gửi xe"}
           </strong>
         </div>
       </section>
 
-      {!sessionPaid ? (
+      {canPay ? (
         <section className="flex flex-col gap-2 rounded-xl border border-border-default bg-surface p-4 text-body-sm">
           <div className="font-semibold text-primary-navy">Nguồn tiền thanh toán</div>
           <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border-strong p-3">
@@ -77,7 +85,7 @@ export default function GoPaymentPage() {
               <input
                 type="radio"
                 name="paySource"
-                checked={!usePostpaid}
+                checked={!selectedPostpaid}
                 onChange={() => setUsePostpaid(false)}
               />
               <div>
@@ -100,7 +108,7 @@ export default function GoPaymentPage() {
                 type="radio"
                 name="paySource"
                 disabled={!postpaidAvailable}
-                checked={usePostpaid}
+                checked={selectedPostpaid}
                 onChange={() => setUsePostpaid(true)}
               />
               <div>
@@ -114,31 +122,39 @@ export default function GoPaymentPage() {
         </section>
       ) : null}
 
-      <AlertBanner tone="info">
-        Thanh toán thành công không đồng nghĩa xe đã ra khỏi bãi. Vui lòng đưa mã SmartPass tại cổng
-        ra để hoàn tất phiên gửi.
-      </AlertBanner>
+      {activeSession && fee.kind !== "known" ? (
+        <AlertBanner tone="info">{fee.label}. Chưa thể chọn nguồn tiền hoặc thanh toán. Vui lòng cập nhật lại khi có phí được xác nhận.</AlertBanner>
+      ) : (
+        <AlertBanner tone="info">
+          Thanh toán thành công không đồng nghĩa xe đã ra khỏi bãi. Vui lòng đưa mã SmartPass tại cổng
+          ra để hoàn tất phiên gửi.
+        </AlertBanner>
+      )}
 
-      {sessionPaid ? (
+      {sessionPaid && fee.kind === "known" ? (
         <Link
           href="/smartpass"
           className="flex min-h-[52px] items-center justify-center rounded-xl bg-brand-yellow font-title text-card-title text-on-brand-yellow"
         >
           Mở SmartPass để qua cổng ra
         </Link>
-      ) : (
+      ) : canPay && fee.kind === "known" ? (
         <button
           type="button"
-          disabled={!activeSession || submitting}
+          disabled={submitting}
           onClick={() => void handlePay()}
           className="min-h-[52px] rounded-xl bg-action-blue font-title text-card-title text-on-action-blue disabled:cursor-not-allowed disabled:opacity-50"
         >
           {submitting
             ? "Đang xử lý thanh toán..."
-            : usePostpaid
-              ? `Thanh toán ${formatVnd(feeAmount)} bằng Ví trả sau`
-              : `Thanh toán ${formatVnd(feeAmount)} bằng Ví SmartPark`}
+            : selectedPostpaid
+              ? `Thanh toán ${formatVnd(fee.amount)} bằng Ví trả sau`
+              : `Thanh toán ${formatVnd(fee.amount)} bằng Ví SmartPark`}
         </button>
+      ) : (
+        <p role="status" className="rounded-xl border border-border-default bg-surface p-3 text-center text-sm text-text-secondary">
+          {activeSession ? "Chưa thể thanh toán" : "Chưa có phiên gửi xe để thanh toán"}
+        </p>
       )}
     </GoShell>
   );
