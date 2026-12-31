@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { PartnerProvider } from "@/providers/PartnerContext";
 import "./globals.css";
+import { partnerOtpEnabled } from "@/features/identity/partner-otp-config";
 
 export const metadata: Metadata = {
   title: "SmartPark Partner — Quản trị Bãi xe",
@@ -20,7 +21,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body>
-        <PartnerProvider>{children}</PartnerProvider>
+        <PartnerProvider privilegedOtpEnabled={partnerOtpEnabled()}>{children}</PartnerProvider>
       </body>
     </html>
   );

@@ -9,6 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const emailOtpEnabled = process.env.SMARTPARK_CONTROL_EMAIL_OTP_UI_ENABLED === "true" &&
+    process.env.SMARTPARK_STAGING_PRIVILEGED_EMAIL_OTP_ENABLED === "true" &&
+    process.env.SMARTPARK_STAGING_GATE_ENABLED === "true";
   return (
     <html lang="vi">
       <head>
@@ -20,7 +23,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body>
-        <RoleProvider>{children}</RoleProvider>
+        <RoleProvider emailOtpEnabled={emailOtpEnabled}>{children}</RoleProvider>
       </body>
     </html>
   );

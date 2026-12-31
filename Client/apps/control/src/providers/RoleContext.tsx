@@ -32,6 +32,7 @@ import {
   type LiveTopupDenominationConfig,
   type PlatformRole,
 } from "@smartpark/ui";
+import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
 import type { AuditLogItem } from "@/lib/mock-data";
 
 const IS_DEV = process.env.NODE_ENV === "development";
@@ -78,6 +79,7 @@ interface RoleContextValue {
     password: string;
     totpCode: string;
   }) => Promise<{ ok: boolean; role?: PlatformRole; message: string }>;
+  loginWithEmailOtp: (payload: ControlOtpLogin, signal: AbortSignal) => Promise<{ ok: boolean; role?: PlatformRole; message: string }>;
   createPartnerLotLive: (payload: {
     lotName: string;
     address: string;
@@ -224,7 +226,9 @@ function mapAuditRow(row: LiveAuditLog, idx: number): AuditLogItem {
   };
 }
 
-export function RoleProvider({ children }: { children: ReactNode }) {
+export function RoleProvider({ children, emailOtpEnabled = false }: { children: ReactNode; emailOtpEnabled?: boolean }) {
+  const onOtpLoginRoute = useCallback(() => emailOtpEnabled && typeof window !== "undefined" &&
+    (window.location.pathname === "/login" || window.location.pathname === "/login/verify"), [emailOtpEnabled]);
   const [role, setRoleState] = useState<PlatformRole>("SYS_ADMIN");
   const roleRef = useRef<PlatformRole>("SYS_ADMIN");
   const loadGeneration = useRef(0);
@@ -369,7 +373,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
-      if (authTransition.current) return null;
+      if (authTransition.current || onOtpLoginRoute()) return null;
       const epoch = sessionEpoch.current;
       // 1. Try silent refresh via HttpOnly cookie first
       const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
@@ -387,7 +391,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       }
 
       // 2. Fallback to dev control session for the active role if refresh cookie expired/revoked
-      if (!IS_DEV || !DEV_CONTROL_ACCOUNTS) {
+      if (emailOtpEnabled || !IS_DEV || !DEV_CONTROL_ACCOUNTS) {
         setBackendConnected(false);
         saveToken(null);
         if (typeof window !== "undefined" && window.location.pathname !== "/login") {
@@ -416,7 +420,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       saveToken(null);
       return null;
     },
-    [saveToken]
+    [saveToken, onOtpLoginRoute, emailOtpEnabled]
   );
 
   const authedFetch = useCallback(
@@ -464,7 +468,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         await loadWithToken(tokenRef.current, role);
         return;
       }
-      if (!IS_DEV || !DEV_CONTROL_ACCOUNTS) {
+      if (onOtpLoginRoute()) return;
+      if (emailOtpEnabled || !IS_DEV || !DEV_CONTROL_ACCOUNTS) {
         const refreshRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/refresh", {
           method: "POST",
           body: { deviceLabel: "SmartPark Control Web" },
@@ -519,7 +524,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(keepAlive);
     };
-  }, [role, loadWithToken, saveToken, refreshOrReauthenticate, setRole]);
+  }, [role, loadWithToken, saveToken, refreshOrReauthenticate, setRole, onOtpLoginRoute, emailOtpEnabled]);
 
   const refreshControlData = useCallback(async () => {
     let token = tokenRef.current;
@@ -689,6 +694,32 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     },
     [role, saveToken, loadWithToken, setRole]
   );
+
+  const loginWithEmailOtp = useCallback(async (payload: ControlOtpLogin, signal: AbortSignal) => {
+    const stale = { ok: false as const, message: "Phiên làm việc đã thay đổi." };
+    if (!emailOtpEnabled || signal.aborted) return stale;
+    const epoch = ++sessionEpoch.current;
+    authTransition.current = true;
+    setBackendConnected(false);
+    saveToken(null);
+    const result = await completeControlEmailOtp(payload, signal);
+    if (signal.aborted || sessionEpoch.current !== epoch) {
+      if (sessionEpoch.current === epoch) authTransition.current = false;
+      return stale;
+    }
+    authTransition.current = false;
+    if (!result.ok) return result;
+    setBackendConnected(true);
+    saveToken(result.token);
+    if (result.role !== role) {
+      manualLoginRef.current = true;
+      setRole(result.role);
+    }
+    // Adopting the session is allowed only after verified 200 and a Control role.
+    // Data load uses the existing generation/epoch guards.
+    void loadWithToken(result.token, result.role);
+    return { ok: true as const, role: result.role, message: "Đăng nhập thành công." };
+  }, [emailOtpEnabled, role, saveToken, loadWithToken, setRole]);
 
   function appendAuditLog(screenCode: string, action: string, target: string) {
     const now = new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -1115,6 +1146,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       appendAuditLog,
       refreshControlData,
       loginWithCredentials,
+      loginWithEmailOtp,
       createPartnerLotLive,
       fetchPartnerKycLive,
       reviewPartnerKycLive,
@@ -1161,6 +1193,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       auditLogs,
       refreshControlData,
       loginWithCredentials,
+      loginWithEmailOtp,
     ]
   );
 

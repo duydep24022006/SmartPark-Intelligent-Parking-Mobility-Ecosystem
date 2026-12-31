@@ -98,7 +98,11 @@ public class SecurityConfig {
                             "/api/v1/auth/go/email-otp/request",
                             "/api/v1/auth/go/email-otp/register",
                             "/api/v1/auth/go/email-otp/reset-password",
-                            "/api/v1/auth/go/email-otp/login").permitAll();
+                            "/api/v1/auth/go/email-otp/login",
+                            "/api/v1/auth/control/email-otp/request",
+                            "/api/v1/auth/control/email-otp/login",
+                            "/api/v1/auth/partner/email-otp/request",
+                            "/api/v1/auth/partner/email-otp/login").permitAll();
                     auth.requestMatchers(org.springframework.http.HttpMethod.GET,
                             "/api/v1/auth/go/email-otp/registration-policy").permitAll();
                     if (swaggerAllowed) {

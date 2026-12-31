@@ -1,3 +1,3 @@
-import ControlLoginPage from "@/features/identity/pages/ControlLoginPage";
+import ControlEmailOtpLoginPage from "@/features/identity/pages/ControlEmailOtpLoginPage";
 
-export default ControlLoginPage;
+export default ControlEmailOtpLoginPage;

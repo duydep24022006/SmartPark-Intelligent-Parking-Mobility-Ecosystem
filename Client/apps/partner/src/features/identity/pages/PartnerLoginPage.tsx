@@ -1,11 +1,14 @@
 "use client";
 
 // SRS Traceability: A00 (Partner Auth & Facility Select — Strict Per-Lot Tenant Isolation)
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
+
+import { usePartnerOtpFlow, makePendingPartnerOtp } from "../PartnerOtpFlow";
+import { requestPartnerOtp, partnerOtpError } from "../partner-otp-api";
 
 const IS_DEV = process.env.NODE_ENV === "development";
 
@@ -26,8 +29,13 @@ const DEMO_LOT_ACCOUNTS = IS_DEV
 export default function PartnerLoginPage() {
   const router = useRouter();
   const { loginWithCredentials } = usePartner();
-  const [identifier, setIdentifier] = useState(IS_DEV ? (DEMO_LOT_ACCOUNTS[0]?.email ?? "") : "");
-  const [password, setPassword] = useState(IS_DEV ? "SmartPark@2026" : "");
+  const {enabled, setPending} = usePartnerOtpFlow();
+  const [legacy, setLegacy] = useState(false);
+  const otpMode = enabled && !legacy;
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => { setPending(null); return () => controller.current?.abort(); }, [setPending]);
+  const [identifier, setIdentifier] = useState(IS_DEV && !enabled ? (DEMO_LOT_ACCOUNTS[0]?.email ?? "") : "");
+  const [password, setPassword] = useState(IS_DEV && !enabled ? "SmartPark@2026" : "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,6 +51,18 @@ export default function PartnerLoginPage() {
     }
     setError(null);
     setSubmitting(true);
+    if (otpMode) {
+      const email = identifier.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+        setSubmitting(false); setError("Vui lòng nhập địa chỉ email hợp lệ."); return;
+      }
+      const request = new AbortController(); controller.current = request;
+      const result = await requestPartnerOtp(email, password, request.signal);
+      if (request.signal.aborted) return;
+      setSubmitting(false);
+      if (!result.ok || !result.data) { setError(partnerOtpError(result.status, "request")); return; }
+      setPending(makePendingPartnerOtp(email, password, result.data)); setPassword(""); router.push("/login/verify"); return;
+    }
     const res = await loginWithCredentials({ identifier: identifier.trim(), password });
     setSubmitting(false);
     if (!res.ok) {
@@ -70,8 +90,9 @@ export default function PartnerLoginPage() {
 
         {error ? <AlertBanner tone="error">{error}</AlertBanner> : null}
 
+        {enabled ? <div className="flex flex-col gap-2"><p className="text-sm text-text-secondary">{otpMode ? "Đăng nhập bảo mật · Bước 1/2: Nhập email và mật khẩu" : "Chế độ tài khoản demo chưa cấu hình OTP; tài khoản bắt buộc OTP không thể dùng chế độ này."}</p><button type="button" disabled={submitting} className="text-left text-sm text-primary-navy underline" onClick={() => { setLegacy(!legacy); setIdentifier(""); setPassword(""); setError(null); }}>{otpMode ? "Tài khoản demo chưa cấu hình OTP" : "Sử dụng email và OTP"}</button></div> : null}
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-          {IS_DEV && DEMO_LOT_ACCOUNTS.length > 0 ? (
+          {IS_DEV && !enabled && DEMO_LOT_ACCOUNTS.length > 0 ? (
             <label className="flex flex-col gap-2">
               <span className="font-label text-label-md">Chọn nhanh tài khoản theo bãi (Dev)</span>
               <select
@@ -91,9 +112,9 @@ export default function PartnerLoginPage() {
             </label>
           ) : null}
           <label className="flex flex-col gap-2">
-            <span className="font-label text-label-md">Email / Số điện thoại</span>
+            <span className="font-label text-label-md">{otpMode ? "Email" : "Email / Số điện thoại"}</span>
             <input
-              type="text"
+              type={otpMode ? "email" : "text"} autoComplete="username" disabled={submitting}
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
               className="min-h-[48px] rounded-md border border-border-strong px-4 text-body-md"
@@ -102,7 +123,7 @@ export default function PartnerLoginPage() {
           <label className="flex flex-col gap-2">
             <span className="font-label text-label-md">Mật khẩu</span>
             <input
-              type="password"
+              type="password" autoComplete="current-password" disabled={submitting}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Nhập mật khẩu"
@@ -115,7 +136,7 @@ export default function PartnerLoginPage() {
             className="flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-primary-navy px-5 font-label text-label-lg text-white hover:bg-primary-navy-hover disabled:opacity-60"
           >
             <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            <span>{submitting ? "Đang xác thực..." : "Đăng nhập Partner"}</span>
+            <span>{submitting ? "Đang xác thực..." : otpMode ? "Tiếp tục xác thực email" : "Đăng nhập Partner"}</span>
           </button>
         </form>
 

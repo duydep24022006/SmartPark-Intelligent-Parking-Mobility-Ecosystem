@@ -50,6 +50,7 @@ public class AuthService {
     private final Clock clock;
     private final boolean sandboxStaticTwoFaAllowed;
     private final TotpService totpService;
+    private StagingPrivilegedEmailOtpPolicy stagingEmailPolicy;
 
     public AuthService(UserRepository userRepository,
                        UserRoleRepository userRoleRepository,
@@ -97,13 +98,19 @@ public class AuthService {
         this.totpService = totpService != null ? totpService : new TotpService("");
     }
 
+    @Autowired
+    void setStagingEmailPolicy(StagingPrivilegedEmailOtpPolicy policy) {
+        this.stagingEmailPolicy=policy;
+    }
     public record LoginResult(AuthDtos.AuthTokenResponse response, String rawRefreshToken) {
     }
 
     @Transactional(noRollbackFor = ApiException.class)
     public LoginResult login(AuthDtos.LoginRequest request) {
         Instant now = clock.instant();
-        UserEntity user = (request.portal() == PortalType.GO
+        // While staging email mode is active, serialize legacy privileged password attempts too.
+        // Otherwise a stale password-failure save could overwrite an OTP lockout.
+        UserEntity user = (request.portal() == PortalType.GO || (stagingEmailPolicy!=null && stagingEmailPolicy.enabled())
                 ? userRepository.findGoByIdentifierForUpdate(request.identifier().trim())
                 : userRepository.findByIdentifier(request.identifier().trim()))
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS, "Thông tin đăng nhập không chính xác"));
@@ -133,6 +140,11 @@ public class AuthService {
             throw new ApiException(ErrorCode.FORBIDDEN, "Tài khoản không có quyền truy cập cổng " + request.portal().name());
         }
 
+        // Only explicit staging account mappings switch methods. Match immutable user ID
+        // regardless of login identifier/email drift, so phone/SmartID cannot bypass it.
+        if (stagingEmailPolicy!=null && stagingEmailPolicy.requiresEmail(user.getId(),request.portal())) {
+            throw new ApiException(ErrorCode.TWO_FA_REQUIRED,"Tài khoản staging yêu cầu mã OTP qua email");
+        }
         // SRS FR-M1-06 / BE-03: Control portal requires 2FA; invalid TOTP attempts count toward 5-attempt lockout.
         // Production enforces dynamic RFC 6238 TOTP (AES-256-GCM encrypted secret + +-30s skew + replay guard).
         // Legacy static BCrypt 2FA hashes are strictly restricted to non-production dev/test sandboxes.
@@ -287,6 +299,33 @@ public class AuthService {
                 deviceLabel == null || deviceLabel.isBlank() ? "GO-Web" : deviceLabel.trim(), now);
     }
 
+    // Only the unforgeable package-local proof from atomic email challenge
+    // consumption can mint this explicitly approved staging portal session.
+    LoginResult issueStagingPrivilegedEmailSession(StagingPrivilegedEmailOtpService.VerifiedPrivilege proof,String deviceLabel) {
+        if(proof==null || stagingEmailPolicy==null || !stagingEmailPolicy.enabled()
+                || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        Instant now=clock.instant();
+        var user=userRepository.findById(proof.userId())
+                .filter(u->"ACTIVE".equals(u.getStatus())&&!u.isTemporarilyLocked(now))
+                .orElseThrow(()->new ApiException(ErrorCode.INVALID_CREDENTIALS));
+        String email;
+        try{email=EmailOtpService.normalizedEmail(user.getEmail());}
+        catch(IllegalArgumentException e){throw new ApiException(ErrorCode.INVALID_CREDENTIALS);}
+        var approved=stagingEmailPolicy.approved(proof.portal(),email);
+        var grants=loadPortalGrants(user.getId(),proof.portal());
+        if(approved==null || !approved.userId().equals(user.getId()) || !email.equals(proof.email())
+                || grants.isEmpty() || !proof.matches(user.getPasswordHash(),grants))throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        user.resetFailedLogins();userRepository.save(user);
+        UUID family=UUID.randomUUID();
+        var result=createSessionAndIssueTokens(user,proof.portal(),grants,family,
+                deviceLabel==null||deviceLabel.isBlank()?proof.portal().name()+"-Web":deviceLabel.trim(),now);
+        // Separate immutable provenance for explicit staging cutover/session revocation.
+        auditService.record(user.getId(),null,"STAGING_EMAIL_OTP_LOGIN","AUTH_SESSION_FAMILY",family,
+                null,Map.of("portal",proof.portal().name()),"Staging password and email challenge verified");
+        return result;
+    }
     private LoginResult createSessionAndIssueTokens(UserEntity user,
                                                     PortalType portal,
                                                     List<SmartParkPrincipal.RoleGrant> grants,

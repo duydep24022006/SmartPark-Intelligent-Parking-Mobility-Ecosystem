@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 @Service
 public final class EmailOtpService {
     public enum Purpose {
-        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT;
+        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT, CONTROL_LOGIN, PARTNER_LOGIN;
         String stored() { return "EMAIL_" + name(); }
     }
     public enum IssueStatus { ACCEPTED, RATE_LIMITED, UNAVAILABLE }
@@ -158,6 +158,14 @@ public final class EmailOtpService {
 
     <T> java.util.Optional<T> consumeAndApply(UUID challengeId, String email, Purpose purpose,
                                             UUID userId, String code, String context, java.util.function.Supplier<T> action) {
+        return consumeAndApply(challengeId,email,purpose,userId,code,context,action,()->{});
+    }
+
+    // Privileged staging login may account for a wrong code under the same challenge
+    // transaction; existing Go callers retain their original behavior.
+    <T> java.util.Optional<T> consumeAndApply(UUID challengeId,String email,Purpose purpose,UUID userId,
+                                            String code,String context,java.util.function.Supplier<T> action,
+                                            Runnable onWrongCode) {
         if (!enabled || challengeId == null) return java.util.Optional.empty();
         String destination = normalizedEmail(email);
         validateSubject(purpose, userId);
@@ -187,6 +195,7 @@ public final class EmailOtpService {
                     UPDATE otp_codes SET attempts = attempts + 1,
                     used_at = CASE WHEN attempts + 1 >= ? THEN ? ELSE used_at END WHERE id = ?
                     """, MAX_ATTEMPTS, Timestamp.from(now), challengeId);
+            onWrongCode.run();
             return java.util.Optional.empty();
         });
     }

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { partnerOtpEnabled, configuredPartnerOtpOrigins } from "@/features/identity/partner-otp-config";
+import { isPartnerOtpAuthResponse } from "@/features/identity/partner-otp-api";
 
 const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
 const REFRESH_COOKIE_NAME = "sp_refresh_partner";
@@ -66,6 +68,27 @@ async function proxyRequest(
   }
 
   const cleanRelPath = path.join("/");
+  const otpNamespace = /(?:^|\/)email-otp(?:\/|$)/i.test(cleanRelPath);
+  const otpRequest = cleanRelPath === "api/v1/auth/partner/email-otp/request";
+  const otpLogin = cleanRelPath === "api/v1/auth/partner/email-otp/login";
+  const emailOtp = otpRequest || otpLogin;
+  const otpJson = (body: unknown, status: number) => NextResponse.json(body, {status, headers: {"Cache-Control": "no-store"}});
+  if (otpNamespace && !emailOtp) return otpJson({code: "FORBIDDEN"}, 403);
+  let otpOrigin: string | null = null;
+  let otpSite: string | null = null;
+  if (emailOtp) {
+    if (request.method !== "POST") return otpJson({code: "METHOD_NOT_ALLOWED"}, 405);
+    if (request.nextUrl.search) return otpJson({code: "VALIDATION_ERROR"}, 400);
+    if (!partnerOtpEnabled()) return otpJson({code: "OTP_UNAVAILABLE"}, 503);
+    const configured = configuredPartnerOtpOrigins();
+    if (!configured) return otpJson({code: "OTP_UNAVAILABLE"}, 503);
+    const host = request.headers.get("host");
+    otpOrigin = request.headers.get("origin");
+    otpSite = request.headers.get("sec-fetch-site");
+    if (!otpOrigin || !configured.some(origin => origin.host.toLowerCase() === host?.toLowerCase() && origin.origin === otpOrigin) ||
+        (otpSite !== null && otpSite !== "same-origin")) return otpJson({code: "FORBIDDEN"}, 403);
+    if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return otpJson({code: "UNSUPPORTED_MEDIA_TYPE"}, 415);
+  }
   if (!isAllowedPath(cleanRelPath)) {
     return NextResponse.json(
       { code: "FORBIDDEN", message: "Đường dẫn API không thuộc phạm vi cổng đối tác" },
@@ -78,7 +101,7 @@ async function proxyRequest(
   const binaryUpload = Boolean(evidenceRoute?.[1]);
   const binaryContent = Boolean(evidenceRoute?.[2]);
   const json = (body: unknown, init: ResponseInit) => {
-    if(!evidence)return NextResponse.json(body,init);
+    if(!evidence && !emailOtp)return NextResponse.json(body,init);
     const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
     return NextResponse.json(body,{...init,headers});
   };
@@ -128,7 +151,12 @@ async function proxyRequest(
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
   }
-  const rawCookie = request.headers.get("cookie");
+  if (emailOtp) {
+    forwardHeaders.delete("authorization");
+    if (otpOrigin) forwardHeaders.set("Origin", otpOrigin);
+    if (otpSite) forwardHeaders.set("Sec-Fetch-Site", otpSite);
+  }
+  const rawCookie = emailOtp ? null : request.headers.get("cookie");
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|;\s*)sp_refresh_partner=([^;]+)/);
     if (match) {
@@ -158,11 +186,11 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled || evidence ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || evidence || emailOtp ? { redirect: "error" as const } : {}),
     });
 
     const resHeaders = new Headers();
-    if(evidence)resHeaders.set("Cache-Control","no-store");
+    if(evidence || emailOtp)resHeaders.set("Cache-Control","no-store");
     let responseBody: string | ArrayBuffer;
     if(binaryContent && upstream.ok){
       const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -171,7 +199,7 @@ async function proxyRequest(
       const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
       if(!bytes || !bytes.byteLength)return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
       responseBody=bytes;
-    } else if(evidence){
+    } else if(evidence || emailOtp){
       const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
       if(!bytes)return json({code:"EVIDENCE_RESPONSE_TOO_LARGE"},{status:502});
       responseBody=new TextDecoder().decode(bytes);
@@ -183,9 +211,23 @@ async function proxyRequest(
     const reqId = upstream.headers.get("x-request-id");
     if (reqId) resHeaders.set("X-Request-Id", reqId);
 
+    if (emailOtp) {
+      if (!upstream.ok) return otpJson({code: "OTP_REJECTED"}, upstream.status);
+      try {
+        const data = JSON.parse(responseBody as string);
+        if (otpRequest) {
+          if (upstream.status !== 202 || data.status !== "ACCEPTED" ||
+              typeof data.challengeId !== "string" || !new RegExp("^" + UUID_SEGMENT + "$").test(data.challengeId) ||
+              data.expiresInSeconds !== 300 || data.retryAfterSeconds !== 60) return otpJson({code: "OTP_UNAVAILABLE"}, 502);
+          return otpJson({status: data.status, challengeId: data.challengeId,
+            expiresInSeconds: data.expiresInSeconds, retryAfterSeconds: data.retryAfterSeconds}, 202);
+        }
+        if (upstream.status !== 200 || !isPartnerOtpAuthResponse(data)) return otpJson({code: "OTP_UNAVAILABLE"}, 502);
+      } catch { return otpJson({code: "OTP_UNAVAILABLE"}, 502); }
+    }
     const setCookies = upstream.headers.getSetCookie();
     for (const cookieStr of setCookies) {
-      resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
+      if (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
     }
 
     return new NextResponse(responseBody, { status: upstream.status, headers: resHeaders });

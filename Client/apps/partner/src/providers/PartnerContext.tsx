@@ -23,6 +23,7 @@ import {
   type PartnerRole,
   type SessionLifecycleState,
 } from "@smartpark/ui";
+import { verifyPartnerOtp, partnerOtpError } from "@/features/identity/partner-otp-api";
 import { evidenceFailure, listGateEvidence, readGateEvidence, uploadGateEvidence, type EvidenceDirection, type EvidenceMeta, type EvidenceResult, type EvidenceScope } from "@/features/parking/api/gate-evidence";
 
 export interface PartnerLot {
@@ -155,6 +156,7 @@ interface PartnerStateValue {
   loginWithCredentials: (payload: {
     identifier: string;
     password: string;
+    otp?: { challengeId: string; code: string; signal: AbortSignal };
   }) => Promise<{ ok: boolean; role?: PartnerRole; message: string }>;
   logoutPartner: () => Promise<void>;
   recordVehicleEntry: (plate: string, vehicleType: string) => { ok: boolean; message: string };
@@ -244,7 +246,7 @@ const EMPTY_LOT: PartnerLot = {
 
 const PartnerContext = createContext<PartnerStateValue | null>(null);
 
-export function PartnerProvider({ children }: { children: ReactNode }) {
+export function PartnerProvider({ children, privilegedOtpEnabled = false }: { children: ReactNode; privilegedOtpEnabled?: boolean }) {
   const [role, setRoleState] = useState<PartnerRole>("OWNER");
   const [currentUser, setCurrentUserState] = useState<PartnerUserInfo | null>(null);
   const currentUserRef = useRef<PartnerUserInfo | null>(null);
@@ -601,11 +603,11 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
 
       // 2. First-visit dev convenience fallback if no session cookie exists yet
       if (loggedOutRef.current) return;
-      if (!IS_DEV || !DEV_PARTNER_ACCOUNTS) {
+      if (privilegedOtpEnabled || !IS_DEV || !DEV_PARTNER_ACCOUNTS) {
         setBackendConnected(false);
         saveToken(null);
     lastLoadedLotKeyRef.current = "";
-        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+        if (typeof window !== "undefined" && !["/login", ...(privilegedOtpEnabled ? ["/login/verify"] : [])].includes(window.location.pathname)) {
           window.location.replace("/login");
         }
         return;
@@ -643,7 +645,7 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(keepAlive);
     };
-  }, [extractUserFromAuth, resolveRoleForLot, refreshLotsAndSessions, saveToken, refreshOrReauthenticate, setCurrentUser]);
+  }, [extractUserFromAuth, resolveRoleForLot, refreshLotsAndSessions, saveToken, refreshOrReauthenticate, setCurrentUser, privilegedOtpEnabled]);
 
   useEffect(() => {
     if (!backendConnected || !accessToken || !currentUser || tokenRef.current !== accessToken || authTransition.current || loggedOutRef.current) return;
@@ -691,11 +693,12 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
     async (payload: {
       identifier: string;
       password: string;
+      otp?: { challengeId: string; code: string; signal: AbortSignal };
     }): Promise<{ ok: boolean; role?: PartnerRole; message: string }> => {
       const epoch = ++sessionEpoch.current;
       authTransition.current = true;
       clearPrivateSession();
-      const loginRes = await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
+      const loginRes = payload.otp ? await verifyPartnerOtp(payload.identifier.trim(), payload.password, payload.otp.challengeId, payload.otp.code, payload.otp.signal) : await smartParkFetch<AuthLoginResponse>("/api/v1/auth/login", {
         method: "POST",
         body: {
           portal: "PARTNER",
@@ -706,10 +709,11 @@ export function PartnerProvider({ children }: { children: ReactNode }) {
       });
       if (sessionEpoch.current !== epoch) return { ok: false, message: "Phiên làm việc đã thay đổi." };
       authTransition.current = false;
+      if (payload.otp?.signal.aborted) return { ok: false, message: "Yêu cầu xác thực đã hủy." };
       if (!loginRes.ok || !loginRes.data?.accessToken) {
         return {
           ok: false,
-          message: loginRes.errorMessage ?? "Đăng nhập thất bại. Vui lòng kiểm tra tài khoản và mật khẩu.",
+          message: payload.otp ? partnerOtpError(loginRes.status, "verify") : loginRes.errorMessage ?? "Đăng nhập thất bại. Vui lòng kiểm tra tài khoản và mật khẩu.",
         };
       }
       loggedOutRef.current = false;
