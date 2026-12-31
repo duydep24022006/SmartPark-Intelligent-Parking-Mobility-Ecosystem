@@ -2,7 +2,7 @@
 
 // SRS Traceability: A02 (Facility Info & Gate Config), A36-A42 (Settings & Capability Setup), V31-01, BE-04, BR31-09
 import dynamic from "next/dynamic";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertBanner, CapacityBar, StatusBadge } from "@smartpark/ui";
 import { CheckCircle2, History, Info, ShieldAlert, Sliders } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
@@ -13,20 +13,7 @@ const PartnerLocationMapSection = dynamic(
   { ssr: false }
 );
 
-type CapabilityKey =
-  | "MANUAL_ENTRY"
-  | "QR_SCAN"
-  | "PHOTO_CAPTURE"
-  | "RESIDENT_MANAGEMENT"
-  | "MONTHLY_PASS"
-  | "GUEST_PARKING"
-  | "CASH_PAYMENT"
-  | "WALLET_PAYMENT"
-  | "RESERVATION"
-  | "SHIFT_MANAGEMENT"
-  | "MULTI_GATE"
-  | "ALPR"
-  | "AUTO_BARRIER";
+import { capabilityMap, type CapabilityKey, type CapabilityUpdate } from "../types/lot-capability-state";
 
 type UiPresetOption = "LITE" | "STANDARD" | "ADVANCED";
 
@@ -37,23 +24,19 @@ interface CapabilityMeta {
   group: "Cổng & Kiểm soát" | "Khách hàng & Cư dân" | "Thanh toán & Thiết bị";
 }
 
-interface LotGovernanceState {
-  configVersion: number;
-  uiPreset: UiPresetOption;
-  operatingMode: PartnerLot["mode"];
-  capabilities: Record<CapabilityKey, boolean>;
+interface ConfigDraft {
+  scopeKey: string;
+  version: number;
+  update: CapabilityUpdate;
 }
-
 interface ConfigAuditItem {
   id: string;
-  timestamp: string;
+  scopeKey: string;
   lotName: string;
   version: number;
-  actor: string;
   reason: string;
   summary: string;
 }
-
 const CAPABILITY_CATALOG: CapabilityMeta[] = [
   {
     key: "MANUAL_ENTRY",
@@ -141,197 +124,96 @@ const CAPABILITY_GROUPS: CapabilityMeta["group"][] = [
   "Thanh toán & Thiết bị",
 ];
 
-const EMPTY_GOVERNANCE: LotGovernanceState = {
-  configVersion: 1,
-  uiPreset: "STANDARD",
-  operatingMode: "Thủ công",
-  capabilities: {
-    MANUAL_ENTRY: false,
-    QR_SCAN: false,
-    PHOTO_CAPTURE: false,
-    RESIDENT_MANAGEMENT: false,
-    MONTHLY_PASS: false,
-    GUEST_PARKING: false,
-    CASH_PAYMENT: false,
-    WALLET_PAYMENT: false,
-    RESERVATION: false,
-    SHIFT_MANAGEMENT: false,
-    MULTI_GATE: false,
-    ALPR: false,
-    AUTO_BARRIER: false,
-  },
-};
-
 const PRESET_LABELS: Record<UiPresetOption, string> = {
   LITE: "Tinh gọn (ưu tiên thao tác nhanh)",
   STANDARD: "Tiêu chuẩn (đầy đủ nghiệp vụ bãi)",
   ADVANCED: "Nâng cao (nhiều cổng & thiết bị tự động)",
 };
 
+const displayMode = (mode: CapabilityUpdate["operatingMode"]): PartnerLot["mode"] =>
+  mode === "AUTOMATED" ? "Tự động" : mode === "SEMI_AUTOMATED" ? "Bán tự động" : "Thủ công";
+const serverMode = (mode: PartnerLot["mode"]): CapabilityUpdate["operatingMode"] =>
+  mode === "Tự động" ? "AUTOMATED" : mode === "Bán tự động" ? "SEMI_AUTOMATED" : "MANUAL";
+
 export default function PartnerSettingsPage() {
-  const {
-    currentLot,
-    role,
-    backendConnected,
-    liveCapabilities,
-    updateLotOperatingMode,
-    updateCapabilitiesLive,
-  } = usePartner();
-  const [governanceByLot, setGovernanceByLot] = useState<Record<string, LotGovernanceState>>({});
+  const { currentLot, selectedLotId, currentUser, role, backendConnected, offlineMode, loadState,
+    liveCapabilities, capabilitiesConfirmed, gateWorkspaceRevision, reloadCapabilities, updateCapabilitiesLive } = usePartner();
+  const scopeKey = JSON.stringify([currentUser?.userId, selectedLotId, role, gateWorkspaceRevision]);
+  const activeScope = useRef(scopeKey);activeScope.current = scopeKey;
+  const permitted = backendConnected && !offlineMode && loadState.lots === "ready" && selectedLotId &&
+    currentLot.id === selectedLotId && currentUser?.grants.some(g => g.lotId === selectedLotId && g.role === role) &&
+    (role === "OWNER" || role === "MANAGER");
+  const savedConfig = permitted && capabilitiesConfirmed && liveCapabilities?.lotId === selectedLotId ? liveCapabilities : null;
+  const [draftRecord,setDraftRecord] = useState<ConfigDraft|null>(null);
+  const draft = draftRecord?.scopeKey === scopeKey ? draftRecord : null;
+  const [feedback,setFeedback] = useState<{ tone: "success" | "error" | "info"; text: string } | null>(null);
+  const [history,setHistory] = useState<ConfigAuditItem[]>([]);
+  const [busyKey,setBusyKey] = useState<string|null>(null);
+  const pending = useRef(new Set<string>());
+  const busy = busyKey === scopeKey;
 
   useEffect(() => {
-    if (!backendConnected || !liveCapabilities) return;
-    const capMap = {} as Record<CapabilityKey, boolean>;
-    for (const item of CAPABILITY_CATALOG) {
-      const found = liveCapabilities.capabilities.find((c) => c.capability === item.key);
-      capMap[item.key] = Boolean(found?.enabled);
-    }
-    const modeVi: PartnerLot["mode"] =
-      liveCapabilities.operatingMode === "AUTOMATED"
-        ? "Tự động"
-        : liveCapabilities.operatingMode === "SEMI_AUTOMATED"
-          ? "Bán tự động"
-          : "Thủ công";
-    setGovernanceByLot((prev) => ({
-      ...prev,
-      [liveCapabilities.lotId]: {
-        configVersion: liveCapabilities.configVersion,
-        uiPreset: liveCapabilities.uiPreset,
-        operatingMode: modeVi,
-        capabilities: capMap,
-      },
-    }));
-  }, [backendConnected, liveCapabilities]);
+    if (!savedConfig) return;
+    setDraftRecord(previous => previous?.scopeKey === scopeKey && previous.version === savedConfig.configVersion
+      ? previous : { scopeKey, version: savedConfig.configVersion,
+        update: { operatingMode: savedConfig.operatingMode, uiPreset: savedConfig.uiPreset,
+          capabilities: capabilityMap(savedConfig), reason: "" } });
+  }, [scopeKey, savedConfig]);
+  useEffect(() => { setFeedback(null); }, [scopeKey]);
 
-  const savedConfig = governanceByLot[currentLot.id] ?? EMPTY_GOVERNANCE;
-
-  const [draftMode, setDraftMode] = useState<PartnerLot["mode"]>(savedConfig.operatingMode);
-  const [draftPreset, setDraftPreset] = useState<UiPresetOption>(savedConfig.uiPreset);
-  const [draftCapabilities, setDraftCapabilities] = useState<Record<CapabilityKey, boolean>>(
-    savedConfig.capabilities
-  );
-  const [reason, setReason] = useState("");
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "info"; text: string } | null>(
-    null
-  );
-  const [history, setHistory] = useState<ConfigAuditItem[]>([]);
-
-  useEffect(() => {
-    const latest = governanceByLot[currentLot.id] ?? EMPTY_GOVERNANCE;
-    setDraftMode(latest.operatingMode);
-    setDraftPreset(latest.uiPreset);
-    setDraftCapabilities(latest.capabilities);
-    setReason("");
-    setFeedback(null);
-  }, [currentLot.id, governanceByLot]);
-
-  const canEdit = role === "OWNER";
-  const enabledCount = CAPABILITY_CATALOG.filter((item) => draftCapabilities[item.key]).length;
-
-  function toggleCapability(key: CapabilityKey) {
+  const canEdit = Boolean(role === "OWNER" && savedConfig && draft && draft.version === savedConfig.configVersion && !busy);
+  const draftMode = draft ? displayMode(draft.update.operatingMode) : "Thủ công";
+  const draftPreset = draft?.update.uiPreset ?? "STANDARD";
+  const draftCapabilities = draft?.update.capabilities;
+  const reason = draft?.update.reason ?? "";
+  const enabledCount = savedConfig?.capabilities.filter(item => item.enabled).length;
+  const scopedHistory = history.filter(item => item.scopeKey === scopeKey);
+  function updateDraft(change: Partial<CapabilityUpdate>) {
     if (!canEdit) return;
-    setDraftCapabilities((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
+    setDraftRecord(previous => previous?.scopeKey === scopeKey ? { ...previous, update: { ...previous.update, ...change } } : previous);
     setFeedback(null);
   }
-
-  function handleResetDraft() {
-    setDraftMode(savedConfig.operatingMode);
-    setDraftPreset(savedConfig.uiPreset);
-    setDraftCapabilities(savedConfig.capabilities);
-    setReason("");
-    setFeedback({
-      tone: "info",
-      text: `Đã tải lại cấu hình mới nhất của bãi (phiên bản v${savedConfig.configVersion}).`,
-    });
+  function toggleCapability(key: CapabilityKey) {
+    if (canEdit && draftCapabilities) updateDraft({ capabilities: { ...draftCapabilities, [key]: !draftCapabilities[key] } });
   }
-
+  function handleResetDraft() {
+    if (!savedConfig || !canEdit) return;
+    setDraftRecord({ scopeKey, version: savedConfig.configVersion, update: { operatingMode: savedConfig.operatingMode,
+      uiPreset: savedConfig.uiPreset, capabilities: capabilityMap(savedConfig), reason: "" } });
+    setFeedback({ tone: "info", text: "Đã bỏ thay đổi bản nháp; chưa gửi yêu cầu lưu." });
+  }
+  async function handleReloadConfiguration() {
+    if (busy || !permitted) return;
+    setFeedback(null);
+    await reloadCapabilities();
+  }
   async function handleSaveConfiguration() {
-    if (!canEdit) {
-      setFeedback({
-        tone: "error",
-        text: "Chỉ Chủ bãi mới có quyền lưu thay đổi mô hình và khả năng vận hành.",
-      });
+    if (!canEdit || !draft || !savedConfig || !currentUser || pending.current.has(scopeKey)) return;
+    const trimmedReason = draft.update.reason.trim();
+    if (trimmedReason.length < 5 || trimmedReason.length > 300) {
+      setFeedback({ tone: "error", text: "Nhập lý do thay đổi cấu hình từ 5 đến 300 ký tự." });
       return;
     }
-
-    const trimmedReason = reason.trim();
-    if (trimmedReason.length < 5) {
-      setFeedback({
-        tone: "error",
-        text: "Vui lòng nhập lý do thay đổi cấu hình tối thiểu 5 ký tự để ghi nhật ký kiểm toán.",
-      });
-      return;
-    }
-
-    if (backendConnected && liveCapabilities) {
-      const liveRes = await updateCapabilitiesLive({
-        operatingMode: draftMode,
-        uiPreset: draftPreset,
-        capabilities: { ...draftCapabilities },
-        reason: trimmedReason,
-      });
-      if (!liveRes.ok) {
-        setFeedback({ tone: "error", text: liveRes.message });
+    pending.current.add(scopeKey);setBusyKey(scopeKey);setFeedback(null);
+    try {
+      const outcome = await updateCapabilitiesLive({ lotId: selectedLotId, operatorId: currentUser.userId, role: "OWNER",
+        expectedVersion: savedConfig.configVersion }, { ...draft.update, reason: trimmedReason });
+      if (activeScope.current !== scopeKey) return;
+      const receipt = outcome.data;
+      if (!outcome.ok || !receipt) {
+        setFeedback({ tone: "error", text: outcome.message });
         return;
       }
-      const nextVersion = liveRes.newVersion ?? savedConfig.configVersion + 1;
-      const nextEnabledCount = CAPABILITY_CATALOG.filter((c) => draftCapabilities[c.key]).length;
-      setHistory((prev) => [
-        {
-          id: `CFG-${103 + prev.length}`,
-          timestamp: "Hôm nay • Vừa lưu",
-          lotName: currentLot.name,
-          version: nextVersion,
-          actor: "Chủ bãi",
-          reason: trimmedReason,
-          summary: `Chế độ: ${draftMode} • Giao diện: ${
-            draftPreset === "LITE" ? "Tinh gọn" : draftPreset === "STANDARD" ? "Tiêu chuẩn" : "Nâng cao"
-          } • ${nextEnabledCount}/${CAPABILITY_CATALOG.length} khả năng bật`,
-        },
-        ...prev,
-      ]);
-      setReason("");
-      setFeedback({ tone: "success", text: liveRes.message });
-      return;
+      setHistory(previous => [{ id: `${receipt.lotId}:${receipt.configVersion}`, scopeKey,
+        lotName: receipt.lotName, version: receipt.configVersion, reason: trimmedReason,
+        summary: `Chế độ: ${displayMode(receipt.operatingMode)} • Giao diện: ${PRESET_LABELS[receipt.uiPreset]} • ${receipt.capabilities.filter(c => c.enabled).length}/${CAPABILITY_CATALOG.length} khả năng bật` }, ...previous]);
+      setDraftRecord({ scopeKey, version: receipt.configVersion, update: { operatingMode: receipt.operatingMode,
+        uiPreset: receipt.uiPreset, capabilities: capabilityMap(receipt), reason: "" } });
+      setFeedback({ tone: "success", text: outcome.message });
+    } finally {
+      pending.current.delete(scopeKey);
+      setBusyKey(previous => previous === scopeKey ? null : previous);
     }
-
-    const nextVersion = savedConfig.configVersion + 1;
-    const nextState: LotGovernanceState = {
-      configVersion: nextVersion,
-      uiPreset: draftPreset,
-      operatingMode: draftMode,
-      capabilities: { ...draftCapabilities },
-    };
-
-    setGovernanceByLot((prev) => ({
-      ...prev,
-      [currentLot.id]: nextState,
-    }));
-    updateLotOperatingMode(currentLot.id, draftMode);
-
-    const nextEnabledCount = CAPABILITY_CATALOG.filter((c) => nextState.capabilities[c.key]).length;
-    setHistory((prev) => [
-      {
-        id: `CFG-${103 + prev.length}`,
-        timestamp: "Hôm nay • Vừa lưu",
-        lotName: currentLot.name,
-        version: nextVersion,
-        actor: "Chủ bãi",
-        reason: trimmedReason,
-        summary: `Chế độ: ${draftMode} • Giao diện: ${
-          draftPreset === "LITE" ? "Tinh gọn" : draftPreset === "STANDARD" ? "Tiêu chuẩn" : "Nâng cao"
-        } • ${nextEnabledCount}/${CAPABILITY_CATALOG.length} khả năng bật`,
-      },
-      ...prev,
-    ]);
-    setReason("");
-    setFeedback({
-      tone: "success",
-      text: `Đã lưu cấu hình khả năng vận hành thành công (phiên bản mới v${nextVersion}) và ghi nhật ký kiểm toán.`,
-    });
   }
 
   return (
@@ -359,10 +241,8 @@ export default function PartnerSettingsPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="info">Phiên bản cấu hình v{savedConfig.configVersion}</StatusBadge>
-            <StatusBadge tone="success">
-              {enabledCount}/{CAPABILITY_CATALOG.length} khả năng bật
-            </StatusBadge>
+            <StatusBadge tone="info">{savedConfig ? `Phiên bản cấu hình v${savedConfig.configVersion}` : "Chưa xác nhận phiên bản cấu hình"}</StatusBadge>
+            {savedConfig && <StatusBadge tone="success">{enabledCount}/{CAPABILITY_CATALOG.length} khả năng bật</StatusBadge>}
           </div>
         </div>
 
@@ -376,7 +256,7 @@ export default function PartnerSettingsPage() {
           </div>
           <div className="rounded-lg bg-surface-subtle p-3">
             <div className="text-text-secondary">Chế độ vận hành hiện tại</div>
-            <div className="mt-0.5 font-semibold text-text-main">{currentLot.mode}</div>
+            <div className="mt-0.5 font-semibold text-text-main">{savedConfig ? displayMode(savedConfig.operatingMode) : "Chưa xác nhận"}</div>
             <div className="mt-1 text-xs text-text-secondary">
               Tách biệt vai trò nhân sự và năng lực bãi
             </div>
@@ -407,13 +287,13 @@ export default function PartnerSettingsPage() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleResetDraft}
-            className="min-h-[40px] rounded-lg border border-border-strong bg-surface px-3.5 text-sm font-semibold text-text-main hover:bg-surface-subtle"
-          >
-            Tải lại phiên bản v{savedConfig.configVersion}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!permitted || busy || loadState.capabilities === "loading"} onClick={() => void handleReloadConfiguration()}
+              className="min-h-11 rounded-lg border border-border-strong bg-surface px-3.5 text-sm font-semibold disabled:opacity-50">
+              Tải lại cấu hình
+            </button>
+            {canEdit && <button type="button" onClick={handleResetDraft} className="min-h-11 rounded-lg border px-3.5 text-sm">Bỏ bản nháp</button>}
+          </div>
         </div>
 
         <div className="flex items-start gap-2.5 rounded-lg border border-primary/20 bg-primary/5 p-3.5 text-sm text-text-main">
@@ -424,13 +304,21 @@ export default function PartnerSettingsPage() {
           </p>
         </div>
 
+        {!savedConfig && <p role="status" className="rounded-lg bg-surface-subtle p-3 text-sm text-text-secondary">
+          {loadState.capabilities === "loading" ? "Đang tải cấu hình bãi xe…"
+            : !backendConnected || offlineMode ? "Không thể xác nhận cấu hình khi chưa kết nối hoặc đang ngoại tuyến."
+            : loadState.capabilities === "forbidden" || role === "GUARD" ? "Bạn chưa có quyền xem cấu hình bãi xe."
+            : "Chưa xác nhận cấu hình bãi xe. Vui lòng tải lại."}
+          {draft && " Bản nháp được giữ lại nhưng chưa thể lưu."}
+        </p>}
+        {draft && draftCapabilities ? <>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <label className="flex flex-col gap-1.5 text-sm">
             <span className="font-semibold text-text-main">Chế độ vận hành cổng</span>
             <select
               value={draftMode}
               disabled={!canEdit}
-              onChange={(e) => setDraftMode(e.target.value as PartnerLot["mode"])}
+              onChange={(e) => updateDraft({ operatingMode: serverMode(e.target.value as PartnerLot["mode"]) })}
               aria-label="Chọn chế độ vận hành cổng"
               className="min-h-[42px] rounded-lg border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-text-secondary"
             >
@@ -445,7 +333,7 @@ export default function PartnerSettingsPage() {
             <select
               value={draftPreset}
               disabled={!canEdit}
-              onChange={(e) => setDraftPreset(e.target.value as UiPresetOption)}
+              onChange={(e) => updateDraft({ uiPreset: e.target.value as UiPresetOption })}
               aria-label="Chọn mức giao diện làm việc"
               className="min-h-[42px] rounded-lg border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-text-secondary"
             >
@@ -508,7 +396,8 @@ export default function PartnerSettingsPage() {
               type="text"
               value={reason}
               disabled={!canEdit}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => updateDraft({ reason: e.target.value })}
+              maxLength={300}
               placeholder="Ví dụ: Bật đặt chỗ trước cho cuối tuần hoặc tạm tắt thu tiền mặt tại cổng chính..."
               className="min-h-[42px] rounded-lg border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle"
             />
@@ -536,19 +425,19 @@ export default function PartnerSettingsPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-text-secondary">
-              Kiểm soát xung đột phiên bản: xác thực phiên bản hiện tại v{savedConfig.configVersion}{" "}
-              trước khi lưu
+              {savedConfig ? `Đối chiếu phiên bản v${savedConfig.configVersion} trước khi lưu.` : "Chưa xác nhận phiên bản để lưu."}
             </span>
             <button
               type="button"
               disabled={!canEdit}
-              onClick={handleSaveConfiguration}
+              onClick={() => void handleSaveConfiguration()}
               className="min-h-[44px] rounded-lg bg-primary px-5 text-sm font-semibold text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-text-secondary"
             >
-              Lưu cấu hình khả năng vận hành
+              {busy ? "Đang lưu cấu hình…" : "Lưu cấu hình khả năng vận hành"}
             </button>
           </div>
         </div>
+        </> : null}
       </section>
 
       <PartnerLocationMapSection />
@@ -561,12 +450,12 @@ export default function PartnerSettingsPage() {
           </h2>
         </div>
         <div className="flex flex-col gap-2.5">
-          {history.length === 0 ? (
+          {scopedHistory.length === 0 ? (
             <p className="rounded-lg border border-border-default bg-surface-subtle p-4 text-sm text-text-secondary">
-              Chưa có thay đổi cấu hình mới trong phiên làm việc này. Mọi thay đổi sau khi bấm Lưu sẽ được ghi nhận lên hệ thống và hiển thị tại đây.
+              Chưa có lần lưu nào được máy chủ xác nhận trong phiên làm việc của bãi này.
             </p>
           ) : null}
-          {history.map((item) => (
+          {scopedHistory.map((item) => (
             <div
               key={item.id}
               className="flex flex-col gap-1 rounded-lg border border-border-default bg-surface-subtle p-3.5 text-sm"
@@ -576,7 +465,7 @@ export default function PartnerSettingsPage() {
                   {item.lotName} • Phiên bản v{item.version}
                 </div>
                 <span className="text-xs text-text-secondary">
-                  {item.timestamp} • {item.actor}
+                  Máy chủ xác nhận
                 </span>
               </div>
               <p className="text-text-main">Lý do: {item.reason}</p>

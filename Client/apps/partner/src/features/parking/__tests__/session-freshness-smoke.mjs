@@ -9,7 +9,7 @@ const snapshotTimeout = Number(process.env.PARTNER_SESSION_SNAPSHOT_TIMEOUT_MS ?
 assert(Number.isInteger(snapshotTimeout) && snapshotTimeout >= 7000 && snapshotTimeout <= 60000,
   "PARTNER_SESSION_SNAPSHOT_TIMEOUT_MS must be an integer from 7000 to 60000");
 console.log("Snapshot wait timeout (ms):", snapshotTimeout);
-const lot = "lot-synthetic-a", otherLot = "lot-synthetic-b";
+const lot = "11000000-0000-4000-8000-000000000001", otherLot = "11000000-0000-4000-8000-000000000002";
 const fixture = (status, i, lotId = lot) => ({
   id: `session-${i}`, lotId, plate: i === 0 ? "29A-123.45" : `30K-${10000+i}`,
   vehicleType: "CAR", customerName: i === 0 ? "Nguyễn Văn An" : "Khách mẫu",
@@ -49,7 +49,7 @@ async function setup(width,height,{status=200,data=mixed,hold=false,role="OWNER"
       else body=[];
     } else if(p.endsWith("/devices"))body={devices:[]};
     else if(p.endsWith("/workspace"))body={lotId:p.split("/").at(-2),operatingMode:"AUTOMATED",configVersion:1,actorRoles:[authRole],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};
-    else if(p.endsWith("/capabilities"))body={capabilities:[],configVersion:1};
+    else if(p.endsWith("/capabilities")){const id=p.split("/").at(-2);body={lotId:id,lotName:id===lot?"Bãi A":"Bãi B",lotStatus:"ACTIVE",lotType:"PUBLIC",environment:"OUTDOOR",operatingMode:"MANUAL",uiPreset:"STANDARD",configVersion:1,capabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","RESIDENT_MANAGEMENT","MONTHLY_PASS","GUEST_PARKING","CASH_PAYMENT","WALLET_PAYMENT","RESERVATION","SHIFT_MANAGEMENT","MULTI_GATE","ALPR","AUTO_BARRIER"].map(capability=>({capability,enabled:capability==="MANUAL_ENTRY",version:1})),updatedAtUtc:"2026-12-30T00:00:00Z"};}
     else if(p.endsWith("/finance"))body={};
     else if(!/\/(residents|services|staff|support)$/.test(p)){unexpected.push(p);return intercept.abort();}
     return intercept.fulfill({status:code,json:body});

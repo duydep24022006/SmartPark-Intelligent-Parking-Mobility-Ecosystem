@@ -8,7 +8,7 @@ const lot="11d0a3c4-ccbc-4ea9-ac92-aec2b7e5cf51",stamp="2026-12-30T13:00:00Z";
 
 const data={lots:[{id:lot,name:"Bãi mẫu A",address:"Địa chỉ thử nghiệm",latitude:21.0285,longitude:105.8542,capacity:120,present:32,held:4,available:84,operatingMode:"MANUAL",uiPreset:"STANDARD",configVersion:1,lotType:"PUBLIC"}],
 sessions:[{id:"21d0a3c4-ccbc-4ea9-ac92-aec2b7e5cf51",lotId:lot,plate:"XX-00001",vehicleType:"CAR",customerName:"Khách mẫu A",smartId:"SYNTHETIC1",entryAt:stamp,paidAt:null,exitAt:null,totalFee:25000,status:"ACTIVE",parkingNote:null},{id:"31d0a3c4-ccbc-4ea9-ac92-aec2b7e5cf51",lotId:lot,plate:"XX-00002",vehicleType:"MOTORBIKE",customerName:"Khách mẫu B",smartId:"SYNTHETIC2",entryAt:stamp,paidAt:null,exitAt:null,totalFee:5000,status:"AWAITING_PAYMENT",parkingNote:null}],
-capabilities:{lotId:lot,lotName:"Bãi mẫu A",lotStatus:"ACTIVE",lotType:"PUBLIC",environment:"OUTDOOR",operatingMode:"MANUAL",uiPreset:"STANDARD",configVersion:1,capabilities:[],updatedAtUtc:stamp},
+capabilities:{lotId:lot,lotName:"Bãi mẫu A",lotStatus:"ACTIVE",lotType:"PUBLIC",environment:"OUTDOOR",operatingMode:"MANUAL",uiPreset:"STANDARD",configVersion:1,capabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","RESIDENT_MANAGEMENT","MONTHLY_PASS","GUEST_PARKING","CASH_PAYMENT","WALLET_PAYMENT","RESERVATION","SHIFT_MANAGEMENT","MULTI_GATE","ALPR","AUTO_BARRIER"].map(capability=>({capability,enabled:capability==="MANUAL_ENTRY",version:1})),updatedAtUtc:stamp},
 residents:[{billingItemId:"mock-bill",unitId:"mock-unit",roomCode:"MẪU-01",residentName:"Cư dân mẫu",plate:"XX-00003",vehicleType:"CAR",monthlyFee:200000,paid:false,status:"ACTIVE"}],
 services:[{id:"mock-plan",name:"Gói tháng mẫu",vehicleType:"CAR",price:250000,validDays:30,active:true}],
 staff:[{roleGrantId:"mock-grant",userId:"mock-user",smartId:"SYNTHETIC3",fullName:"Nhân viên mẫu",email:"synthetic@example.invalid",phone:"0000000000",role:"GUARD",status:"ACTIVE"}],
@@ -35,6 +35,7 @@ await page.route("**/*",async rt=>{
  if(key==="devices"){deviceReads++;if(mode==="switch"&&deviceReads===1)return json({},503);if(p.includes(lotB))return json({...data.devices,lotId:lotB,devices:[{...data.devices.devices[0],name:"Synthetic Device B"}]});}
  // A successful lot switch must return sessions belonging to the requested lot.
  if(key==="sessions"&&p.includes(lotB))return json(data.sessions.map(session=>({...session,lotId:lotB})));
+ if(key==="capabilities"&&p.includes(lotB))return json({...data.capabilities,lotId:lotB,lotName:"Synthetic Lot B"});
  return json(data[key]??[]);
 });
 await page.goto(base+"/devices",{waitUntil:"domcontentloaded"});

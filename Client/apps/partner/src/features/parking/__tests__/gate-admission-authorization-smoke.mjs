@@ -10,11 +10,12 @@ function deferred(){let release;const promise=new Promise(r=>release=r);return{r
 const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{channel:"chrome"})});
 const failures=[];let pass=0;
 async function waitUntil(fn){for(let i=0;i<100&&!fn();i++)await new Promise(r=>setTimeout(r,50));assert(fn(),"synthetic request condition not reached")}
-async function setup({status=200,allowed=true,hold=false,path="/gate/simulator",entryStatus=200,holdEntry=false}={}){
+async function setup({status=200,allowed=true,hold=false,holdAll=false,path="/gate/simulator",entryStatus=200,holdEntry=false}={}){
  const context=await browser.newContext({viewport:{width:1280,height:900}});
  const page=await context.newPage();page.setDefaultTimeout(12000);
  const workspaces=[],completed=[],writes=[],unexpected=[],errors=[],holds=[];let nextStatus=status,nextAllowed=allowed,nextHold=hold?deferred():null;
  if(nextHold)holds.push(nextHold);
+ const allHold=holdAll?deferred():null;if(allHold)holds.push(allHold);
  const entryHold=holdEntry?deferred():null;if(entryHold)holds.push(entryHold);
  page.on("pageerror",e=>errors.push(e.message));
  await page.addInitScript(()=>Object.defineProperty(navigator.mediaDevices,"getUserMedia",{configurable:true,value:()=>{window.__unexpectedCamera=true;return Promise.reject(new DOMException("Synthetic denied","NotAllowedError"))}}));
@@ -27,7 +28,7 @@ async function setup({status=200,allowed=true,hold=false,path="/gate/simulator",
   if(p.includes("/auth/"))json={accessToken:"synthetic",userId:op,fullName:"Synthetic guard",roles:[{role:"GUARD",lotId:A},{role:"GUARD",lotId:B}]};
   else if(p.endsWith("/lots"))json=[A,B].map((id,i)=>({id,name:i?"Synthetic lot B":"Synthetic lot A",address:"Synthetic",capacity:50,present:1,held:0,operatingMode:"MANUAL",lotType:"HOUSEHOLD"}));
   else if(p.endsWith("/workspace")){
-   const lot=p.split("/").at(-2),h=nextHold;nextHold=null;
+   const lot=p.split("/").at(-2),h=allHold??nextHold;nextHold=null;
    const allowedNow=lot===A?nextAllowed:true;code=lot===A?nextStatus:200;workspaces.push({lot,code});
    if(h)await h.promise;
    json={lotId:lot,operatingMode:"MANUAL",configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY"],allowedActions:allowedNow?["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT"]:[]};
@@ -94,8 +95,8 @@ try{
  await test("explicit server admission 403 invalidates offline proof",{entryStatus:403},async t=>{
   await t.confirmed();await t.lane.getByLabel("Biển số xe vào *").fill("DEMO-403");await t.enter().click();await t.lane.getByText("SYNTH_DENIED",{exact:true}).waitFor();await t.offline();await t.lane.getByLabel("Biển số xe vào *").fill("DEMO-NEXT");assert.equal(await t.enter().isDisabled(),true);assert.equal(t.writes.length,1);assert.equal(await t.page.getByText(/Lượt đã ghi tạm trong phiên: [1-9]/).count(),0);
  });
- await test("Shell unknown pending disables submit",{path:"/operations",hold:true},async t=>{
-  const d=await t.openShell();await waitUntil(()=>t.workspaces.length===1);const b=d.getByRole("button",{name:"Xác nhận xe vào"});assert.equal(await b.isDisabled(),true);assert.equal(await d.getByLabel("Biển số xe").inputValue(),"");await d.getByLabel("Biển số xe").fill("DEMO-SHELL");await b.evaluate(el=>el.click());assert.equal(t.writes.length,0);
+ await test("Shell unknown pending disables submit",{path:"/operations",holdAll:true},async t=>{
+  const d=await t.openShell();await waitUntil(()=>t.workspaces.length>=1);assert.equal(t.completed.length,0);const b=d.getByRole("button",{name:"Xác nhận xe vào"});assert.equal(await b.isDisabled(),true);assert.equal(await d.getByLabel("Biển số xe").inputValue(),"");await d.getByLabel("Biển số xe").fill("DEMO-SHELL");await b.evaluate(el=>el.click());assert.equal(t.completed.length,0);assert.equal(t.writes.length,0);
  });
  await test("Shell explicit denial disables submit",{path:"/operations",allowed:false},async t=>{
   const d=await t.openShell();await waitUntil(()=>t.completed.length>0);await d.getByText(/Bãi chưa cấp quyền ghi nhận xe vào thủ công/).waitFor();assert.equal(await d.getByRole("button",{name:"Xác nhận xe vào"}).isDisabled(),true);assert.equal(t.writes.length,0);

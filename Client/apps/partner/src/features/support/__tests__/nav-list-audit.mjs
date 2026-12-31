@@ -35,7 +35,7 @@ async function setup(app,width,{short=false,holdTarget}={}){
   else if(p.endsWith('/me/residential'))json={units:[],bills:[]};
   else if(p.endsWith('/me/loyalty'))json={tier:'BASIC',pointsBalance:0,lifetimePoints:0,activePromotions:[]};
   else if(p.endsWith('/me/wallet/limits'))json={walletId:'synthetic',oneTapLimit:0,dailyLimit:0,lowBalanceThreshold:0,oneTapEnabled:false};
-  else if(p.endsWith('/capabilities'))json={capabilities:[],configVersion:1};
+  else if(p.endsWith('/capabilities'))json={lotId,lotName:short?shortLot.name:longLot,lotStatus:'ACTIVE',lotType:'PUBLIC',environment:'OUTDOOR',operatingMode:'MANUAL',uiPreset:'STANDARD',configVersion:1,capabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","RESIDENT_MANAGEMENT","MONTHLY_PASS","GUEST_PARKING","CASH_PAYMENT","WALLET_PAYMENT","RESERVATION","SHIFT_MANAGEMENT","MULTI_GATE","ALPR","AUTO_BARRIER"].map(capability=>({capability,enabled:capability==="MANUAL_ENTRY",version:1})),updatedAtUtc:'2026-12-30T00:00:00Z'};
   else if(p.endsWith('/devices'))json={devices:[]};
   else if(p.endsWith('/finance'))json={};
   return route.fulfill({json});
