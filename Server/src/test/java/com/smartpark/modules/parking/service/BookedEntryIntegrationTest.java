@@ -106,15 +106,15 @@ class BookedEntryIntegrationTest {
         assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND status='ACTIVE' AND paid_at IS NULL AND exit_at IS NULL",session)).isEqualTo(1);
         assertThatThrownBy(()->jdbc.update("UPDATE parking_sessions SET status='PAID' WHERE id=?",session)).isInstanceOf(DataIntegrityViolationException.class);
     }
-    @Test void explicitConfiguredZeroFinalizedCanExitUsingExistingQr(){
+    @Test void explicitConfiguredZeroFinalizedCannotBypassDedicatedExitAuthority(){
         jdbc.update("UPDATE tariff_rules SET price=0 WHERE tariff_id=?",tariff);
         UUID session=entry.recordConfirmed(lot,normal()).sessionId();
         // Fixture only: production finalization is not exposed in this candidate.
         jdbc.update("UPDATE parking_sessions SET pricing_status='FINALIZED',pricing_finalized_at=? WHERE id=?",Timestamp.from(NOW.plusSeconds(1)),session);
         String exitQr="SP-QR-"+TokenHasher.generateOpaqueToken();
         jdbc.update("INSERT INTO smartpass_qr_tokens(user_id,token_hash,expires_at) VALUES(?,?,?)",driver,TokenHasher.sha256Hex(exitQr),Timestamp.from(Instant.now().plusSeconds(60)));
-        var result=partner.confirmSessionExit(lot,session,new GateExitRequest(actual,exitQr,null));
-        assertThat(result.status()).isEqualTo("COMPLETED");
+        reject(()->partner.confirmSessionExit(lot,session,new GateExitRequest(actual,exitQr,null)),ErrorCode.VERSION_CONFLICT);
+        assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND status='ACTIVE' AND exit_at IS NULL",session)).isEqualTo(1);
     }
     @Test void physicalEvidenceCapabilityAndClassFailuresLeaveEverythingUntouched(){
         reject(()->entry.recordConfirmed(lot,command(false,VehicleType.CAR,BookedEntryService.EvidenceState.PENDING_UPLOAD,null)),ErrorCode.VALIDATION_ERROR);

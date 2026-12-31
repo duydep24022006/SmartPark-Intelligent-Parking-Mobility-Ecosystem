@@ -71,6 +71,24 @@ public final class BookedFeePreviewService {
                 !TransactionSynchronizationManager.hasResource(jdbc.getDataSource())||
                 !Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),TransactionDefinition.ISOLATION_REPEATABLE_READ))
             throw new IllegalStateException("Fee preview requires an isolated repeatable-read snapshot");
+        return calculateInCurrentTransaction(sessionId,scope,go,quoteAt);
+    }
+
+    // Caller must already hold the complete-price claim locks. This path
+    // deliberately uses the same write transaction, not REQUIRES_NEW.
+    Preview previewInLockedWrite(UUID sessionId,UUID scope,boolean go,Instant quoteAt){
+        requireWriteTransaction(jdbc);
+        return calculateInCurrentTransaction(sessionId,scope,go,quoteAt);
+    }
+
+    static void requireWriteTransaction(JdbcTemplate jdbc){
+        if(!TransactionSynchronizationManager.isActualTransactionActive()||TransactionSynchronizationManager.isCurrentTransactionReadOnly()||
+                !TransactionSynchronizationManager.hasResource(jdbc.getDataSource())||
+                !Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),TransactionDefinition.ISOLATION_READ_COMMITTED))
+            throw new IllegalStateException("Complete price claim requires the caller READ_COMMITTED write transaction");
+    }
+
+    private Preview calculateInCurrentTransaction(UUID sessionId,UUID scope,boolean go,Instant quoteAt){
         if(go){
             var actor=auth.requireGoUser();
             if(!actor.hasPlatformRole(RoleName.DRIVER)||!actor.userId().equals(scope))throw new ApiException(ErrorCode.FORBIDDEN);

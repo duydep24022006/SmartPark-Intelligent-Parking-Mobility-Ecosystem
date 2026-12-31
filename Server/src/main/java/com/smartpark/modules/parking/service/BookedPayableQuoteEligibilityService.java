@@ -40,7 +40,7 @@ public final class BookedPayableQuoteEligibilityService {
                            UUID tariff,int tariffVersion,Instant entry,Instant issued,Instant expires,int block,long rate,long base,
                            int grace,int currentGrace,int cashStep,Long quotedPolicyVersion,Integer quotedCashStep,Long quotedConfigVersion,long configVersion,
                            String policy,long policyVersion,UUID policyActor,Instant policyAt,
-                           boolean superseded,boolean claimed,boolean sessionComponents){}
+                           boolean superseded,UUID claimKey,boolean sessionComponents){}
     private final JdbcTemplate jdbc;
     private final TransactionTemplate read;
     private final TenantAuthorizationService auth;
@@ -63,7 +63,19 @@ public final class BookedPayableQuoteEligibilityService {
     private Instant now(){return clock.instant().truncatedTo(ChronoUnit.MICROS);}
     private Assessment assess(Scope scope,UUID session,UUID quote,Channel channel){
         if(session==null||quote==null||channel==null)throw new ApiException(ErrorCode.VALIDATION_ERROR);
-        return read.execute(status->{
+        return read.execute(status->assessInSnapshot(scope,session,quote,channel,null,false));
+    }
+
+    // Only the internal Go wallet claim orchestrator may use this path after
+    // taking its session/wallet/lot/provenance and benefit locks.
+    Assessment assessGoForLockedClaim(UUID session,UUID quote,UUID claimKey){
+        BookedFeePreviewService.requireWriteTransaction(jdbc);
+        var actor=auth.requireGoUser();if(!actor.hasPlatformRole(RoleName.DRIVER))throw new ApiException(ErrorCode.FORBIDDEN);
+        if(session==null||quote==null||claimKey==null)throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        return assessInSnapshot(new Scope(actor.userId(),null,true),session,quote,Channel.WALLET,claimKey,true);
+    }
+
+    private Assessment assessInSnapshot(Scope scope,UUID session,UUID quote,Channel channel,UUID acceptedClaim,boolean lockedWrite){
             var rows=jdbc.query("""
                     SELECT q.*,ps.user_id,ps.vehicle_id,ps.plate_normalized,l.exit_grace_minutes,l.cash_rounding_step AS current_cash_step,l.config_version,
                            l.booked_pricing_policy,l.booked_pricing_policy_version,l.booked_pricing_policy_actor,l.booked_pricing_policy_at,
@@ -75,8 +87,10 @@ public final class BookedPayableQuoteEligibilityService {
                     """+(scope.go()?" ps.user_id=?":" ps.lot_id=?"),BookedPayableQuoteEligibilityService::context,
                     quote,session,scope.actor(),scope.portal(),scope.go()?scope.actor():scope.lot());
             if(rows.size()!=1)throw new ApiException(ErrorCode.NOT_FOUND);
-            Context c=rows.getFirst();requireCurrent(c);
-            var p=previews.previewInReadSnapshot(session,scope.go()?scope.actor():scope.lot(),scope.go(),c.issued());
+            Context c=rows.getFirst();requireCurrent(c,acceptedClaim);
+            UUID priceScope=scope.go()?scope.actor():scope.lot();
+            var p=lockedWrite?previews.previewInLockedWrite(session,priceScope,scope.go(),c.issued()):
+                    previews.previewInReadSnapshot(session,priceScope,scope.go(),c.issued());
             if(!p.lotId().equals(c.lot())||!p.tariffId().equals(c.tariff())||p.tariffVersion()!=c.tariffVersion()||
                     !p.vehicleType().name().equals(c.vehicleType())||!p.entryAt().equals(c.entry())||p.baseAmountVnd()!=c.base()||
                     p.blockMinutes()!=c.block()||p.blockPriceVnd()!=c.rate())throw new ApiException(ErrorCode.VERSION_CONFLICT);
@@ -96,11 +110,10 @@ public final class BookedPayableQuoteEligibilityService {
                 long remainder=c.base()%c.cashStep();cash=remainder==0?0:c.cashStep()-remainder;
                 if(cash>MAX_SAFE_VND-c.base())return blocked(Reason.UNSAFE_CASH_AMOUNT);
             }
-            requireCurrent(c);
+            requireCurrent(c,acceptedClaim);
             // Rounding difference is separately recorded, not parking revenue.
             return new Assessment(Reason.ELIGIBLE_SIMPLE_PRICE,new Price(quote,session,c.lot(),c.tariff(),c.tariffVersion(),
                     c.issued(),c.expires(),c.policyVersion(),c.grace(),channel,c.base(),0,0,c.base(),cash,c.base()+cash));
-        });
     }
     private Reason benefitConflict(Context c){
         if(c.sessionComponents())return Reason.SESSION_COMPONENTS_PRESENT;
@@ -143,7 +156,7 @@ public final class BookedPayableQuoteEligibilityService {
         return null;
     }
     private boolean exists(String sql,Object...args){return Boolean.TRUE.equals(jdbc.queryForObject(sql,Boolean.class,args));}
-    private void requireCurrent(Context c){Instant now=now();if(c.superseded()||c.claimed()||now.isBefore(c.issued())||!now.isBefore(c.expires()))
+    private void requireCurrent(Context c,UUID acceptedClaim){Instant now=now();if(c.superseded()||(c.claimKey()!=null&&!c.claimKey().equals(acceptedClaim))||now.isBefore(c.issued())||!now.isBefore(c.expires()))
         throw new ApiException(ErrorCode.VERSION_CONFLICT);}
     private static Assessment blocked(Reason reason){return new Assessment(reason,null);}
     private static Instant at(ResultSet rs,String column)throws SQLException{Timestamp t=rs.getTimestamp(column);return t==null?null:t.toInstant();}
@@ -154,6 +167,6 @@ public final class BookedPayableQuoteEligibilityService {
                 rs.getInt("block_minutes"),rs.getLong("block_price_vnd"),rs.getLong("base_amount_vnd"),rs.getInt("grace_minutes"),rs.getInt("exit_grace_minutes"),
                 rs.getInt("current_cash_step"),rs.getObject("pricing_policy_version",Long.class),rs.getObject("cash_rounding_step",Integer.class),
                 rs.getObject("lot_config_version",Long.class),rs.getLong("config_version"),rs.getString("booked_pricing_policy"),rs.getLong("booked_pricing_policy_version"),id(rs,"booked_pricing_policy_actor"),
-                at(rs,"booked_pricing_policy_at"),at(rs,"superseded_at")!=null,id(rs,"claim_key")!=null,rs.getBoolean("session_components"));
+                at(rs,"booked_pricing_policy_at"),at(rs,"superseded_at")!=null,id(rs,"claim_key"),rs.getBoolean("session_components"));
     }
 }

@@ -98,10 +98,15 @@ public final class BookedBaseQuoteService {
      * snapshot alone is not settlement; a later rollback restores quote state.
      * Never commits its own claim, never accepts an arbitrary payable amount.
      */
-    public BaseQuote claimBaseForPartner(UUID lotId,UUID session,UUID quoteId,UUID claimKey){return claim(partner(lotId),session,quoteId,claimKey);}
-    public BaseQuote claimBaseForGo(UUID session,UUID quoteId,UUID claimKey){return claim(go(),session,quoteId,claimKey);}
+    public BaseQuote claimBaseForPartner(UUID lotId,UUID session,UUID quoteId,UUID claimKey){return claim(partner(lotId),session,quoteId,claimKey,false);}
+    public BaseQuote claimBaseForGo(UUID session,UUID quoteId,UUID claimKey){return claim(go(),session,quoteId,claimKey,false);}
 
-    private BaseQuote claim(Scope scope,UUID session,UUID quoteId,UUID claimKey){
+    BaseQuote claimGoInLockedWrite(UUID session,UUID quoteId,UUID claimKey){
+        BookedFeePreviewService.requireWriteTransaction(jdbc);
+        return claim(go(),session,quoteId,claimKey,true);
+    }
+
+    private BaseQuote claim(Scope scope,UUID session,UUID quoteId,UUID claimKey,boolean lockedWrite){
         required(session,quoteId,claimKey);
         if(!TransactionSynchronizationManager.isActualTransactionActive()||TransactionSynchronizationManager.isCurrentTransactionReadOnly()
                 ||!TransactionSynchronizationManager.hasResource(jdbc.getDataSource()))
@@ -110,7 +115,7 @@ public final class BookedBaseQuoteService {
         var rows=jdbc.query("SELECT * FROM booked_base_quotes WHERE id=? AND session_id=? AND actor_id=? AND actor_portal=?",
                 BookedBaseQuoteService::stored,quoteId,session,scope.actor(),scope.portal());
         if(rows.size()!=1)throw new ApiException(ErrorCode.NOT_FOUND);
-        Stored row=rows.getFirst();Instant now=now();requireCurrent(row,now);checkSnapshot(scope,row.quote());requireCurrent(row,now());
+        Stored row=rows.getFirst();Instant now=now();requireCurrent(row,now);checkSnapshot(scope,row.quote(),lockedWrite);requireCurrent(row,now());
         if(row.claimKey()!=null){if(!claimKey.equals(row.claimKey()))throw conflict("Base quote already claimed");return row.quote();}
         // Expiry must still hold after any blocking validation reads.
         now=now();requireCurrent(row,now);
@@ -133,8 +138,9 @@ public final class BookedBaseQuoteService {
     private BookedFeePreviewService.Preview preview(Scope scope,UUID session,Instant at){
         return scope.go()?previews.previewForGo(session,at):previews.previewForPartner(scope.lot(),session,at);
     }
-    private void checkSnapshot(Scope scope,BaseQuote quote){
-        var p=preview(scope,quote.sessionId(),quote.issuedAt());
+    private void checkSnapshot(Scope scope,BaseQuote quote){checkSnapshot(scope,quote,false);}
+    private void checkSnapshot(Scope scope,BaseQuote quote,boolean lockedWrite){
+        var p=lockedWrite?previews.previewInLockedWrite(quote.sessionId(),scope.go()?scope.actor():scope.lot(),scope.go(),quote.issuedAt()):preview(scope,quote.sessionId(),quote.issuedAt());
         if(!p.lotId().equals(quote.lotId())||!p.tariffId().equals(quote.tariffId())||p.tariffVersion()!=quote.tariffVersion()||
                 p.vehicleType()!=quote.vehicleType()||!p.entryAt().equals(quote.entryAt())||p.blockMinutes()!=quote.blockMinutes()||
                 p.blockPriceVnd()!=quote.blockPriceVnd()||p.baseAmountVnd()!=quote.baseAmountVnd())throw conflict("Base tariff snapshot changed");
