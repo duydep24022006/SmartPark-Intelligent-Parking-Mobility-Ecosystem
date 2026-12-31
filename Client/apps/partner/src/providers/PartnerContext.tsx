@@ -84,6 +84,34 @@ function loadResult<T>(res: ApiResult<T>, valid: boolean, empty = false): Partne
   return empty ? "empty" : "ready";
 }
 
+// Staff list DTOs can contain optional contact fields and newer unknown role/status
+// values. Keep those displayable but never infer an action or identity from them.
+type StaffListMember = Omit<LiveStaffMember, "role" | "status"> & { role: string; status: string };
+
+function parseStaffList(value: unknown): StaffListMember[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: StaffListMember[] = [];
+  const ids = new Set<string>();
+  const present = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+  const optionalText = (v: unknown): v is string | null | undefined => v == null || typeof v === "string";
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    const { roleGrantId, userId, smartId, fullName, email, phone, role, status, mustChangePassword } = row;
+    if (!present(roleGrantId) || roleGrantId !== roleGrantId.trim() || ids.has(roleGrantId) ||
+        !present(userId) || userId !== userId.trim() || !present(smartId) || !present(fullName) ||
+        !optionalText(email) || !optionalText(phone) || !optionalText(role) || !optionalText(status) ||
+        (mustChangePassword !== undefined && typeof mustChangePassword !== "boolean")) return null;
+    ids.add(roleGrantId);
+    result.push({
+      roleGrantId, userId, smartId, fullName,
+      email: email ?? "", phone: phone ?? "", role: role ?? "", status: status ?? "",
+      ...(mustChangePassword === undefined ? {} : { mustChangePassword }),
+    });
+  }
+  return result;
+}
+
 export interface AssistedTopupInput {
   recipientSmartId: string;
   amount: number;
@@ -121,7 +149,7 @@ interface PartnerStateValue {
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
   liveResidents: LiveResidentRoom[];
   liveServices: LiveServicePlan[];
-  liveStaff: LiveStaffMember[];
+  liveStaff: StaffListMember[];
   liveFinance: LivePartnerFinanceOverview | null;
   liveDevices: LivePartnerDevicesOverview | null;
   liveSupportTickets: LivePartnerSupportTicket[];
@@ -285,7 +313,8 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   }
   const [liveResidents, setLiveResidents] = useState<LiveResidentRoom[]>([]);
   const [liveServices, setLiveServices] = useState<LiveServicePlan[]>([]);
-  const [liveStaff, setLiveStaff] = useState<LiveStaffMember[]>([]);
+  const [liveStaff, setLiveStaff] = useState<StaffListMember[]>([]);
+  const staffListProofRef = useRef<{ lotId: string; generation: number; rows: StaffListMember[] } | null>(null);
   const [liveFinance, setLiveFinance] = useState<LivePartnerFinanceOverview | null>(null);
   const [liveDevices, setLiveDevices] = useState<LivePartnerDevicesOverview | null>(null);
   const [liveSupportTickets, setLiveSupportTickets] = useState<LivePartnerSupportTicket[]>([]);
@@ -301,6 +330,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     setLiveCapabilities(null);
     setLiveResidents([]);
     setLiveServices([]);
+    staffListProofRef.current = null;
     setLiveStaff([]);
     setLiveFinance(null);
     setLiveDevices(null);
@@ -467,6 +497,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token &&
       selectedLotRef.current === lotId && lotGeneration.current === generation;
     if (!current()) return;
+    staffListProofRef.current = null;
     const report = (slice: PartnerLoadSlice, status: PartnerLoadStatus) => {
       if (current()) setLoadState(prev => current() ? { ...prev, [slice]: status } : prev);
     };
@@ -512,9 +543,13 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         },
         async () => {
           if (!current()) return;
-          const stfRes = await smartParkFetch<LiveStaffMember[]>(`/api/v1/partner/lots/${lotId}/staff`, { token });
-          report("staff", loadResult(stfRes, Array.isArray(stfRes.data), stfRes.data?.length === 0));
-          if (current() && stfRes.ok && Array.isArray(stfRes.data)) setLiveStaff(stfRes.data);
+          const stfRes = await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/staff`, { token });
+          if (!current()) return;
+          const rows = stfRes.ok ? parseStaffList(stfRes.data) : null;
+          staffListProofRef.current = rows === null ? null : { lotId, generation, rows };
+          // Invalid or denied responses must clear previous rows, not just show a banner.
+          setLiveStaff(prev => current() ? rows ?? [] : prev);
+          report("staff", loadResult(stfRes, rows !== null, rows?.length === 0));
         },
         async () => {
           if (!current()) return;
@@ -1182,43 +1217,91 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     return { ok: true, message: "Đã cập nhật biểu phí / trạng thái gói trên hệ thống." };
   }
 
+  // Staff writes must use the exact actor and lot represented by this render.
+  const staffScopeEpoch = lotScopeEpoch.current;
+  const staffSessionEpoch = sessionEpoch.current;
+  function staffMutationScope() {
+    const lotId = selectedLotId;
+    const operatorId = currentUser?.userId;
+    const token = tokenRef.current;
+    const current = () => Boolean(token && operatorId && lotId && role === "OWNER" &&
+      !authTransition.current && !loggedOutRef.current && !offlineModeRef.current &&
+      sessionEpoch.current === staffSessionEpoch && lotScopeEpoch.current === staffScopeEpoch &&
+      selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId &&
+      Boolean(currentUserRef.current?.grants.some(g => g.lotId === lotId && g.role === "OWNER")));
+    const latest = staffListProofRef.current;
+    return { lotId, operatorId, token, current, permitted: current() &&
+      lotLoadStatusRef.current === "ready" && latest?.lotId === lotId &&
+      latest.generation === lotGeneration.current && (loadState.staff === "ready" || loadState.staff === "empty") };
+  }
+
+  async function runStaffMutation(
+    action: { method: "POST" | "PATCH"; suffix: string; body: unknown },
+    matches: (data: StaffListMember) => boolean,
+    successMessage: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    const scope = staffMutationScope();
+    if (!scope.permitted || !scope.token) {
+      return { ok: false, message: "Chưa xác nhận quyền Chủ bãi, bãi xe hoặc dữ liệu nhân sự. Không gửi yêu cầu." };
+    }
+    const stale = { ok: false, message: "Phạm vi phiên đã thay đổi. Chưa xác nhận kết quả." };
+    // A network error may follow a committed write. Do not implicitly retry.
+    const res = await smartParkFetch<LiveStaffMember>(
+      `/api/v1/partner/lots/${scope.lotId}/staff${action.suffix}`,
+      { method: action.method, body: action.body, token: scope.token },
+    );
+    if (!scope.current()) return stale;
+    const data = res.ok ? parseStaffList([res.data])?.[0] : undefined;
+    const confirmed = Boolean(data && matches(data));
+    // Only the authoritative list updates the row, even for an uncertain mutation response.
+    try { await reloadCurrentLot(); } catch { /* The write receipt and the list load are distinct. */ }
+    if (!scope.current()) return stale;
+    if (!confirmed) {
+      return { ok: false, message: (res.errorMessage ? res.errorMessage + ". " : "") +
+        "Chưa xác nhận kết quả. Kiểm tra danh sách nhân sự trước khi thử lại." };
+    }
+    return { ok: true, message: successMessage };
+  }
+
   async function createStaffLive(payload: {
     fullName: string;
     email: string;
     phone: string;
     role: "MANAGER" | "GUARD";
   }): Promise<{ ok: boolean; message: string }> {
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
-    const res = await authedFetch<LiveStaffMember>(`/api/v1/partner/lots/${currentLot.id}/staff`, {
-      method: "POST",
-      body: payload,
-    });
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm nhân sự thất bại" };
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      message: `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập).`,
-    };
+    if (payload.role !== "MANAGER" && payload.role !== "GUARD") {
+      return { ok: false, message: "Vai trò nhân sự không hợp lệ." };
+    }
+    return runStaffMutation(
+      { method: "POST", suffix: "", body: payload },
+      data => data.role === payload.role && data.status === "ACTIVE" &&
+        data.fullName === payload.fullName.trim() &&
+        data.email === payload.email.trim().toLowerCase() &&
+        data.phone === payload.phone.trim().replace(/[\s.-]/g, "") &&
+        data.mustChangePassword === true,
+      `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập).`,
+    );
   }
 
   async function updateStaffStatusLive(
     roleGrantId: string,
     status: "ACTIVE" | "SUSPENDED"
   ): Promise<{ ok: boolean; message: string }> {
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
-    const res = await authedFetch<LiveStaffMember>(
-      `/api/v1/partner/lots/${currentLot.id}/staff/${roleGrantId}`,
-      { method: "PATCH", body: { status } }
+    const target = staffListProofRef.current?.rows.find(row => row.roleGrantId === roleGrantId);
+    if (!target || (target.role !== "MANAGER" && target.role !== "GUARD") ||
+        (target.status !== "ACTIVE" && target.status !== "SUSPENDED") ||
+        (status !== "ACTIVE" && status !== "SUSPENDED") || target.status === status ||
+        (status === "SUSPENDED" && target.userId === currentUser?.userId)) {
+      return { ok: false, message: "Không thể thay đổi trạng thái nhân sự này." };
+    }
+    return runStaffMutation(
+      { method: "PATCH", suffix: `/${encodeURIComponent(roleGrantId)}`, body: { status } },
+      data => data.roleGrantId === target.roleGrantId && data.userId === target.userId &&
+        data.role === target.role && data.status === status,
+      status === "SUSPENDED"
+        ? "Đã tạm ngừng nhân sự & thu hồi ngay phiên đăng nhập đang mở."
+        : "Đã kích hoạt lại nhân sự thành công.",
     );
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật trạng thái nhân sự thất bại" };
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      message:
-        status === "SUSPENDED"
-          ? "Đã tạm ngưng nhân sự & thu hồi ngay phiên đăng nhập đang mở."
-          : "Đã kích hoạt lại nhân sự thành công.",
-    };
   }
 
   async function assistedTopupLive(payload: AssistedTopupInput): Promise<AssistedTopupResult> {
