@@ -1,9 +1,9 @@
 "use client";
 
 // SRS Traceability: S01 (Control Auth & 2FA), Shell F
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Lock, ShieldCheck, X } from "lucide-react";
+import { Lock, ShieldCheck } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
 import { useControlRole } from "@/providers/RoleContext";
 
@@ -15,9 +15,7 @@ export default function ControlLoginPage() {
   const [otp, setOtp] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [forgotOpen, setForgotOpen] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState("");
-  const [forgotSent, setForgotSent] = useState(false);
+  const forgotDialog = useRef<HTMLDialogElement>(null);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -98,10 +96,8 @@ export default function ControlLoginPage() {
               <span className="font-label text-label-md text-text-main">Mật khẩu</span>
               <button
                 type="button"
-                onClick={() => {
-                  setForgotSent(false);
-                  setForgotOpen(true);
-                }}
+                aria-haspopup="dialog"
+                onClick={() => forgotDialog.current?.showModal()}
                 className="text-label-sm text-action-blue hover:underline"
               >
                 Quên mật khẩu?
@@ -146,70 +142,31 @@ export default function ControlLoginPage() {
         </div>
       </main>
 
-      {/* Forgot Password Dialog — Exact 1:1 Stitch V22 S01 */}
-      {forgotOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="forgot-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-text-main/50 p-4"
-        >
-          <div className="flex w-full max-w-md flex-col gap-4 rounded-2xl border border-border-default bg-surface p-6 shadow-lg">
-            <div className="flex items-center justify-between">
-              <h2 id="forgot-title" className="font-title text-card-title text-text-main">
-                Khôi phục mật khẩu nội bộ
-              </h2>
-              <button
-                type="button"
-                onClick={() => setForgotOpen(false)}
-                aria-label="Đóng"
-                className="rounded-sm p-2 hover:bg-surface-subtle"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setForgotSent(true);
-              }}
-              className="flex flex-col gap-4"
+      <dialog
+        ref={forgotDialog}
+        aria-labelledby="forgot-title"
+        aria-describedby="forgot-guidance"
+        className="m-auto w-[calc(100%-3rem)] max-w-md rounded-2xl border border-border-default bg-surface p-6 shadow-lg backdrop:bg-text-main/50"
+      >
+        <div className="flex flex-col gap-4">
+          <h2 id="forgot-title" className="font-title text-card-title text-text-main">
+            Khôi phục mật khẩu nội bộ
+          </h2>
+          <p id="forgot-guidance" className="text-body-sm text-text-secondary">
+            Hiện chưa hỗ trợ tự đặt lại mật khẩu qua email cho tài khoản Control.
+            Vui lòng liên hệ quản trị viên để được hỗ trợ. Màn hình này không gửi yêu cầu hay email.
+          </p>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => forgotDialog.current?.close()}
+              className="min-h-[44px] rounded-md border border-border-strong px-4 py-2 text-label-sm"
             >
-              <label className="flex flex-col gap-2">
-                <span className="font-label text-label-md text-text-main">Email công vụ (@smartpark.vn)</span>
-                <input
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="ten.nhanvien@smartpark.vn"
-                  className="min-h-[44px] w-full rounded-md border border-border-strong bg-surface px-3 text-body-sm"
-                />
-              </label>
-              {forgotSent ? (
-                <div className="rounded-md bg-success-bg p-3 text-body-sm text-on-success-bg">
-                  Đã gửi liên kết đặt lại mật khẩu và yêu cầu xác nhận 2FA tới email công vụ.
-                </div>
-              ) : null}
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setForgotOpen(false)}
-                  className="min-h-[44px] rounded-md border border-border-strong px-4 py-2 text-label-sm"
-                >
-                  Đóng
-                </button>
-                <button
-                  type="submit"
-                  className="min-h-[44px] rounded-md bg-action-blue px-4 py-2 font-label text-label-sm text-on-action-blue"
-                >
-                  Gửi yêu cầu
-                </button>
-              </div>
-            </form>
+              Đóng
+            </button>
           </div>
         </div>
-      ) : null}
+      </dialog>
     </div>
   );
 }
