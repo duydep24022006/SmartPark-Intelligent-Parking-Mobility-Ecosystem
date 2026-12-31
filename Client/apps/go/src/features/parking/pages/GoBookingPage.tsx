@@ -3,23 +3,18 @@
 // SRS Traceability: U18-U24 (Booking, Capacity Hold & Cancellation)
 import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
-import { AlertBanner, StatusBadge, formatShortVnTime } from "@smartpark/ui";
+import { AlertBanner } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
-
-const RES_STATUS_VI: Record<string, { label: string; tone: "success" | "warning" | "error" | "neutral" }> = {
-  CONFIRMED: { label: "Đang giữ suất", tone: "success" },
-  PENDING: { label: "Chờ xác nhận", tone: "warning" },
-  CHECKED_IN: { label: "Đã vào bãi", tone: "neutral" },
-  CANCELLED: { label: "Đã hủy", tone: "error" },
-  EXPIRED: { label: "Hết hạn", tone: "neutral" },
-  NO_SHOW: { label: "Không đến", tone: "error" },
-};
+import { BookingArrivalCard } from "../components/BookingArrivalCard";
 
 function GoBookingContent() {
   const searchParams = useSearchParams();
   const initialLotId = searchParams.get("lotId") ?? "";
-  const { publicLots, publicLotsStatus, reloadPublicLots, refreshExtrasLive, vehicles, reservations, createReservationLive, cancelReservationLive } = useGo();
+  const { backendConnected, userSmartId, publicLots, publicLotsStatus, reloadPublicLots, refreshExtrasLive, vehicles, reservations, createReservationLive, cancelReservationLive } = useGo();
+  // GoContext does not expose reservation read freshness. An authenticated
+  // dashboard identity only confirms that a snapshot was received, not current status.
+  const hasDashboard = backendConnected && Boolean(userSmartId && userSmartId !== "—");
   const [selectedLotId, setSelectedLotId] = useState(initialLotId);
   const [selectedVehicleId, setSelectedVehicleId] = useState("");
   const [timeSlot, setTimeSlot] = useState("30");
@@ -50,6 +45,7 @@ function GoBookingContent() {
   const [now, setNow] = useState<number | null>(null);
   const refreshed = useRef(new Set<string>());
   useEffect(() => {
+    if (!hasDashboard) return;
     const active = reservations.filter((r) => r.status === "CONFIRMED");
     if (!active.length) return;
     function tick() {
@@ -64,7 +60,7 @@ function GoBookingContent() {
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [reservations, refreshExtrasLive]);
+  }, [hasDashboard, reservations, refreshExtrasLive]);
 
   async function handleBook(e: FormEvent) {
     e.preventDefault();
@@ -101,7 +97,7 @@ function GoBookingContent() {
   return (
     <GoShell
       headerTitle="Đặt chỗ giữ suất"
-      headerSubtitle="Suất hết hạn 30 phút sau giờ hẹn nếu chưa vào bãi"
+      headerSubtitle="Theo dõi giờ hẹn và hạn giữ suất do hệ thống cung cấp"
       backHref="/discover"
       showBottomNav={false}
     >
@@ -187,48 +183,34 @@ function GoBookingContent() {
       </form>
 
       <section className="flex flex-col gap-3 rounded-2xl border border-border-default bg-surface p-4">
-        <h2 className="font-title text-card-title">Lịch sử đặt chỗ của bạn ({reservations.length})</h2>
-        {reservations.length === 0 ? (
-          <p className="text-body-sm text-text-secondary">Bạn chưa có đặt chỗ nào.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-title text-card-title">Lịch sử đặt chỗ của bạn{hasDashboard ? ` (${reservations.length})` : ""}</h2>
+          <button type="button" className="min-h-[44px] text-sm font-semibold text-action-blue underline"
+            onClick={() => void refreshExtrasLive()}>Cập nhật đặt chỗ</button>
+        </div>
+        {hasDashboard && (
+          <p className="text-body-sm text-text-secondary">
+            Dữ liệu đặt chỗ đã tải gần nhất, chưa xác nhận cập nhật trực tiếp. Kiểm tra lại trước khi đến bãi.
+          </p>
+        )}
+        {!hasDashboard ? (
+          <p className="text-body-sm text-text-secondary">Chưa xác nhận thông tin đặt chỗ. Vui lòng chờ hoặc cập nhật lại.</p>
+        ) : reservations.length === 0 ? (
+          <p className="text-body-sm text-text-secondary">Chưa thấy đặt chỗ trong dữ liệu đã tải.</p>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {reservations.map((r) => {
-              const meta = RES_STATUS_VI[r.status] ?? { label: r.status, tone: "neutral" as const };
-              const seconds = now === null ? null : Math.ceil((Date.parse(r.holdUntil) - now) / 1000);
-              const canCancel = r.status === "CONFIRMED" || r.status === "PENDING";
-              return (
-                <div key={r.id} className="flex flex-col gap-2 rounded-xl bg-surface-bg p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-text-main">{r.lotName}</div>
-                      <div className="font-mono text-xs text-text-secondary">
-                        {r.plate} • Dự kiến: {formatShortVnTime(r.arrivalAt)}
-                      </div>
-                      <div className="text-xs text-text-secondary">
-                        Hạn giữ suất: {formatShortVnTime(r.holdUntil)}
-                        {r.status === "CONFIRMED" && seconds !== null && (
-                          seconds > 0 ? <p>Ước tính còn {Math.floor(seconds / 60)} phút {seconds % 60} giây</p>
-                            : <button type="button" className="block min-h-10 text-action-blue underline"
-                                onClick={() => void refreshExtrasLive()}>Kiểm tra lại trạng thái</button>
-                        )}
-                        {(r.status === "EXPIRED" || r.status === "NO_SHOW") && <p>Suất đã được trả lại. Bạn có thể đặt lại.</p>}
-                      </div>
-                    </div>
-                    <StatusBadge tone={meta.tone}>{r.status === "CONFIRMED" && seconds !== null && seconds <= 0 ? "Cần cập nhật" : meta.label}</StatusBadge>
-                  </div>
-                  {canCancel ? (
-                    <button
-                      type="button"
-                      disabled={cancellingId === r.id}
-                      onClick={() => void handleCancel(r.id)}
-                      className="min-h-[40px] rounded-lg border border-error/50 bg-surface px-3 text-xs font-semibold text-error hover:bg-error-bg disabled:opacity-50"
-                    >
-                      {cancellingId === r.id ? "Đang hủy..." : "Hủy đặt chỗ & trả suất"}
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })}
+            {reservations.map((r) => (
+              <BookingArrivalCard
+                key={r.id}
+                reservation={r}
+                lot={publicLots.find((l) => l.id === r.lotId)}
+                lotsStatus={publicLotsStatus}
+                now={now}
+                cancelling={cancellingId === r.id}
+                onRefresh={() => void refreshExtrasLive()}
+                onCancel={() => void handleCancel(r.id)}
+              />
+            ))}
           </div>
         )}
       </section>
