@@ -66,6 +66,8 @@ interface RoleContextValue {
   liveMarketing: LiveMarketingOverview | null;
   liveMonitoring: LiveMonitoringOverview | null;
   monitoringState: "idle" | "loading" | "ready" | "unavailable";
+  monitoringScopeRevision: number;
+  monitoringActionPending: string | null;
   refreshMonitoring: () => Promise<void>;
   liveAuthSessions: LiveAuthSessionItem[];
   livePolicies: LivePlatformPolicies | null;
@@ -226,15 +228,19 @@ const validMonitoringDate = (value: unknown) => value == null ||
   (typeof value === "string" && Number.isFinite(Date.parse(value)));
 const knownMonitoringStatuses = new Set(["ACTIVE", "DEGRADED", "OFFLINE", "MAINTENANCE"]);
 const knownTelemetryModes = new Set(["LIVE_HEARTBEAT", "NO_HARDWARE_TELEMETRY", "SANDBOX_SIMULATED"]);
+function validMonitoringDevice(value: unknown): value is LiveMonitoringDevice {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const d = value as LiveMonitoringDevice;
+  return [d.id, d.name, d.lotId, d.lotName, d.gateCode, d.connectionType].every(v => typeof v === "string") &&
+    d.id.length > 0 && d.lotId.length > 0 && knownMonitoringStatuses.has(d.status) &&
+    typeof d.telemetryMode === "string" && knownTelemetryModes.has(d.telemetryMode) &&
+    (d.latencyMs === null || validMonitoringCount(d.latencyMs)) && validMonitoringDate(d.lastHeartbeatAt) &&
+    validMonitoringDate(d.lastSeenAt) && (d.pendingCommand == null || typeof d.pendingCommand === "string");
+}
 function validMonitoring(value: LiveMonitoringOverview | undefined | null): value is LiveMonitoringOverview {
   if (!value || !validMonitoringCount(value.totalDevices) || !validMonitoringCount(value.onlineDevices) ||
       !validMonitoringCount(value.warningDevices) || !validMonitoringCount(value.openIncidents) ||
-      !Array.isArray(value.devices) || value.devices.length !== value.totalDevices ||
-      !value.devices.every(d => !!d && [d.id,d.name,d.lotId,d.lotName,d.gateCode,d.connectionType].every(v => typeof v === "string") &&
-        d.id.length > 0 && knownMonitoringStatuses.has(d.status) &&
-        typeof d.telemetryMode === "string" && knownTelemetryModes.has(d.telemetryMode) &&
-        (d.latencyMs === null || validMonitoringCount(d.latencyMs)) && validMonitoringDate(d.lastHeartbeatAt) &&
-        validMonitoringDate(d.lastSeenAt) && (d.pendingCommand == null || typeof d.pendingCommand === "string"))) return false;
+      !Array.isArray(value.devices) || value.devices.length !== value.totalDevices || !value.devices.every(validMonitoringDevice)) return false;
 
   // The current server response is a complete list, not a paginated subset.
   // Its counters and measured average are calculated from these same device rows.
@@ -291,6 +297,17 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const [liveMonitoring, setLiveMonitoring] = useState<LiveMonitoringOverview | null>(null);
   const [monitoringState, setMonitoringState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const monitoringGeneration = useRef(0);
+  const monitoringProof = useRef<{ token: string; epoch: number; role: PlatformRole; generation: number; snapshot: LiveMonitoringOverview } | null>(null);
+  const monitoringAction = useRef<string | null>(null);
+  const [monitoringActionPending, setMonitoringActionPending] = useState<string | null>(null);
+  const [monitoringScopeRevision, setMonitoringScopeRevision] = useState(0);
+  const invalidateMonitoring = useCallback(() => {
+    monitoringGeneration.current++;
+    monitoringProof.current = null;
+    setLiveMonitoring(null);
+    setMonitoringState("idle");
+    setMonitoringScopeRevision(revision => revision + 1);
+  }, []);
   const [liveAuthSessions, setLiveAuthSessions] = useState<LiveAuthSessionItem[]>([]);
   const [livePolicies, setLivePolicies] = useState<LivePlatformPolicies | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
@@ -300,9 +317,9 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     clearControlLots(); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
     setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
     setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
-    monitoringGeneration.current++; setLiveMonitoring(null); setMonitoringState("idle");
+    invalidateMonitoring();
     setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
-  }, [clearLotGovernance, clearControlLots]);
+  }, [clearLotGovernance, clearControlLots, invalidateMonitoring]);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
       roleRef.current = nextRole;
@@ -315,6 +332,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
 
   const beginMonitoring = useCallback(() => {
     const generation = ++monitoringGeneration.current;
+    monitoringProof.current = null;
     setLiveMonitoring(null);
     setMonitoringState("loading");
     return generation;
@@ -326,6 +344,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       const res = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
       if (!latest()) return;
       if (res.ok && validMonitoring(res.data)) {
+        monitoringProof.current = { token, epoch: sessionEpoch.current, role: roleRef.current, generation, snapshot: res.data };
         setLiveMonitoring(res.data);
         setMonitoringState("ready");
         return;
@@ -458,13 +477,14 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
 
   const saveToken = useCallback((token: string | null) => {
     if (tokenRef.current !== token) {
+      invalidateMonitoring();
       clearLotGovernance();
       clearControlLots();
       setGovernanceSessionRevision(revision => revision + 1);
     }
     tokenRef.current = token;
     if (!token) { loadGeneration.current++; clearProtected(); }
-  }, [clearProtected, clearLotGovernance, clearControlLots]);
+  }, [clearProtected, clearLotGovernance, clearControlLots, invalidateMonitoring]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
@@ -482,7 +502,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           setBackendConnected(true);
           const changedToken = tokenRef.current !== refreshRes.data.accessToken;
           saveToken(refreshRes.data.accessToken);
-          if (changedToken) void readControlLots(refreshRes.data.accessToken, activeRole);
+          if (changedToken) {
+            void readControlLots(refreshRes.data.accessToken, activeRole);
+            void refreshMonitoring();
+          }
           return refreshRes.data.accessToken;
         }
       }
@@ -495,7 +518,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       return null;
     },
-    [saveToken, onOtpLoginRoute, readControlLots]
+    [saveToken, onOtpLoginRoute, readControlLots, refreshMonitoring]
   );
 
   const authedFetch = useCallback(
@@ -1130,25 +1153,50 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     return { ok: true, message: "Đã cập nhật trạng thái/giá trị chiến dịch thành công." };
   }
 
-  async function performDeviceActionLive(
+  const performDeviceActionLive = useCallback(async (
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE" | "SET_OFFLINE",
     reason?: string
-  ): Promise<ActionResult> {
-    const res = await authedFetch<LiveMonitoringDevice>(`/api/v1/super-admin/monitoring/devices/${deviceId}/action`, {
-      method: "POST",
-      body: { action, reason },
-    });
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thao tác thiết bị thất bại" };
-    await refreshControlSlice("monitoring");
-    return {
-      ok: true,
-      message:
-        action === "PING" || action === "RESTART"
-          ? `Đã gửi yêu cầu ${action} tới thiết bị (đang chờ tín hiệu heartbeat xác nhận thực tế).`
-          : `Đã cập nhật trạng thái thiết bị (${action}) thành công.`,
-    };
-  }
+  ): Promise<ActionResult> => {
+    const proof = monitoringProof.current;
+    const sameScope = () => Boolean(proof && !authTransition.current && tokenRef.current === proof.token &&
+      sessionEpoch.current === proof.epoch && roleRef.current === proof.role);
+    const device = proof?.snapshot.devices.find(d => d.id === deviceId);
+    const queue = action === "PING" || action === "RESTART";
+    const expectedStatus = action === "SET_DEGRADED" ? "DEGRADED" : action === "SET_MAINTENANCE" ? "MAINTENANCE" : action === "SET_OFFLINE" ? "OFFLINE" : null;
+    if (!proof || !sameScope() || monitoringGeneration.current !== proof.generation || !device ||
+        (proof.role !== "SYS_ADMIN" && proof.role !== "SYS_SUPPORT") || (!queue && !expectedStatus)) {
+      return { ok: false, message: "Chưa xác nhận thiết bị hoặc quyền trong phiên hiện tại. Hãy làm mới trạng thái." };
+    }
+    if (monitoringAction.current || (queue && device.pendingCommand === `${action}_REQUESTED`)) {
+      return { ok: false, message: "Đã có yêu cầu đang chờ xác nhận. Không gửi lặp lại." };
+    }
+    monitoringAction.current = deviceId;
+    setMonitoringActionPending(deviceId);
+    try {
+      // No automatic token refresh / retry for a device mutation. Re-read server
+      // status after an uncertain result rather than replaying the command.
+      const res = await smartParkFetch<unknown>(`/api/v1/super-admin/monitoring/devices/${encodeURIComponent(deviceId)}/action`, {
+        method: "POST", token: proof.token, body: { action, reason },
+      });
+      const current = sameScope();
+      const receipt = res.ok && validMonitoringDevice(res.data) && res.data.id === deviceId && res.data.lotId === device.lotId &&
+        (queue ? res.data.pendingCommand === `${action}_REQUESTED` : res.data.status === expectedStatus);
+      // Even an obsolete command may have changed the same shared device. A fresh
+      // authorized read uses the current bearer only, cannot adopt the old result,
+      // and keeps actions locked until the new snapshot arrives or fails closed.
+      if (tokenRef.current && !authTransition.current) await refreshMonitoring();
+      if (!current || !sameScope()) return { ok: false, message: "Phiên làm việc đã thay đổi. Không sử dụng biên nhận cũ." };
+      if (!receipt) return { ok: false, message: "Chưa xác nhận kết quả thao tác thiết bị. Không tự gửi lại yêu cầu; hãy kiểm tra dữ liệu mới." };
+      const refreshed = monitoringProof.current !== null;
+      const status = refreshed ? "" : " Chưa tải được trạng thái mới.";
+      return { ok: true, message: queue ? `Máy chủ ghi nhận yêu cầu ${action}; đang chờ heartbeat xác nhận thực tế.${status}` :
+        `Máy chủ xác nhận cập nhật trạng thái thiết bị (${action}).${status}` };
+    } finally {
+      monitoringAction.current = null;
+      setMonitoringActionPending(null);
+    }
+  }, [refreshMonitoring]);
 
   async function changeOwnPasswordLive(currentPassword: string, newPassword: string): Promise<ActionResult> {
     const epoch = sessionEpoch.current;
@@ -1236,6 +1284,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMarketing,
       liveMonitoring,
       monitoringState,
+      monitoringScopeRevision,
+      monitoringActionPending,
       refreshMonitoring,
       liveAuthSessions,
       livePolicies,
@@ -1293,6 +1343,8 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMarketing,
       liveMonitoring,
       monitoringState,
+      monitoringScopeRevision,
+      monitoringActionPending,
       refreshMonitoring,
       liveAuthSessions,
       livePolicies,
@@ -1300,6 +1352,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       refreshControlData,
       loginWithCredentials,
       loginWithEmailOtp,
+      performDeviceActionLive,
       lotGovernance,
       governanceSessionRevision,
       readLotGovernance,

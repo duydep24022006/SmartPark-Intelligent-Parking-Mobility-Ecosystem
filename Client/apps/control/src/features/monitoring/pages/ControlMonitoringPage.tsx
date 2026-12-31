@@ -27,10 +27,12 @@ function telemetry(mode?: string) {
 }
 
 export default function ControlMonitoringPage() {
-  const { role, backendConnected, liveMonitoring, monitoringState, refreshMonitoring, performDeviceActionLive } = useControlRole();
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const { role, backendConnected, liveMonitoring, monitoringState, monitoringScopeRevision, monitoringActionPending: busyId, refreshMonitoring, performDeviceActionLive } = useControlRole();
+  const scope = JSON.stringify([role, monitoringScopeRevision]);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const pending = useRef(false);
-  const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ scope: string; tone: "success" | "error"; text: string } | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<DeviceFilter>("ALL");
 
@@ -46,18 +48,18 @@ export default function ControlMonitoringPage() {
     devices.every(d => d.latencyMs == null || d.latencyMs <= 0 || d.telemetryMode === "LIVE_HEARTBEAT");
 
   async function runAction(deviceId: string, action: "PING" | "RESTART" | "SET_MAINTENANCE") {
-    if (!ready || !canOperate || pending.current || !devices.some(d => d.id === deviceId && statusLabels.has(d.status))) return;
+    if (!ready || !canOperate || busyId !== null || pending.current || !devices.some(d => d.id === deviceId && statusLabels.has(d.status))) return;
     pending.current = true;
-    setBusyId(deviceId);
     setNotice(null);
     try {
       const res = await performDeviceActionLive(deviceId, action);
-      setNotice({ tone: res.ok ? "success" : "error", text: res.message });
-      if (!res.ok) await refreshMonitoring();
+      if (scopeRef.current === scope) setNotice({ scope, tone: res.ok ? "success" : "error", text: res.message });
     } catch {
-      setNotice({ tone: "error", text: "Chưa xác nhận kết quả thao tác. Hãy làm mới trạng thái trước khi thử lại." });
-      await refreshMonitoring();
-    } finally { pending.current = false; setBusyId(null); }
+      if (scopeRef.current === scope) {
+        setNotice({ scope, tone: "error", text: "Chưa xác nhận kết quả thao tác. Hãy làm mới trạng thái trước khi thử lại." });
+        await refreshMonitoring();
+      }
+    } finally { pending.current = false; }
   }
 
   return (
@@ -83,7 +85,8 @@ export default function ControlMonitoringPage() {
           tone={!monitoring ? "default" : monitoring.openIncidents > 0 ? "warning" : "success"} />
       </section>
 
-      {notice ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
+      {notice?.scope === scope ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
+      {busyId !== null ? <p role="status" className="text-sm text-text-secondary">Đang xác nhận một yêu cầu thiết bị; không gửi lặp lại.</p> : null}
 
       <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-section-title">Thiết bị đã xác nhận</h2>
@@ -118,8 +121,8 @@ export default function ControlMonitoringPage() {
                 </dl>
                 {d.pendingCommand ? <p className="mt-2 break-words text-xs font-semibold text-action-blue">Chờ phản hồi: {d.pendingCommand}</p> : null}
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {d.status === "ACTIVE" ? <button type="button" aria-label={`Ping kiểm tra ${d.name}`} disabled={!canOperate || busyId !== null || !statusLabels.has(d.status)} onClick={() => void runAction(d.id,"PING")} className={actionButton}>Ping kiểm tra</button>
-                    : <button type="button" aria-label={`Khởi động lại ${d.name}`} disabled={!canOperate || busyId !== null || !statusLabels.has(d.status)} onClick={() => void runAction(d.id,"RESTART")} className={actionButton}>Khởi động lại</button>}
+                  {d.status === "ACTIVE" ? <button type="button" aria-label={`Ping kiểm tra ${d.name}`} disabled={!canOperate || busyId !== null || !statusLabels.has(d.status) || d.pendingCommand === "PING_REQUESTED"} onClick={() => void runAction(d.id,"PING")} className={actionButton}>Ping kiểm tra</button>
+                    : <button type="button" aria-label={`Khởi động lại ${d.name}`} disabled={!canOperate || busyId !== null || !statusLabels.has(d.status) || d.pendingCommand === "RESTART_REQUESTED"} onClick={() => void runAction(d.id,"RESTART")} className={actionButton}>Khởi động lại</button>}
                   {d.status !== "MAINTENANCE" ? <button type="button" aria-label={`Bảo trì ${d.name}`} disabled={!canOperate || busyId !== null || !statusLabels.has(d.status)} onClick={() => void runAction(d.id,"SET_MAINTENANCE")} className={actionButton}>Bảo trì</button> : null}
                 </div>
               </li>)}
