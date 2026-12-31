@@ -11,107 +11,20 @@ import {
   formatShortVnTime,
   formatVnd,
   hasCoordinates,
-  type LotType,
   type MapLotPoint,
-  type OperatingMode,
   type SessionLifecycleState,
 } from "@smartpark/ui";
-import { CheckCircle2, Info, RefreshCw, ShieldAlert, Sliders } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
 import { controlSessionPricing } from "@/features/lot/types/control-system-session";
 import type { ParkingLotItem } from "@/lib/mock-data";
+import { ControlLotGovernancePanel, LOT_TYPE_LABELS, OPERATING_MODE_LABELS } from "@/features/lot/components/ControlLotGovernancePanel";
 
 const ParkingLotsMap = dynamic(
   () => import("@smartpark/ui").then((mod) => mod.ParkingLotsMap),
   { ssr: false }
 );
-
-type CapabilityKey =
-  | "MANUAL_ENTRY"
-  | "QR_SCAN"
-  | "PHOTO_CAPTURE"
-  | "RESIDENT_MANAGEMENT"
-  | "MONTHLY_PASS"
-  | "GUEST_PARKING"
-  | "CASH_PAYMENT"
-  | "WALLET_PAYMENT"
-  | "RESERVATION"
-  | "SHIFT_MANAGEMENT"
-  | "MULTI_GATE"
-  | "ALPR"
-  | "AUTO_BARRIER";
-
-type UiPresetOption = "LITE" | "STANDARD" | "ADVANCED";
-
-interface LotGovernanceRecord {
-  lotType: LotType;
-  operatingMode: OperatingMode;
-  uiPreset: UiPresetOption;
-  configVersion: number;
-  capabilities: Record<CapabilityKey, boolean>;
-}
-
-const CAPABILITY_ITEMS: { key: CapabilityKey; label: string; hint: string }[] = [
-  { key: "MANUAL_ENTRY", label: "Vào/Ra thủ công", hint: "Ghi nhận biển số trực tiếp tại cổng" },
-  { key: "QR_SCAN", label: "Quét QR / SmartID", hint: "Xác thực vào/ra qua mã QR động" },
-  { key: "PHOTO_CAPTURE", label: "Chụp ảnh đối soát", hint: "Lưu ảnh bằng chứng vào/ra" },
-  { key: "RESIDENT_MANAGEMENT", label: "Quản lý cư dân", hint: "Duyệt hộ dân và xe cư dân" },
-  { key: "MONTHLY_PASS", label: "Vé tháng", hint: "Phát hành và gia hạn vé tháng" },
-  { key: "GUEST_PARKING", label: "Khách vãng lai", hint: "Nhận xe chưa đăng ký tài khoản" },
-  { key: "CASH_PAYMENT", label: "Thu tiền mặt", hint: "Thanh toán tiền mặt và sổ quỹ ca" },
-  { key: "WALLET_PAYMENT", label: "Thanh toán Ví / QR", hint: "Thu phí không tiền mặt tự động" },
-  { key: "RESERVATION", label: "Đặt chỗ trước", hint: "Giữ suất theo hạn mức sức chứa" },
-  { key: "SHIFT_MANAGEMENT", label: "Bàn giao ca", hint: "Mở ca và đối soát quỹ cuối ca" },
-  { key: "MULTI_GATE", label: "Đa làn cổng", hint: "Quản lý đồng thời nhiều cổng vào/ra" },
-  { key: "ALPR", label: "Camera ALPR", hint: "Đọc biển số tự động qua camera" },
-  { key: "AUTO_BARRIER", label: "Barrier tự động", hint: "Tự động mở cần chắn khi hợp lệ" },
-];
-
-const LOT_TYPE_LABELS: Record<LotType, string> = {
-  HOUSEHOLD: "Hộ gia đình",
-  MINI_APARTMENT: "Chung cư mini",
-  RESIDENTIAL: "Chung cư / Khu dân cư",
-  OFFICE: "Tòa nhà văn phòng",
-  COMMERCIAL: "Thương mại / Trung tâm",
-  PUBLIC: "Bãi công cộng",
-};
-
-const OPERATING_MODE_LABELS: Record<OperatingMode, string> = {
-  MANUAL: "Thủ công",
-  SEMI_AUTO: "Bán tự động",
-  AUTOMATED: "Tự động",
-};
-
-const UI_PRESET_LABELS: Record<UiPresetOption, string> = {
-  LITE: "Tinh gọn",
-  STANDARD: "Tiêu chuẩn",
-  ADVANCED: "Nâng cao",
-};
-
-const EMPTY_CAPABILITIES: Record<CapabilityKey, boolean> = {
-  MANUAL_ENTRY: false,
-  QR_SCAN: false,
-  PHOTO_CAPTURE: false,
-  RESIDENT_MANAGEMENT: false,
-  MONTHLY_PASS: false,
-  GUEST_PARKING: false,
-  CASH_PAYMENT: false,
-  WALLET_PAYMENT: false,
-  RESERVATION: false,
-  SHIFT_MANAGEMENT: false,
-  MULTI_GATE: false,
-  ALPR: false,
-  AUTO_BARRIER: false,
-};
-
-const EMPTY_GOVERNANCE: LotGovernanceRecord = {
-  lotType: "COMMERCIAL",
-  operatingMode: "MANUAL",
-  uiPreset: "STANDARD",
-  configVersion: 0,
-  capabilities: EMPTY_CAPABILITIES,
-};
 
 type DisplaySessionState = SessionLifecycleState | "CANCELLED" | "PENDING_PRICING" | "PRICING_UNCONFIRMED";
 type WorkspacePanel = "sessions" | "network" | "governance";
@@ -139,26 +52,24 @@ export default function ControlLotsAndSessionsPage() {
     liveLots,
     liveSessions,
     refreshControlData,
-    updateLotCapabilitiesLive,
+    governanceSessionRevision,
   } = useControlRole();
   const [lots, setLots] = useState<ParkingLotItem[]>([]);
-  const [governanceByLot, setGovernanceByLot] = useState<Record<string, LotGovernanceRecord>>({});
   const [selectedLotId, setSelectedLotId] = useState<string>("");
-  const [reason, setReason] = useState("");
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   const [filterState, setFilterState] = useState<string>("ALL");
   const [plateQuery, setPlateQuery] = useState("");
   const [panel, setPanel] = useState<WorkspacePanel>("sessions");
   const [refreshing, setRefreshing] = useState(false);
+  const [governanceRefreshRevision, setGovernanceRefreshRevision] = useState(0);
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   async function handleRefresh() {
     setRefreshing(true);
     setRefreshFailed(false);
     try {
       await refreshControlData();
+      if (panel === "governance") setGovernanceRefreshRevision(revision => revision + 1);
     } catch {
       setRefreshFailed(true);
     } finally {
@@ -169,10 +80,7 @@ export default function ControlLotsAndSessionsPage() {
   useEffect(() => {
     if (!backendConnected || liveLots.length === 0) {
       setLots([]);
-      setGovernanceByLot({});
       setSelectedLotId("");
-      setReason("");
-      setFeedback(null);
       return;
     }
     const mappedLots: ParkingLotItem[] = liveLots.map((l) => ({
@@ -185,114 +93,14 @@ export default function ControlLotsAndSessionsPage() {
       snapshot: { capacity: l.capacity, present: l.present, held: l.held },
       status: l.status === "ACTIVE" ? "ONLINE" : "DEGRADED",
     }));
-    const mappedGov: Record<string, LotGovernanceRecord> = {};
-    for (const l of liveLots) {
-      const caps = {} as Record<CapabilityKey, boolean>;
-      for (const item of CAPABILITY_ITEMS) {
-        caps[item.key] = Boolean(l.capabilities[item.key]);
-      }
-      mappedGov[l.id] = {
-        lotType: l.lotType,
-        operatingMode: l.operatingMode === "SEMI_AUTOMATED" ? "SEMI_AUTO" : l.operatingMode,
-        uiPreset: l.uiPreset,
-        configVersion: l.configVersion,
-        capabilities: caps,
-      };
-    }
     setLots(mappedLots);
-    setGovernanceByLot(mappedGov);
     setSelectedLotId((prev) => (prev && mappedLots.some((m) => m.id === prev) ? prev : mappedLots[0]!.id));
   }, [backendConnected, liveLots]);
 
   const selectedLot = backendConnected && liveLots.length > 0
     ? lots.find((l) => l.id === selectedLotId) ?? lots[0] ?? null
     : null;
-  const currentConfig = selectedLot ? (governanceByLot[selectedLot.id] ?? EMPTY_GOVERNANCE) : EMPTY_GOVERNANCE;
-
-  const [draftLotType, setDraftLotType] = useState<LotType>(currentConfig.lotType);
-  const [draftMode, setDraftMode] = useState<OperatingMode>(currentConfig.operatingMode);
-  const [draftPreset, setDraftPreset] = useState<UiPresetOption>(currentConfig.uiPreset);
-  const [draftCaps, setDraftCaps] = useState<Record<CapabilityKey, boolean>>(
-    currentConfig.capabilities
-  );
-
-  useEffect(() => {
-    if (!selectedLot) return;
-    const cfg = governanceByLot[selectedLot.id];
-    if (!cfg) return;
-    setDraftLotType(cfg.lotType);
-    setDraftMode(cfg.operatingMode);
-    setDraftPreset(cfg.uiPreset);
-    setDraftCaps({ ...cfg.capabilities });
-  }, [selectedLot, governanceByLot]);
-
-  const canModifyGovernance = role === "SYS_ADMIN" && Boolean(selectedLot) && backendConnected;
-  const canViewGovernance = role === "SYS_ADMIN" || role === "SYS_SUPPORT";
-
-  function handleSelectLot(lotId: string) {
-    setSelectedLotId(lotId);
-    const nextCfg = governanceByLot[lotId];
-    if (nextCfg) {
-      setDraftLotType(nextCfg.lotType);
-      setDraftMode(nextCfg.operatingMode);
-      setDraftPreset(nextCfg.uiPreset);
-      setDraftCaps({ ...nextCfg.capabilities });
-    }
-    setReason("");
-    setFeedback(null);
-  }
-
-  function handleToggleCapability(key: CapabilityKey) {
-    if (!canModifyGovernance) return;
-    setDraftCaps((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-    setFeedback(null);
-  }
-
-  async function handleSaveLotGovernance() {
-    if (!selectedLot) return;
-    if (!canModifyGovernance) {
-      setFeedback({
-        tone: "error",
-        text: "Chỉ Quản trị hệ thống mới có quyền cập nhật mô hình và khả năng vận hành của bãi xe.",
-      });
-      return;
-    }
-
-    const trimmedReason = reason.trim();
-    if (trimmedReason.length < 5) {
-      setFeedback({
-        tone: "error",
-        text: "Vui lòng nhập lý do thay đổi tối thiểu 5 ký tự để lưu vào nhật ký kiểm toán.",
-      });
-      return;
-    }
-
-    if (!backendConnected || saving) return;
-    setSaving(true);
-    try {
-      const apiMode = draftMode === "SEMI_AUTO" ? "SEMI_AUTOMATED" : draftMode;
-      const result = await updateLotCapabilitiesLive(selectedLot.id, currentConfig.configVersion, {
-        lotType: draftLotType,
-        operatingMode: apiMode,
-        uiPreset: draftPreset,
-        capabilities: { ...draftCaps },
-        reason: trimmedReason,
-      });
-      if (!result.ok) {
-        setFeedback({ tone: "error", text: result.message });
-        return;
-      }
-      setReason("");
-      setFeedback({ tone: "success", text: result.message });
-    } catch {
-      setFeedback({ tone: "error", text: "Chưa xác nhận được kết quả lưu. Hãy tải lại cấu hình để kiểm tra." });
-    } finally {
-      setSaving(false);
-    }
-  }
+  function handleSelectLot(lotId: string) { setSelectedLotId(lotId); }
 
   const effectiveSessions = (backendConnected ? liveSessions : []).map((s) => {
     const pricing = controlSessionPricing(s);
@@ -330,7 +138,6 @@ export default function ControlLotsAndSessionsPage() {
     return matchState && matchPlate;
   });
 
-  const enabledCount = CAPABILITY_ITEMS.filter((item) => draftCaps[item.key]).length;
 
   const adminMapLots: MapLotPoint[] = useMemo(
     () =>
@@ -507,7 +314,7 @@ export default function ControlLotsAndSessionsPage() {
       ) : null}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {backendConnected && liveLots.length > 0 ? lots.map((lot) => {
-          const cfg = governanceByLot[lot.id];
+          const configVersion = liveLots.find(row => row.id === lot.id)?.configVersion;
           const isSelected = selectedLot ? lot.id === selectedLot.id : false;
           return (
             <div
@@ -525,7 +332,7 @@ export default function ControlLotsAndSessionsPage() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
-                  {cfg ? <StatusBadge tone="info">v{cfg.configVersion}</StatusBadge> : null}
+                  {Number.isSafeInteger(configVersion) && Number(configVersion) >= 1 ? <StatusBadge tone="info">v{configVersion} (đã tải)</StatusBadge> : null}
                   <StatusBadge tone={lot.status === "ONLINE" ? "success" : "warning"}>
                     {lot.status === "ONLINE" ? "Đang hoạt động" : "Không hoạt động"}
                   </StatusBadge>
@@ -548,196 +355,8 @@ export default function ControlLotsAndSessionsPage() {
 
         </>
       ) : (
-      <section className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <Sliders className="mt-0.5 h-5 w-5 shrink-0 text-primary-blue" aria-hidden="true" />
-            <div>
-              <h2 className="font-title text-base font-semibold text-primary-navy">
-                Quản trị mô hình bãi & Khả năng vận hành
-              </h2>
-              <p className="text-xs text-text-secondary">
-                Phê duyệt loại hình bãi, chế độ vận hành và bật/tắt khả năng có kiểm soát phiên bản
-                và nhật ký kiểm toán
-              </p>
-            </div>
-          </div>
-          {selectedLot ? <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="info">Phiên bản v{currentConfig.configVersion}</StatusBadge>
-            <StatusBadge tone="success">
-              {enabledCount}/{CAPABILITY_ITEMS.length} khả năng bật
-            </StatusBadge>
-          </div> : null}
-        </div>
-
-        {role === "SYS_SUPPORT" ? (
-          <AlertBanner tone="info">
-            Vai trò CSKH chỉ được kiểm tra cấu hình bãi xe ở chế độ chỉ đọc; chỉ Quản trị hệ thống
-            được phép lưu thay đổi.
-          </AlertBanner>
-        ) : null}
-
-        {role === "SYS_ACCOUNTANT" ? (
-          <AlertBanner tone="warning">
-            Vai trò Kế toán nền tảng không có quyền xem chi tiết vận hành kỹ thuật hoặc chỉnh sửa
-            cấu hình bãi xe.
-          </AlertBanner>
-        ) : null}
-
-        {canViewGovernance && !selectedLot ? <AlertBanner tone="warning">Chưa xác nhận bãi xe. Không thể chỉnh cấu hình khi dữ liệu chưa tải.</AlertBanner> : null}
-        {canViewGovernance && selectedLot ? (
-          <>
-            <div className="flex items-start gap-2 rounded-lg border border-primary-blue/20 bg-primary-blue/5 p-3 text-xs text-text-main">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary-blue" aria-hidden="true" />
-              <span>
-                Tắt khả năng vận hành của bãi xe không xóa dữ liệu phiên cũ và không làm gián đoạn
-                luồng thanh toán hoặc xuất bãi của các xe đang ở trong bãi.
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="font-semibold text-primary-navy">Bãi xe đang cấu hình</span>
-                <select
-                  value={selectedLot?.id ?? ""}
-                  onChange={(e) => handleSelectLot(e.target.value)}
-                  aria-label="Chọn bãi xe cần cấu hình"
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-sm text-text-main"
-                >
-                  {lots.map((lot) => (
-                    <option key={lot.id} value={lot.id}>
-                      {lot.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="font-semibold text-primary-navy">Loại hình bãi</span>
-                <select
-                  value={draftLotType}
-                  disabled={!canModifyGovernance}
-                  onChange={(e) => setDraftLotType(e.target.value as LotType)}
-                  aria-label="Chọn loại hình bãi xe"
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle"
-                >
-                  {(Object.keys(LOT_TYPE_LABELS) as LotType[]).map((type) => (
-                    <option key={type} value={type}>
-                      {LOT_TYPE_LABELS[type]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="font-semibold text-primary-navy">Chế độ vận hành</span>
-                <select
-                  value={draftMode}
-                  disabled={!canModifyGovernance}
-                  onChange={(e) => setDraftMode(e.target.value as OperatingMode)}
-                  aria-label="Chọn chế độ vận hành bãi xe"
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle"
-                >
-                  {(Object.keys(OPERATING_MODE_LABELS) as OperatingMode[]).map((mode) => (
-                    <option key={mode} value={mode}>
-                      {OPERATING_MODE_LABELS[mode]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="font-semibold text-primary-navy">Mức giao diện</span>
-                <select
-                  value={draftPreset}
-                  disabled={!canModifyGovernance}
-                  onChange={(e) => setDraftPreset(e.target.value as UiPresetOption)}
-                  aria-label="Chọn mức giao diện vận hành"
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle"
-                >
-                  {(Object.keys(UI_PRESET_LABELS) as UiPresetOption[]).map((preset) => (
-                    <option key={preset} value={preset}>
-                      {UI_PRESET_LABELS[preset]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {CAPABILITY_ITEMS.map((item) => {
-                const enabled = draftCaps[item.key];
-                return (
-                  <label
-                    key={item.key}
-                    className={`flex items-start justify-between gap-2.5 rounded-lg border p-3 ${
-                      enabled
-                        ? "border-primary-blue/40 bg-primary-blue/5"
-                        : "border-border-default bg-surface"
-                    } ${canModifyGovernance ? "cursor-pointer" : "cursor-not-allowed opacity-75"}`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold text-primary-navy">{item.label}</div>
-                      <div className="text-xs text-text-secondary">{item.hint}</div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      disabled={!canModifyGovernance}
-                      onChange={() => handleToggleCapability(item.key)}
-                      aria-label={`Khả năng ${item.label}`}
-                      className="mt-0.5 h-4 w-4 shrink-0 accent-primary-blue"
-                    />
-                  </label>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col gap-3 border-t border-border-default pt-4 sm:flex-row sm:items-end">
-              <label className="flex flex-1 flex-col gap-1 text-xs">
-                <span className="font-semibold text-primary-navy">
-                  Lý do phê duyệt / điều chỉnh cấu hình *
-                </span>
-                <input
-                  type="text"
-                  value={reason}
-                  disabled={!canModifyGovernance}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="Nhập lý do cập nhật cấu hình để lưu vào nhật ký kiểm toán..."
-                  className="min-h-[40px] rounded-md border border-border-strong bg-surface px-3 text-sm text-text-main disabled:cursor-not-allowed disabled:bg-surface-subtle"
-                />
-              </label>
-              <button
-                type="button"
-                disabled={!canModifyGovernance || saving}
-                onClick={handleSaveLotGovernance}
-                className="min-h-[40px] shrink-0 rounded-md bg-primary-navy px-4 text-sm font-semibold text-white hover:bg-primary-navy/90 disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-text-secondary"
-              >
-                {saving ? "Đang lưu…" : "Lưu cấu hình bãi xe"}
-              </button>
-            </div>
-
-            {feedback ? (
-              <div
-                role="status"
-                className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${
-                  feedback.tone === "success"
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-                    : "border-rose-200 bg-rose-50 text-rose-800"
-                }`}
-              >
-                {feedback.tone === "success" ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                ) : (
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                )}
-                <span>{feedback.text}</span>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-      </section>
-
+      <ControlLotGovernancePanel key={JSON.stringify([selectedLot?.id, role, governanceSessionRevision, governanceRefreshRevision])}
+        lots={lots} lotId={selectedLot?.id ?? ""} onSelectLot={handleSelectLot} />
       )}
     </ControlShell>
   );

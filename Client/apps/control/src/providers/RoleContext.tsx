@@ -34,6 +34,10 @@ import {
 import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
 import type { AuditLogItem } from "@/lib/mock-data";
 import type { ControlSystemSession } from "@/features/lot/types/control-system-session";
+import { parseGovernance, confirmedGovernanceReceipt, validGovernanceUpdate, governanceFlags, type GovernanceRead, type GovernanceSnapshot, type GovernanceUpdate } from "@/features/lot/types/control-lot-governance";
+
+type GovernanceRequest = { lotId: string; token: string; epoch: number; role: PlatformRole };
+const EMPTY_GOVERNANCE_READ: GovernanceRead = { lotId: "", status: "idle", snapshot: null };
 
 export interface ActionResult {
   ok: boolean;
@@ -110,17 +114,11 @@ interface RoleContextValue {
     }
   ) => Promise<ActionResult>;
   adjustLotCapacityLive: (lotId: string, newTotalCapacity: number, reason: string) => Promise<ActionResult>;
-  updateLotCapabilitiesLive: (
-    lotId: string,
-    configVersion: number,
-    payload: {
-      lotType?: string;
-      operatingMode?: string;
-      uiPreset?: string;
-      capabilities: Record<string, boolean>;
-      reason: string;
-    }
-  ) => Promise<ActionResult>;
+  lotGovernance: GovernanceRead;
+  governanceSessionRevision: number;
+  readLotGovernance: (lotId: string) => Promise<void>;
+  clearLotGovernance: () => void;
+  updateLotCapabilitiesLive: (lotId: string, configVersion: number, payload: GovernanceUpdate) => Promise<ActionResult>;
   updatePostpaidLive: (
     userId: string,
     payload: { creditLimit?: number; creditStatus?: string; reason: string }
@@ -258,6 +256,16 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const authTransition = useRef(false);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
+  const governanceRequest = useRef<GovernanceRequest | null>(null);
+  const governanceProof = useRef<{ request: GovernanceRequest; snapshot: GovernanceSnapshot } | null>(null);
+  const governanceMutations = useRef(new Set<string>());
+  const [lotGovernance, setLotGovernance] = useState<GovernanceRead>(EMPTY_GOVERNANCE_READ);
+  const [governanceSessionRevision, setGovernanceSessionRevision] = useState(0);
+  const clearLotGovernance = useCallback(() => {
+    governanceRequest.current = null;
+    governanceProof.current = null;
+    setLotGovernance(EMPTY_GOVERNANCE_READ);
+  }, []);
   const [liveSessions, setLiveSessions] = useState<ControlSystemSession[]>([]);
   const [livePostpaid, setLivePostpaid] = useState<LivePostpaidAccount[]>([]);
   const [liveCustomers, setLiveCustomers] = useState<LiveCustomerSummary[]>([]);
@@ -277,12 +285,13 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const clearProtected = useCallback(() => {
+    clearLotGovernance();
     setLiveLots([]); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
     setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
     setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
     monitoringGeneration.current++; setLiveMonitoring(null); setMonitoringState("idle");
     setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
-  }, []);
+  }, [clearLotGovernance]);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
       roleRef.current = nextRole;
@@ -422,9 +431,13 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   }, [beginMonitoring, readMonitoring]);
 
   const saveToken = useCallback((token: string | null) => {
+    if (tokenRef.current !== token) {
+      clearLotGovernance();
+      setGovernanceSessionRevision(revision => revision + 1);
+    }
     tokenRef.current = token;
     if (!token) { loadGeneration.current++; clearProtected(); }
-  }, [clearProtected]);
+  }, [clearProtected, clearLotGovernance]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
@@ -825,33 +838,64 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     return { ok: true, message: `Đã điều chỉnh sức chứa tổng lên ${newTotalCapacity} chỗ trên hệ thống.` };
   }
 
-  async function updateLotCapabilitiesLive(
-    lotId: string,
-    configVersion: number,
-    payload: {
-      lotType?: string;
-      operatingMode?: string;
-      uiPreset?: string;
-      capabilities: Record<string, boolean>;
-      reason: string;
+  // Dedicated configuration operations never replay a mutation with a changed token or scope.
+  const readLotGovernance = useCallback(async (lotId: string) => {
+    clearLotGovernance();
+    const token = tokenRef.current, epoch = sessionEpoch.current, activeRole = roleRef.current;
+    if (!lotId || !token || authTransition.current || !["SYS_ADMIN", "SYS_SUPPORT"].includes(activeRole)) {
+      setLotGovernance({ lotId, status: "forbidden", snapshot: null });
+      return;
     }
-  ): Promise<ActionResult> {
-    const res = await authedFetch<{ configVersion: number }>(
-      `/api/v1/super-admin/lots/${lotId}/capabilities`,
-      {
-        method: "PATCH",
-        ifMatch: `"${configVersion}"`,
-        body: payload,
+    const request = { lotId, token, epoch, role: activeRole };
+    governanceRequest.current = request;
+    const current = () => governanceRequest.current === request && !authTransition.current &&
+      tokenRef.current === token && sessionEpoch.current === epoch && roleRef.current === activeRole;
+    setLotGovernance({ lotId, status: "loading", snapshot: null });
+    const response = await smartParkFetch<unknown>(`/api/v1/super-admin/lots/${encodeURIComponent(lotId)}/capabilities`, { token });
+    if (!current()) return;
+    const snapshot = response.ok ? parseGovernance(response.data, lotId) : null;
+    if (snapshot) governanceProof.current = { request, snapshot };
+    setLotGovernance({ lotId, status: snapshot ? "ready" : response.status === 401 || response.status === 403 ? "forbidden" : "error", snapshot });
+  }, [clearLotGovernance]);
+
+  const updateLotCapabilitiesLive = useCallback(async (lotId: string, configVersion: number, payload: GovernanceUpdate): Promise<ActionResult> => {
+    const proof = governanceProof.current, request = proof?.request;
+    const current = () => Boolean(proof && request && governanceProof.current === proof && governanceRequest.current === request &&
+      request.lotId === lotId && request.role === "SYS_ADMIN" && roleRef.current === request.role && tokenRef.current === request.token &&
+      sessionEpoch.current === request.epoch && !authTransition.current && proof.snapshot.configVersion === configVersion);
+    if (!proof || !request || !current() || !validGovernanceUpdate(payload)) return { ok: false, message: "Chưa xác nhận quyền hoặc phiên bản cấu hình của bãi đang chọn. Hãy tải lại." };
+    const key = JSON.stringify([request.epoch, lotId, request.role]);
+    if (governanceMutations.current.has(key)) return { ok: false, message: "Đang lưu cấu hình, không gửi lại yêu cầu." };
+    governanceMutations.current.add(key);
+    try {
+      const response = await smartParkFetch<unknown>(`/api/v1/super-admin/lots/${encodeURIComponent(lotId)}/capabilities`, {
+        method: "PATCH", token: request.token, ifMatch: `"${configVersion}"`, body: { ...payload, reason: payload.reason.trim() },
+      });
+      if (!current()) {
+        const latestRequest = governanceRequest.current, latestProof = governanceProof.current;
+        // A→B→A can return to a stale vN while an old A write is finishing. Re-read
+        // only the currently matching verified session/lot; never use the old receipt.
+        if (latestRequest?.lotId === lotId && latestRequest.token === request.token && latestRequest.epoch === request.epoch &&
+            latestRequest.role === request.role && tokenRef.current === request.token && sessionEpoch.current === request.epoch &&
+            roleRef.current === request.role && !authTransition.current && (!latestProof || latestProof.snapshot.configVersion <= configVersion)) {
+          void readLotGovernance(lotId);
+        }
+        return { ok: false, message: "Phạm vi phiên hoặc bãi đã thay đổi. Hãy kiểm tra cấu hình hiện tại." };
       }
-    );
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật cấu hình bãi xe thất bại" };
-    await refreshControlSlice("lots");
-    return {
-      ok: true,
-      newVersion: res.data?.configVersion ?? configVersion + 1,
-      message: `Đã lưu cấu hình lên hệ thống (phiên bản v${res.data?.configVersion ?? configVersion + 1}) và ghi nhật ký kiểm toán.`,
-    };
-  }
+      const receipt = response.ok ? confirmedGovernanceReceipt(response.data, lotId, configVersion, payload) : null;
+      if (!receipt) {
+        governanceProof.current = null;
+        setLotGovernance({ lotId, status: response.status === 401 || response.status === 403 ? "forbidden" : "error", snapshot: null });
+        return { ok: false, message: response.status === 409 ? "Phiên bản cấu hình đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu." : "Chưa xác nhận kết quả lưu cấu hình. Không tự gửi lại; hãy tải lại cấu hình." };
+      }
+      governanceProof.current = { request, snapshot: receipt };
+      setLotGovernance({ lotId, status: "ready", snapshot: receipt });
+      setLiveLots(rows => Array.isArray(rows) ? rows.map(lot => lot.id === lotId ? { ...lot, lotType: receipt.lotType,
+        operatingMode: receipt.operatingMode, uiPreset: receipt.uiPreset, configVersion: receipt.configVersion,
+        capabilities: governanceFlags(receipt) } : lot) : rows);
+      return { ok: true, newVersion: receipt.configVersion, message: `Máy chủ xác nhận đã lưu cấu hình (phiên bản v${receipt.configVersion}).` };
+    } finally { governanceMutations.current.delete(key); }
+  }, [readLotGovernance]);
 
   async function updatePostpaidLive(
     userId: string,
@@ -1175,6 +1219,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       fetchPartnerKycLive,
       reviewPartnerKycLive,
       adjustLotCapacityLive,
+      lotGovernance,
+      governanceSessionRevision,
+      readLotGovernance,
+      clearLotGovernance,
       updateLotCapabilitiesLive,
       updatePostpaidLive,
       sendPostpaidReminderLive,
@@ -1221,6 +1269,11 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       refreshControlData,
       loginWithCredentials,
       loginWithEmailOtp,
+      lotGovernance,
+      governanceSessionRevision,
+      readLotGovernance,
+      clearLotGovernance,
+      updateLotCapabilitiesLive,
     ]
   );
 
