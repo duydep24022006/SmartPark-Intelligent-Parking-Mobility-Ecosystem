@@ -1,6 +1,7 @@
 package com.smartpark.modules.pass.service;
 
 import com.smartpark.common.api.ApiException;
+import com.smartpark.common.api.ApiErrorResponse;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
@@ -62,18 +63,25 @@ public class PartnerServicePlanService {
         if (request == null || request.name() == null || request.name().isBlank()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Vui lòng nhập tên gói dịch vụ hợp lệ");
         }
+        String name = request.name().trim();
+        if (name.length() > CreateServicePlanRequest.MAX_NAME_LENGTH) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, CreateServicePlanRequest.NAME_TOO_LONG,
+                    List.of(new ApiErrorResponse.FieldErrorItem("name", CreateServicePlanRequest.NAME_TOO_LONG)));
+        }
         if (request.price() < 0 || request.price() > MAX_PLAN_PRICE_VND) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Đơn giá gói dịch vụ phải từ 0 đến 100.000.000 ₫");
         }
         int days = request.validDays() != null ? request.validDays() : 30;
-        if (days < 1 || days > 365) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Thời hạn gói dịch vụ phải từ 1 đến 365 ngày");
+        if (days < 1 || days > CreateServicePlanRequest.MAX_VALID_DAYS) {
+            String message = "Thời hạn gói dịch vụ phải từ 1 đến 365 ngày";
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, message,
+                    List.of(new ApiErrorResponse.FieldErrorItem("validDays", message)));
         }
         UUID id = UUID.randomUUID();
         String vt = normalizeVehicleType(request.vehicleType());
         jdbcTemplate.update(
                 "INSERT INTO pass_plans (id, lot_id, name, vehicle_type, price, valid_days, active) VALUES (?, ?, ?, ?, ?, ?, TRUE)",
-                id, lotId, request.name().trim(), vt, request.price(), days
+                id, lotId, name, vt, request.price(), days
         );
         auditService.record(
                 principal.userId(),
@@ -82,8 +90,8 @@ public class PartnerServicePlanService {
                 "PASS_PLAN",
                 id,
                 null,
-                Map.of("name", request.name().trim(), "price", request.price(), "vehicleType", vt, "validDays", days),
-                "Thêm gói dịch vụ / biểu phí mới: " + request.name().trim()
+                Map.of("name", name, "price", request.price(), "vehicleType", vt, "validDays", days),
+                "Thêm gói dịch vụ / biểu phí mới: " + name
         );
         return listServices(lotId).stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow();
     }

@@ -10,9 +10,9 @@ public record CreateCampaignRequest(
         @NotBlank(message = "Mã chiến dịch không được để trống")
         @Size(max = 50, message = "Mã chiến dịch tối đa 50 ký tự")
         String code,
-        @Size(max = 200, message = "Tên chiến dịch tối đa 200 ký tự")
+        @Size(max = CreateCampaignRequest.MAX_TITLE_LENGTH, message = CreateCampaignRequest.TITLE_TOO_LONG)
         String title,
-        @Size(max = 150, message = "Tên đối tác tài trợ tối đa 150 ký tự")
+        @Size(max = CreateCampaignRequest.MAX_PARTNER_NAME_LENGTH, message = CreateCampaignRequest.PARTNER_NAME_TOO_LONG)
         String partnerName,
         @NotBlank(message = "Loại giảm giá không được để trống")
         @Size(max = 30, message = "Loại giảm giá tối đa 30 ký tự")
@@ -27,4 +27,9 @@ public record CreateCampaignRequest(
         Instant validUntil,
         @Max(value = 3650, message = "Số ngày hiệu lực tối đa 3650 ngày")
         Integer validDays
-) {}
+) {
+    public static final int MAX_TITLE_LENGTH = 150;
+    public static final int MAX_PARTNER_NAME_LENGTH = 100;
+    public static final String TITLE_TOO_LONG = "Tên chiến dịch tối đa 150 ký tự";
+    public static final String PARTNER_NAME_TOO_LONG = "Tên đối tác tài trợ tối đa 100 ký tự";
+}

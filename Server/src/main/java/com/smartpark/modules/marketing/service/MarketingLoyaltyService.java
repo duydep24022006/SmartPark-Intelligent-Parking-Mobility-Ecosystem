@@ -2,6 +2,7 @@ package com.smartpark.modules.marketing.service;
 
 import com.smartpark.common.util.ControlCredentialSupport;
 import com.smartpark.common.api.ApiException;
+import com.smartpark.common.api.ApiErrorResponse;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.security.SmartParkPrincipal;
@@ -161,6 +162,14 @@ public class MarketingLoyaltyService {
         String sponsorPartner = (request.partnerName() == null || request.partnerName().isBlank())
                 ? "SmartPark"
                 : request.partnerName().trim();
+        if (title.length() > CreateCampaignRequest.MAX_TITLE_LENGTH) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, CreateCampaignRequest.TITLE_TOO_LONG,
+                    List.of(new ApiErrorResponse.FieldErrorItem("title", CreateCampaignRequest.TITLE_TOO_LONG)));
+        }
+        if (sponsorPartner.length() > CreateCampaignRequest.MAX_PARTNER_NAME_LENGTH) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, CreateCampaignRequest.PARTNER_NAME_TOO_LONG,
+                    List.of(new ApiErrorResponse.FieldErrorItem("partnerName", CreateCampaignRequest.PARTNER_NAME_TOO_LONG)));
+        }
         long maxDiscount = request.maxDiscount() != null
                 ? request.maxDiscount()
                 : ("FIXED_VND".equals(discountType) ? request.discountValue() : 100_000L);
