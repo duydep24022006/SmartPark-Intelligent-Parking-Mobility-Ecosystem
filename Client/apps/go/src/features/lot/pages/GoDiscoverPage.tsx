@@ -4,7 +4,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bike, Car, LocateFixed, MapPin, Navigation, Search } from "lucide-react";
 import {
   CAPACITY_LEVEL_LEGEND,
@@ -16,7 +16,9 @@ import {
 } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
-import { FILTER_TYPES, LOT_TYPE_VI, spaces, vehicles, type Vehicle, type SortOrder } from "../discovery";
+import { FILTER_TYPES, LOT_TYPE_VI, normalizeLotSearch, spaces, vehicles, type Vehicle, type SortOrder } from "../discovery";
+
+const DISCOVERY_PAGE_SIZE = 24;
 
 const ParkingLotsMap = dynamic(
   () => import("@smartpark/ui").then((mod) => mod.ParkingLotsMap),
@@ -35,10 +37,22 @@ export default function GoDiscoverPage() {
   const [vehicle, setVehicle] = useState<Vehicle>("all");
   const [order, setOrder] = useState<SortOrder>("default");
   const [locating, setLocating] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(DISCOVERY_PAGE_SIZE);
+  const revealFocusLotId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (revealFocusLotId.current !== null) {
+      document.getElementById(`discover-lot-${revealFocusLotId.current}`)?.focus();
+      revealFocusLotId.current = null;
+    }
+  }, [visibleLimit]);
 
   function handleLocateMe() {
     setUserLocation(null);
-    if (order === "nearest") setOrder("default");
+    if (order === "nearest") {
+      setOrder("default");
+      setVisibleLimit(DISCOVERY_PAGE_SIZE);
+    }
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGpsNotice("Trình duyệt không hỗ trợ định vị GPS.");
       return;
@@ -49,6 +63,7 @@ export default function GoDiscoverPage() {
       (pos) => {
         setLocating(false);
         setOrder("nearest");
+        setVisibleLimit(DISCOVERY_PAGE_SIZE);
         setUserLocation({
           lat: Math.round(pos.coords.latitude * 1_000_000) / 1_000_000,
           lng: Math.round(pos.coords.longitude * 1_000_000) / 1_000_000,
@@ -64,15 +79,15 @@ export default function GoDiscoverPage() {
   }
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeLotSearch(query.trim());
     const list = publicLots
       .filter((l) => {
         const matchType = typeFilter === "ALL" || l.lotType === typeFilter;
         const matchQuery =
           !q ||
-          l.name.toLowerCase().includes(q) ||
-          l.address.toLowerCase().includes(q) ||
-          (LOT_TYPE_VI[l.lotType] ?? l.lotType).toLowerCase().includes(q);
+          normalizeLotSearch(l.name).includes(q) ||
+          normalizeLotSearch(l.address).includes(q) ||
+          normalizeLotSearch(LOT_TYPE_VI[l.lotType] ?? l.lotType).includes(q);
         return matchType && matchQuery && (vehicle === "all" || spaces(l, vehicle) > 0);
       })
       .map((l) => ({
@@ -94,6 +109,18 @@ export default function GoDiscoverPage() {
       !filtered.some((lot) => lot.id === selectedLotId))) {
     setSelectedLotId(null);
   }
+
+  // Keep the complete filtered dataset for all map markers and search/sort.
+  // Render just the leading window and, if selected from a distant marker,
+  // its single additional card rather than expanding hundreds of cards.
+  const visibleLots = useMemo(() => {
+    const leading = filtered.slice(0, visibleLimit);
+    if (selectedLotId === null) return leading;
+    const selectedIndex = filtered.findIndex((lot) => lot.id === selectedLotId);
+    const selected = filtered[selectedIndex];
+    return selectedIndex >= visibleLimit && selected ? [...leading, selected] : leading;
+  }, [filtered, selectedLotId, visibleLimit]);
+  const selectedOutsideWindow = visibleLots.length > Math.min(visibleLimit, filtered.length);
 
   const mapPoints: MapLotPoint[] = useMemo(
     () =>
@@ -125,7 +152,7 @@ export default function GoDiscoverPage() {
           <input
             type="search"
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setSelectedLotId(null); }}
+            onChange={(e) => { setQuery(e.target.value); setSelectedLotId(null); setVisibleLimit(DISCOVERY_PAGE_SIZE); }}
             placeholder="Tìm bãi xe theo tên, địa chỉ..."
             className="min-h-[46px] w-full rounded-xl border border-border-strong bg-surface pl-9 pr-3 text-body-sm"
           />
@@ -151,7 +178,10 @@ export default function GoDiscoverPage() {
           value={vehicle}
           onChange={(event) => {
             const value = event.target.value;
-            if (value === "all" || value === "motorbike" || value === "car") setVehicle(value);
+            if (value === "all" || value === "motorbike" || value === "car") {
+              setVehicle(value);
+              setVisibleLimit(DISCOVERY_PAGE_SIZE);
+            }
           }}
         >
           {Object.entries(vehicles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -163,7 +193,10 @@ export default function GoDiscoverPage() {
           disabled={locating}
           onChange={(event) => {
             const value = event.target.value;
-            if (value === "default" || value === "spaces" || (value === "nearest" && userLocation)) setOrder(value);
+            if (value === "default" || value === "spaces" || (value === "nearest" && userLocation)) {
+              setOrder(value);
+              setVisibleLimit(DISCOVERY_PAGE_SIZE);
+            }
           }}
         >
           <option value="default">Mặc định</option>
@@ -178,7 +211,7 @@ export default function GoDiscoverPage() {
             key={code}
             aria-pressed={typeFilter === code}
             type="button"
-            onClick={() => { setTypeFilter(code); setSelectedLotId(null); }}
+            onClick={() => { setTypeFilter(code); setSelectedLotId(null); setVisibleLimit(DISCOVERY_PAGE_SIZE); }}
             className={`min-h-11 shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
               typeFilter === code
                 ? "bg-primary-navy text-white"
@@ -232,7 +265,7 @@ export default function GoDiscoverPage() {
             </p>
             <button
               type="button"
-              onClick={() => void reloadPublicLots()}
+              onClick={() => { setVisibleLimit(DISCOVERY_PAGE_SIZE); void reloadPublicLots(); }}
               className="min-h-[44px] rounded-lg bg-action-blue px-4 py-2 font-label text-xs font-semibold text-on-action-blue hover:bg-action-blue-hover"
             >
               Thử lại
@@ -245,7 +278,7 @@ export default function GoDiscoverPage() {
             </p>
             <button
               type="button"
-              onClick={() => void reloadPublicLots()}
+              onClick={() => { setVisibleLimit(DISCOVERY_PAGE_SIZE); void reloadPublicLots(); }}
               className="min-h-[44px] rounded-lg border border-border-strong bg-surface-bg px-4 py-2 font-label text-xs font-semibold text-primary-navy hover:bg-surface-subtle"
             >
               Tải lại danh sách
@@ -263,6 +296,7 @@ export default function GoDiscoverPage() {
                 setTypeFilter("ALL");
                 setVehicle("all");
                 setSelectedLotId(null);
+                setVisibleLimit(DISCOVERY_PAGE_SIZE);
               }}
               className="min-h-[44px] rounded-lg border border-border-strong bg-surface-bg px-4 py-2 font-label text-xs font-semibold text-primary-navy hover:bg-surface-subtle"
             >
@@ -270,7 +304,13 @@ export default function GoDiscoverPage() {
             </button>
           </div>
         ) : null}
-        {publicLotsStatus === "ready" ? filtered.map((lot) => {
+        {publicLotsStatus === "ready" && filtered.length > 0 ? (
+          <p role="status" className="text-xs font-medium text-text-secondary">
+            Hiển thị {visibleLots.length}/{filtered.length} bãi xe
+            {selectedOutsideWindow ? " (gồm bãi đang chọn ngoài danh sách đầu)" : ""}
+          </p>
+        ) : null}
+        {publicLotsStatus === "ready" ? visibleLots.map((lot) => {
           const usedPct = lot.capacity > 0 ? Math.min(100, Math.round(((lot.present + lot.held) / lot.capacity) * 100)) : 0;
           const capMeta = getLotCapacityColorMeta(lot.available, lot.capacity);
           const isSelected = selectedLotId === lot.id;
@@ -287,6 +327,7 @@ export default function GoDiscoverPage() {
                   <h2 className="font-title text-card-title text-text-main">
                     <button
                       type="button"
+                      id={`discover-lot-${lot.id}`}
                       className="min-h-11 min-w-11 text-left"
                       aria-pressed={isSelected}
                       onClick={(event) => {
@@ -360,6 +401,20 @@ export default function GoDiscoverPage() {
             </article>
           );
         }) : null}
+        {publicLotsStatus === "ready" && visibleLimit < filtered.length ? (
+          <button
+            type="button"
+            onClick={() => {
+              const nextLot = filtered[visibleLimit];
+              if (!nextLot) return;
+              revealFocusLotId.current = nextLot.id;
+              setVisibleLimit((limit) => limit + DISCOVERY_PAGE_SIZE);
+            }}
+            className="min-h-[44px] rounded-lg border border-border-strong bg-surface px-4 py-2 font-label text-xs font-semibold text-primary-navy hover:bg-surface-subtle"
+          >
+            Xem thêm bãi xe
+          </button>
+        ) : null}
       </div>
     </GoShell>
   );

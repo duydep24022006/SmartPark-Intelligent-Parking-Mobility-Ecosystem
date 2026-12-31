@@ -28,3 +28,8 @@ export function spaces(lot: {
   if (vehicle === "motorbike") return lot.motorbikeAvailable ?? 0;
   return lot.available;
 }
+
+// Match Vietnamese accented and unaccented names, addresses and lot type labels.
+export function normalizeLotSearch(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/đ/g, "d");
+}
