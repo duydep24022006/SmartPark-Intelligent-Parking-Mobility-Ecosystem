@@ -4,7 +4,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bike, Car, LocateFixed, MapPin, Navigation, Search } from "lucide-react";
 import {
   CAPACITY_LEVEL_LEGEND,
@@ -39,6 +39,27 @@ export default function GoDiscoverPage() {
   const [locating, setLocating] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(DISCOVERY_PAGE_SIZE);
   const revealFocusLotId = useRef<string | null>(null);
+  const selectingMapByKeyboard = useRef(false);
+  const mapFocusLotId = useRef<string | null>(null);
+
+  // Only keyboard activation moves focus to the corresponding accessible list button.
+  const handleMapSelect = useCallback((lotId: string) => {
+    if (selectingMapByKeyboard.current) {
+      const existing = document.getElementById(`discover-lot-${lotId}`);
+      if (existing) existing.focus();
+      else mapFocusLotId.current = lotId;
+    }
+    setSelectedLotId(lotId);
+  }, []);
+
+  useEffect(() => {
+    if (mapFocusLotId.current !== null) {
+      if (mapFocusLotId.current === selectedLotId) {
+        document.getElementById(`discover-lot-${selectedLotId}`)?.focus();
+      }
+      mapFocusLotId.current = null;
+    }
+  }, [selectedLotId]);
 
   useEffect(() => {
     if (revealFocusLotId.current !== null) {
@@ -205,7 +226,7 @@ export default function GoDiscoverPage() {
         </select>
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
+      <div role="group" aria-label="Loại bãi xe" className="flex gap-1.5 overflow-x-auto pb-1">
         {FILTER_TYPES.map((code) => (
           <button
             key={code}
@@ -224,17 +245,32 @@ export default function GoDiscoverPage() {
       </div>
 
       {publicLotsStatus === "ready" && mapPoints.length > 0 ? (
-        <ParkingLotsMap
-          lots={mapPoints}
-          selectedLotId={selectedLotId}
-          onSelectLot={setSelectedLotId}
-          userLocation={userLocation}
-          roleView="DRIVER"
-          heightClass="h-[260px]"
-          title="Bản đồ bãi xe (Ấn vào bãi để xem chỗ trống Xe máy / Ô tô)"
-          primaryActionLabel="Đặt chỗ giữ suất"
-          onPrimaryAction={(lot) => router.push(`/booking?lotId=${lot.id}`)}
-        />
+        <div
+          className="min-w-0 [overflow-wrap:anywhere]"
+          onKeyDownCapture={(event) => {
+            const marker = event.target;
+            // The fallback map exposes focusable markers; bridge Enter/Space to its existing selection event.
+            if (!(marker instanceof HTMLElement) || !marker.classList.contains("parking-point") ||
+                (event.key !== "Enter" && event.key !== " ")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            selectingMapByKeyboard.current = true;
+            try { marker.click(); }
+            finally { selectingMapByKeyboard.current = false; }
+          }}
+        >
+          <ParkingLotsMap
+            lots={mapPoints}
+            selectedLotId={selectedLotId}
+            onSelectLot={handleMapSelect}
+            userLocation={userLocation}
+            roleView="DRIVER"
+            heightClass="h-[260px]"
+            title="Bản đồ bãi xe (Ấn vào bãi để xem chỗ trống Xe máy / Ô tô)"
+            primaryActionLabel="Đặt chỗ giữ suất"
+            onPrimaryAction={(lot) => router.push(`/booking?lotId=${lot.id}`)}
+          />
+        </div>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface px-3 py-2 text-[11px] font-medium text-text-secondary">
@@ -323,7 +359,7 @@ export default function GoDiscoverPage() {
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                   <h2 className="font-title text-card-title text-text-main">
                     <button
                       type="button"
@@ -340,7 +376,7 @@ export default function GoDiscoverPage() {
                   </h2>
                   <p className="flex items-center gap-1 text-body-sm text-text-secondary">
                     <MapPin className="h-3.5 w-3.5 shrink-0 text-action-blue" aria-hidden="true" />
-                    <span>
+                    <span className="min-w-0">
                       {lot.address} • {LOT_TYPE_VI[lot.lotType] ?? lot.lotType}
                       {typeof lot.distanceKm === "number" ? ` • ${lot.distanceKm} km theo đường thẳng` : ""}
                     </span>
