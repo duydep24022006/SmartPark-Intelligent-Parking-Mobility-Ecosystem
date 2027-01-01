@@ -95,9 +95,9 @@ async function progressive(browser, width, height) {
       fs.mkdirSync(screenshots, { recursive: true }); await lastCard.scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(screenshots, "discover-selected-beyond-window-390.png") });
     }
-    await cards.first().getByRole("button").press("Space");
+    await cards.first().locator('button[id^="discover-lot-"]').press("Space");
     await expectResults(page, PAGE_SIZE, 100, fixture.slice(0, PAGE_SIZE));
-    assert.equal(await cards.first().getByRole("button").getAttribute("aria-pressed"), "true");
+    assert.equal(await cards.first().locator('button[id^="discover-lot-"]').getAttribute("aria-pressed"), "true");
     await marker.click(); await expectResults(page, PAGE_SIZE + 1, 100, [...fixture.slice(0, PAGE_SIZE), last]);
     await showMore.focus(); await page.keyboard.press("Enter");
     await expectResults(page, PAGE_SIZE * 2 + 1, 100, [...fixture.slice(0, PAGE_SIZE * 2), last]);

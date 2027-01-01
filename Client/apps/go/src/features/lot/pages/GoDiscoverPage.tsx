@@ -15,6 +15,7 @@ import {
   type MapLotPoint,
 } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
+import { ArrivalHistoryPanel } from "../components/ArrivalHistoryPanel";
 import { useGo } from "@/providers/GoContext";
 import { FILTER_TYPES, LOT_TYPE_VI, normalizeLotSearch, spaces, vehicles, type Vehicle, type SortOrder } from "../discovery";
 
@@ -434,6 +435,7 @@ export default function GoDiscoverPage() {
                   Đặt chỗ giữ suất
                 </Link>
               </div>
+              {isSelected && lot.lotType === "PUBLIC" ? <ArrivalHistoryPanel key={lot.id} lotId={lot.id} /> : null}
             </article>
           );
         }) : null}
