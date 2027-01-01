@@ -7,6 +7,7 @@ import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
 import com.smartpark.modules.audit.service.AuditService;
 import com.smartpark.modules.parking.dto.response.GateEvidenceDto;
+import com.smartpark.modules.parking.dto.response.WalkInEvidenceClaimDto;
 import com.smartpark.modules.parking.repository.GateEvidenceRepository;
 import com.smartpark.modules.parking.repository.GateEvidenceRepository.Row;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +39,7 @@ public class GateEvidenceService {
     private final boolean enabled;
     private final long quotaBytes;
     private final Semaphore imageOperations = new Semaphore(4);
+    private final WalkInEntryEvidenceService preEntry;
 
     public GateEvidenceService(GateEvidenceRepository repo, GateEvidenceStore store,
                                TenantAuthorizationService auth, AuditService audit, Clock clock,
@@ -47,7 +49,21 @@ public class GateEvidenceService {
         this.repo=repo; this.store=store; this.auth=auth; this.audit=audit; this.clock=clock;
         this.tx=new TransactionTemplate(manager); this.enabled=enabled; this.quotaBytes=quotaBytes;
         if (quotaBytes <= 0 || quotaBytes > HARD_CAP) throw new IllegalStateException("Invalid gate evidence quota");
+        this.preEntry=enabled?new WalkInEntryEvidenceService(repo,store,auth,audit,clock,manager,true,quotaBytes,imageOperations):null;
     }
+
+    WalkInEntryEvidenceService preEntryClaims(){return preEntry;}
+    public WalkInEvidenceClaimDto stageWalkInEntry(UUID lot,UUID gate,UUID request,String plate,String type,byte[] bytes){
+        if(preEntry==null)throw unavailable();
+        var result=preEntry.upload(lot,gate,request,plate,type,bytes);
+        return new WalkInEvidenceClaimDto(result.imageId(),result.capturedAt(),result.expiresAt(),
+                result.historicalAttached()?WalkInEvidenceClaimDto.State.ATTACHED:WalkInEvidenceClaimDto.State.READY_FOR_CONFIRMATION);
+    }
+    public WalkInEvidenceClaimDto walkInEntryClaimStatus(UUID lot,UUID gate,UUID request){
+        if(preEntry==null)throw unavailable();
+        return preEntry.status(lot,gate,request);
+    }
+    boolean cleanupPreEntryOne(){return preEntry!=null&&preEntry.cleanupOne();}
 
     public record UploadResult(GateEvidenceDto evidence, boolean created) {}
     private record Reservation(Row row, UUID lease, boolean replay) {}

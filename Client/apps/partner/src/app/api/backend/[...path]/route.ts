@@ -86,6 +86,14 @@ async function proxyRequest(
     return NextResponse.json({ code: "ASSISTED_TOPUP_RETIRED", message: "Bãi xe không còn nhận nạp hộ ví." },
       { status: 410, headers: { "Cache-Control": "no-store" } });
   }
+  const walkInQr = /^api\/v1\/partner\/lots\/[^/]+\/walk-in-entry(?:-qr)?(?:\/|$)/i.test(cleanRelPath);
+  const exactWalkInQr = /^api\/v1\/partner\/lots\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:walk-in-entry-qr\/verify|walk-in-entry\/confirm)$/.test(cleanRelPath);
+  const gateDirectory = /^api\/v1\/partner\/lots\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/walk-in-entry\/gates$/.test(cleanRelPath);
+  const captureNamespace = /^api\/v1\/partner\/lots\/[^/]+\/gates\/[^/]+\/walk-in-entry-evidence(?:\/|$)/i.test(cleanRelPath);
+  const canonicalUuidSegment = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  const captureRoute = new RegExp(`^api/v1/partner/lots/(${canonicalUuidSegment})/gates/(${canonicalUuidSegment})/walk-in-entry-evidence(?:/(${canonicalUuidSegment}))?$`).exec(cleanRelPath);
+  const captureUpload = Boolean(captureRoute && !captureRoute[3]);
+  const privateWalkIn = walkInQr || captureNamespace;
   const otpNamespace = /(?:^|\/)email-otp(?:\/|$)/i.test(cleanRelPath);
   const otpRequest = cleanRelPath === "api/v1/auth/partner/email-otp/request";
   const otpLogin = cleanRelPath === "api/v1/auth/partner/email-otp/login";
@@ -125,10 +133,33 @@ async function proxyRequest(
   const binaryUpload = Boolean(evidenceRoute?.[1]);
   const binaryContent = Boolean(evidenceRoute?.[2]);
   const json = (body: unknown, init: ResponseInit) => {
-    if(!evidence && !emailOtp && !handover)return NextResponse.json(body,init);
+    if(!evidence && !emailOtp && !privateWalkIn && !handover)return NextResponse.json(body,init);
     const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
     return NextResponse.json(body,{...init,headers});
   };
+  if (walkInQr) {
+    if ((!exactWalkInQr && !gateDirectory) || request.nextUrl.search) return json({code:"VALIDATION_ERROR"},{status:400});
+    if (request.method!==(gateDirectory?"GET":"POST")) return json({code:"METHOD_NOT_ALLOWED"},{status:405});
+    if (!request.headers.get("authorization")) return json({code:"AUTH_REQUIRED"},{status:401});
+    const site=request.headers.get("sec-fetch-site");
+    if(site!==null && site!=="same-origin")return json({code:"FORBIDDEN"},{status:403});
+    if(!gateDirectory && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
+      return json({code:"UNSUPPORTED_MEDIA_TYPE"},{status:415});
+  }
+  if (captureNamespace) {
+    if(!captureRoute || request.nextUrl.search)return json({code:"VALIDATION_ERROR"},{status:400});
+    if(request.method!==(captureUpload?"POST":"GET"))return json({code:"METHOD_NOT_ALLOWED"},{status:405});
+    if(!request.headers.get("authorization"))return json({code:"AUTH_REQUIRED"},{status:401});
+    const site=request.headers.get("sec-fetch-site");
+    if(site!==null&&site!=="same-origin")return json({code:"FORBIDDEN"},{status:403});
+    if(captureUpload){
+      if(request.headers.get("content-type")?.trim().toLowerCase()!=="image/jpeg")
+        return json({code:"UNSUPPORTED_MEDIA_TYPE"},{status:415});
+      const key=request.headers.get("idempotency-key"),plate=request.headers.get("x-actual-plate"),type=request.headers.get("x-vehicle-type");
+      if(!key||!new RegExp("^"+canonicalUuidSegment+"$").test(key)||!plate||!/^[A-Z0-9]{5,15}$/.test(plate)||
+         !type||!["CAR","MOTORBIKE","BICYCLE","EBIKE","TRUCK"].includes(type))return json({code:"VALIDATION_ERROR"},{status:400});
+    }
+  }
   if(evidence && ((binaryUpload && request.method!=="POST") || (!binaryUpload && request.method!=="GET"))) {
     return json({code:"METHOD_NOT_ALLOWED"},{status:405});
   }
@@ -155,7 +186,7 @@ async function proxyRequest(
   }
 
   const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader && Number(contentLengthHeader) > (binaryUpload ? MAX_EVIDENCE_BYTES : MAX_BODY_BYTES)) {
+  if (contentLengthHeader && Number(contentLengthHeader) > (binaryUpload || captureUpload ? MAX_EVIDENCE_BYTES : captureNamespace || gateDirectory ? 0 : walkInQr ? 2048 : MAX_BODY_BYTES)) {
     return json(
       { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
       { status: 413 }
@@ -169,18 +200,23 @@ async function proxyRequest(
       targetUrl.protocol !== "https:" || baseUrl.username || baseUrl.password)) {
     return json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
   }
+  if (privateWalkIn && (baseUrl.username || baseUrl.password)) return json({code:"DEPENDENCY_UNAVAILABLE"},{status:503});
   const forwardHeaders = new Headers();
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
   for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
   }
+  if(captureUpload){
+    forwardHeaders.set("x-actual-plate",request.headers.get("x-actual-plate")!);
+    forwardHeaders.set("x-vehicle-type",request.headers.get("x-vehicle-type")!);
+  }
   if (emailOtp) {
     forwardHeaders.delete("authorization");
     if (otpOrigin) forwardHeaders.set("Origin", otpOrigin);
     if (otpSite) forwardHeaders.set("Sec-Fetch-Site", otpSite);
   }
-  const rawCookie = emailOtp || handover ? null : request.headers.get("cookie");
+  const rawCookie = emailOtp || privateWalkIn || handover ? null : request.headers.get("cookie");
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|;\s*)sp_refresh_partner=([^;]+)/);
     if (match) {
@@ -190,11 +226,27 @@ async function proxyRequest(
 
   try {
     let body: string | ArrayBuffer | undefined;
-    if (binaryUpload) {
+    let expectedPhoto: Record<string, unknown> | null=null;
+    if (binaryUpload || captureUpload) {
       const bytes=await readLimitedBytes(request.body,MAX_EVIDENCE_BYTES);
       if(!bytes)return json({code:"PAYLOAD_TOO_LARGE"},{status:413});
       if(!bytes.byteLength)return json({code:"VALIDATION_ERROR"},{status:400});
       body=bytes;
+    } else if (walkInQr && !gateDirectory) {
+      const bytes=await readLimitedBytes(request.body,2048);
+      if(!bytes)return json({code:"PAYLOAD_TOO_LARGE"},{status:413});
+      body=bytes;
+      if(cleanRelPath.endsWith("/walk-in-entry/confirm")){
+        try {
+          const data=JSON.parse(new TextDecoder().decode(bytes));
+          if(data && typeof data==="object" && !Array.isArray(data) && data.evidenceState==="VERIFIED_CAPTURE")expectedPhoto=data;
+        } catch { /* backend rejects malformed request */ }
+      }
+    } else if (captureNamespace || gateDirectory) {
+      if(request.body){
+        const bytes=await readLimitedBytes(request.body,0);
+        if(!bytes)return json({code:"VALIDATION_ERROR"},{status:400});
+      }
     } else if (request.method !== "GET" && request.method !== "HEAD") {
       body = await request.text();
       if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) {
@@ -210,13 +262,91 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled || evidence || emailOtp || handover ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || evidence || emailOtp || privateWalkIn || handover ? { redirect: "error" as const } : {}),
     });
 
     const resHeaders = new Headers();
-    if(evidence || emailOtp || handover)resHeaders.set("Cache-Control","no-store");
+    if(evidence || emailOtp || privateWalkIn || handover)resHeaders.set("Cache-Control","no-store");
     let responseBody: string | ArrayBuffer;
-    if(binaryContent && upstream.ok){
+    if(privateWalkIn){
+      if(!upstream.body || upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
+        return json({code:"INVALID_QR_RESPONSE"},{status:502});
+      const bytes=gateDirectory?await readLimitedBytes(upstream.body,65536,false):await readLimitedBytes(upstream.body,4096);
+      if(!bytes)return json({code:"INVALID_QR_RESPONSE"},{status:502});
+      responseBody=new TextDecoder().decode(bytes);
+      try {
+        const value: unknown = JSON.parse(responseBody);
+        if (!value || typeof value !== "object" || Array.isArray(value)) return json({code:"INVALID_QR_RESPONSE"},{status:502});
+        const data = value as Record<string, unknown>;
+        const epochMicros = (v: unknown): number | null => {
+          if (typeof v !== "string") return null;
+          const parts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(v);
+          if (!parts) return null;
+          const whole = Date.parse(parts[1] + "Z");
+          if (!Number.isFinite(whole) || new Date(whole).toISOString().slice(0, 19) !== parts[1]) return null;
+          const micros = whole * 1000 + Number((parts[2] ?? "").padEnd(6, "0"));
+          return Number.isSafeInteger(micros) ? micros : null;
+        };
+        const instant = (v: unknown) => epochMicros(v) !== null;
+        const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+        const verifyQr = cleanRelPath.endsWith("/verify");
+        const safeText = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 &&
+          v.length <= max && !/SP-[A-Z-]*ENTRY-|[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/i.test(v);
+        const optionalText = (key: string, max: number) => !(key in data) || safeText(data[key], max);
+        const safeFieldErrors = !("fieldErrors" in data) || (Array.isArray(data.fieldErrors) && data.fieldErrors.length <= 16 &&
+          data.fieldErrors.every((item: unknown) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+            const field = item as Record<string, unknown>;
+            return Object.keys(field).length === 2 && safeText(field.field, 128) && safeText(field.message, 512);
+          }));
+        const validError = upstream.status >= 400 && upstream.status <= 599 &&
+          (safeText(data.code, 64) && /^[A-Z][A-Z0-9_]{1,63}$/.test(data.code) &&
+           Object.keys(data).every(k => ["code","message","fieldErrors","requestId"].includes(k)) &&
+           optionalText("message", 1024) && optionalText("requestId", 128) && safeFieldErrors ||
+           data.status === upstream.status && safeText(data.error, 128) &&
+           Object.keys(data).every(k => ["timestamp","status","error","message","path"].includes(k)) &&
+           optionalText("timestamp", 64) && optionalText("message", 1024) &&
+           (!("path" in data) || data.path === "/" + cleanRelPath));
+        const captured=epochMicros(data.capturedAt),expires=epochMicros(data.expiresAt);
+        const validCapture=upstream.status===200 && Object.keys(data).length===4 && uuid(data.claimId) &&
+          captured!==null && expires!==null && expires>captured && expires-captured<=900_000_000 &&
+          typeof data.state==="string" && (captureUpload?["READY_FOR_CONFIRMATION","ATTACHED"]:
+            ["AWAITING_STORAGE","READY_FOR_CONFIRMATION","ATTACHED","EXPIRED"]).includes(data.state);
+        const gateIds=new Set<string>(),gateCodes=new Set<string>();
+        const validGates=Array.isArray(data.gates) && data.gates.length<=256 && data.gates.every((value:unknown)=>{
+          if(!value||typeof value!=="object"||Array.isArray(value))return false;
+          const g=value as Record<string,unknown>;
+          if(Object.keys(g).length!==3||!uuid(g.gateId)||typeof g.code!=="string"||!g.code.trim()||
+            g.code.length>30||/[\x00-\x1f\x7f-\x9f]/.test(g.code)||(g.direction!=="ENTRY"&&g.direction!=="BOTH")||
+            gateIds.has(g.gateId)||gateCodes.has(g.code))return false;
+          gateIds.add(g.gateId);gateCodes.add(g.code);return true;
+        });
+        const validDirectory=upstream.status===200 && Object.keys(data).length===5 && data.lotId===path[4] &&
+          typeof data.entryConfigured==="boolean" && typeof data.ocrConfigured==="boolean" &&
+          typeof data.photoMode==="string" && ["PHOTO_REQUIRED","NO_CAMERA","PHOTO_UNAVAILABLE","UNKNOWN"].includes(data.photoMode) &&
+          validGates && (!data.entryConfigured || (gateIds.size>0 && ["PHOTO_REQUIRED","NO_CAMERA"].includes(data.photoMode))) &&
+          (!data.ocrConfigured || (data.entryConfigured && data.photoMode==="PHOTO_REQUIRED"));
+        const valid = upstream.ok
+          ? gateDirectory ? validDirectory : captureNamespace ? validCapture : data.lotId === path[4] && (verifyQr
+            ? upstream.status === 200 && Object.keys(data).length === 2 && instant(data.expiresAt)
+            : (upstream.status === 201 || upstream.status === 200) && Object.keys(data).length === (expectedPhoto?15:14) &&
+              uuid(data.sessionId) && uuid(data.gateId) && uuid(data.tariffId) &&
+              typeof data.plate === "string" && /^[A-Z0-9]{5,15}$/.test(data.plate) &&
+              typeof data.vehicleType === "string" && ["CAR","MOTORBIKE","BICYCLE","EBIKE","TRUCK"].includes(data.vehicleType) &&
+              typeof data.tariffVersion === "number" && Number.isSafeInteger(data.tariffVersion) && data.tariffVersion > 0 &&
+              instant(data.entryAt) && (expectedPhoto
+                ? data.evidenceState==="VERIFIED_CAPTURE" && uuid(data.evidenceClaimId) && data.evidenceClaimId===expectedPhoto.evidenceClaimId &&
+                  data.gateId===expectedPhoto.gateId && data.vehicleType===expectedPhoto.actualVehicleType &&
+                  typeof expectedPhoto.actualPlate==="string" && data.plate===expectedPhoto.actualPlate.toUpperCase().replace(/[^A-Z0-9]/g,"")
+                : data.evidenceState==="MISSING_MANUAL") && data.pricingStatus === "PENDING_CALCULATION" &&
+              data.totalFee === null && data.paymentAuthorized === false && data.exitAuthorized === false &&
+              data.idempotentReplay === (upstream.status === 200))
+          : validError;
+        if (!valid) return json({code:"INVALID_QR_RESPONSE"},{status:502});
+        responseBody = JSON.stringify(!upstream.ok && (captureNamespace || gateDirectory || expectedPhoto)
+          ? {code:typeof data.code==="string"?data.code:upstream.status===404?"NOT_FOUND":"DEPENDENCY_UNAVAILABLE"} : data);
+      } catch { return json({code:"INVALID_QR_RESPONSE"},{status:502}); }
+    } else if(binaryContent && upstream.ok){
       const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
       const length=upstream.headers.get("content-length");
       if(contentType!=="image/jpeg" || (length && Number(length)>MAX_EVIDENCE_BYTES))return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
@@ -264,7 +394,7 @@ async function proxyRequest(
     }
     const setCookies = upstream.headers.getSetCookie();
     for (const cookieStr of setCookies) {
-      if (!handover && (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr)))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
+      if (!privateWalkIn && !handover && (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr)))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
     }
 
     return new NextResponse(responseBody, { status: upstream.status, headers: resHeaders });

@@ -91,11 +91,7 @@ public final class WalkInPricingService {
         if(lotId==null)throw invalid("Thiếu mã bãi xe.");
         var actor=auth.requirePartnerLotAccess(lotId,RoleName.OWNER,RoleName.MANAGER,RoleName.GUARD);
         VehicleType type=parseVehicleType(rawVehicleType);
-        requireAdmissionTransaction();
-        var lots=jdbc.queryForList("SELECT status FROM lots WHERE id=? FOR UPDATE",String.class,lotId);
-        if(lots.isEmpty())throw new ApiException(ErrorCode.NOT_FOUND);
-        if(!"ACTIVE".equals(lots.getFirst()))throw new ApiException(ErrorCode.FORBIDDEN);
-        requireLiveRole(actor,lotId,true);
+        if(!"ACTIVE".equals(lockAdmissionAuthority(lotId,actor)))throw new ApiException(ErrorCode.FORBIDDEN);
         Instant at=now();
         try {
             var snapshot=catalog.resolveWithRules(lotId,type,at);
@@ -103,6 +99,21 @@ public final class WalkInPricingService {
             return new AdmissionPin(lotId,type,snapshot.version().id(),snapshot.version().version(),at,fingerprint(snapshot.version(),rule));
         } catch(ParkingTariffCatalog.TariffUnavailable|ParkingTariffQuoteService.QuoteUnavailable e) {
             throw conflict("Bãi xe chưa có biểu phí công bố hợp lệ cho loại phương tiện này.");
+        }
+    }
+
+    /** Same lot-row authority as tariff publication, without blocking FK KEY SHARE
+     * for concurrent legacy/booked inserts. This is not a cross-system entitlement fence. */
+    String lockAdmissionAuthority(UUID lotId,SmartParkPrincipal actor){
+        requireAdmissionTransaction();
+        try{
+            var lots=jdbc.queryForList("SELECT status FROM lots WHERE id=? FOR NO KEY UPDATE NOWAIT",String.class,lotId);
+            if(lots.size()!=1)throw new ApiException(ErrorCode.NOT_FOUND);
+            requireLiveRole(actor,lotId,true);
+            return lots.getFirst();
+        }catch(DataAccessException ex){
+            if(BookedCompletePriceClaimService.isContention(ex))throw conflict("Lot pricing authority busy; retry.");
+            throw ex;
         }
     }
 

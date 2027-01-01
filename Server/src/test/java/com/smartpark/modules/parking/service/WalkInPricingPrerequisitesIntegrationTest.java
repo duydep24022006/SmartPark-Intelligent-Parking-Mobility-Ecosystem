@@ -105,9 +105,9 @@ class WalkInPricingPrerequisitesIntegrationTest {
     }
 
     @Test void migrationPreservesLegacyAndBookedAndEnforcesExplicitProvenance(){
-        // Fixture upgrades from V020 through the current schema; verify both additive migrations.
-        assertThat(count("SELECT count(*) FROM flyway_schema_history WHERE version IS NOT NULL AND success")).isEqualTo(22);
-        assertThat(count("SELECT count(*) FROM flyway_schema_history WHERE version IN ('021','022') AND success")).isEqualTo(2);
+        // Fixture upgrades from V020 through the current schema; verify all four additive migrations.
+        assertThat(count("SELECT count(*) FROM flyway_schema_history WHERE version IS NOT NULL AND success")).isEqualTo(24);
+        assertThat(count("SELECT count(*) FROM flyway_schema_history WHERE version IN ('021','022','023','024') AND success")).isEqualTo(4);
         assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND NOT walk_in_pricing AND walk_in_tariff_fingerprint IS NULL AND pricing_status='LEGACY' AND total_fee=30000 AND pricing_tariff_version IS NULL AND pricing_finalized_at IS NULL",legacy)).isEqualTo(1);
         assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND NOT walk_in_pricing AND walk_in_tariff_fingerprint IS NULL AND reservation_id IS NOT NULL AND pricing_status='PENDING_CALCULATION' AND total_fee=0",booked)).isEqualTo(1);
         assertThatThrownBy(()->jdbc.update("UPDATE parking_sessions SET walk_in_pricing=true WHERE id=?",legacy)).isInstanceOf(DataIntegrityViolationException.class);

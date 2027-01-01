@@ -22,6 +22,7 @@ import {
   type PartnerRole,
 } from "@smartpark/ui";
 import { hasConfirmedPricing, isPartnerSessionClosed, parsePartnerSessions, pendingPricingMessage, type PartnerSession, type PartnerSessionApi } from "@/features/parking/types/session-state";
+import { sendWalkInAction, walkInFailure, type WalkInScope, type WalkInAction, type WalkInResult } from "@/features/parking/api/walk-in-entry";
 import { gatePresentation, parseGateWorkspace, type GateWorkspace } from "@/features/parking/types/gate-workspace";
 import { parseLotCapabilities, confirmedCapabilityReceipt, validCapabilityUpdate, type CapabilityScope, type CapabilityUpdate, type CapabilityMutationResult } from "@/features/lot/types/lot-capability-state";
 export type { PartnerSession } from "@/features/parking/types/session-state";
@@ -137,6 +138,7 @@ interface PartnerStateValue {
   gateWorkspaceRevision: string;
   entryAdmission: "allowed" | "denied" | "unknown";
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
+  walkInEntryRequestLive: (scope: WalkInScope, action: WalkInAction) => Promise<WalkInResult>;
   readHandover: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
   readLotCapacity: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
   requestPlateOcrLive: (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal) => Promise<Response>;
@@ -1164,6 +1166,14 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     const result=await action(token);
     return current()&&!offlineModeRef.current?result:evidenceFailure(401,"Phạm vi phiên thay đổi. Không hiển thị kết quả ảnh của bãi hoặc tài khoản khác.");
   },[]);
+  const walkInEntryRequestLive=useCallback(async(scope:WalkInScope,action:WalkInAction):Promise<WalkInResult>=>{
+    const token=tokenRef.current,key=gateAdmissionKey(scope.lotId,scope.role);
+    const current=()=>key!==null&&tokenRef.current===token&&gateAdmissionKey(scope.lotId,scope.role)===key&&
+      currentUserRef.current?.userId===scope.operatorId&&lotLoadStatusRef.current==="ready"&&!offlineModeRef.current;
+    if(!token||!current())return walkInFailure(403);
+    const result=await sendWalkInAction(token,scope,action);
+    return current()?result:walkInFailure(401);
+  },[gateAdmissionKey]);
   const listEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string)=>withEvidenceScope(scope,token=>listGateEvidence(token,scope,sessionId)),[withEvidenceScope]);
   const readEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,imageId:string)=>withEvidenceScope(scope,token=>readGateEvidence(token,scope,sessionId,imageId)),[withEvidenceScope]);
   const uploadEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,direction:EvidenceDirection,photo:Blob,requestId:string)=>withEvidenceScope(scope,token=>uploadGateEvidence(token,scope,sessionId,direction,photo,requestId)),[withEvidenceScope]);
@@ -1499,6 +1509,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       capabilitiesConfirmed,
       reloadCapabilities,
       readGateWorkspace,
+      walkInEntryRequestLive,
       readHandover,
       readLotCapacity,
       requestPlateOcrLive,
@@ -1559,6 +1570,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       capabilitiesConfirmed,
       reloadCapabilities,
       readGateWorkspace,
+      walkInEntryRequestLive,
       readHandover,
       readLotCapacity,
       requestPlateOcrLive,

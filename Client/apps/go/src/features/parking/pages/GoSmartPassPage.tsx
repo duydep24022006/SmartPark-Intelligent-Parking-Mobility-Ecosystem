@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Copy, RefreshCw, Sparkles, UserCheck, WifiOff } from "lucide-react";
 import { StatusBadge, formatShortVnTime, formatVnd, type LiveSmartPassQrResponse } from "@smartpark/ui";
+import { walkInEntryUiEnabled } from "../api/walk-in-entry";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
 import { readSessionFee } from "@/features/parking/lib/session-pricing";
@@ -341,6 +342,7 @@ export default function GoSmartPassPage() {
         ) : null}
       </section>
 
+      {walkInEntryUiEnabled && <Link href="/smartpass/entry" className="block rounded-xl border border-border-strong bg-surface p-4 font-semibold text-action-blue">QR vào bãi (không phải mã ra bãi) →</Link>}
       <SmartPassQrCard
         key={hasDashboard ? `connected:${userSmartId}` : "unconfirmed"}
         enabled={hasDashboard}

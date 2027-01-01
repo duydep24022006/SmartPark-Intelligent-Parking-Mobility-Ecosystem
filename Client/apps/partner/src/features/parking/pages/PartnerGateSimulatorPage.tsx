@@ -8,6 +8,7 @@ import { ArrowLeft, CheckCircle2, ExternalLink, MapPin, QrCode, Ticket, Wifi, Wi
 import { AlertBanner, CapacityBar, StatusBadge, computeAvailableCapacity, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 import { formatPartnerFee, hasConfirmedPricing, isPartnerSessionClosed, pendingPricingMessage, type PartnerSession } from "../types/session-state";
+import { walkInEntryUiEnabled } from "../api/walk-in-entry";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { useGateCameraOwner, useGateLaneState } from "../hooks/useGateLaneState";
 import { normalizeEvidencePlate } from "../api/gate-evidence";
@@ -385,6 +386,7 @@ export default function GateSimulatorPage() {
           <section data-gate-lane="ENTRY" aria-label="Làn vào" aria-busy={entryBusy}
             className={`min-w-0 flex-col gap-4 rounded-2xl border border-border-default bg-surface p-4 ${direction === "ENTRY" ? "flex" : "hidden lg:flex"}`}>
             <h2 className="font-title text-lg font-bold text-primary-navy">Làn vào • Cấp vé QR</h2>
+            {walkInEntryUiEnabled && <Link href="/gate/walk-in-entry" className="min-h-11 rounded-lg border border-border-strong px-3 py-2 text-center font-semibold text-action-blue">Vào bãi bằng QR Go và ảnh xác minh →</Link>}
             {entryBusy && <StatusBadge tone="warning">Làn vào đang ghi nhận</StatusBadge>}
             {entryLane.state.feedback && <AlertBanner tone={entryLane.state.feedback.tone}>{entryLane.state.feedback.text}</AlertBanner>}
             {entryPriorRequestPending && <AlertBanner tone="warning">Xe này vẫn đang chờ kết quả thao tác trước. Chưa gửi lại yêu cầu.</AlertBanner>}

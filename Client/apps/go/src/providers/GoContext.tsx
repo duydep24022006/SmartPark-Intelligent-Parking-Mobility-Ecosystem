@@ -19,6 +19,7 @@ import {
 import { PUBLIC_GO_AUTH_ROUTES, type OtpChallenge, type EmailOtpStatus } from "@/features/identity/api/email-otp";
 import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/lib/topup-order";
 import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
+import { isWalkInQrResult, type WalkInQrResult } from "@/features/parking/api/walk-in-entry";
 import { readSessionFee, type GoDashboard as LiveGoDashboard, type GoPricingStatus, type SessionPricingFreshness } from "@/features/parking/lib/session-pricing";
 
 interface GoTransaction {
@@ -133,6 +134,9 @@ interface GoStateValue {
   toggleTheftLockLive: (vehicleId: string, theftLocked: boolean) => Promise<{ ok: boolean; message: string }>;
   removeVehicleLive: (vehicleId: string) => Promise<{ ok: boolean; message: string }>;
   issueSmartPassQrLive: () => Promise<{ ok: boolean; message?: string; data?: LiveSmartPassQrResponse }>;
+  walkInAuthRevision: number;
+  walkInDriver: boolean;
+  issueWalkInEntryQrLive: (lotId: string, expectedSmartId: string) => Promise<ApiResult<WalkInQrResult>>;
 }
 
 const GoContext = createContext<GoStateValue | null>(null);
@@ -200,6 +204,7 @@ function dashboardBelongsTo(actor: GoActor | null, dashboard: LiveGoDashboard): 
 export function GoProvider({ children }: { children: ReactNode }) {
   const [backendConnected, setBackendConnected] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [walkInAuthRevision,setWalkInAuthRevision]=useState(0);
   const tokenRef = useRef<string | null>(null);
   const actorRef = useRef<GoActor | null>(null);
   const walletSnapshotIdRef = useRef<string | null>(null);
@@ -293,6 +298,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       ticketReadGeneration.current++;
       setTicketsStatus((status) => status === "loading" ? "error" : status);
     }
+    if(tokenRef.current!==token)setWalkInAuthRevision(n=>n+1);
     tokenRef.current = token;
     setAccessToken(token);
   }, [setSessionPricingFreshness]);
@@ -1094,6 +1100,19 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return { ok: true, message: "Đã gỡ phương tiện khỏi tài khoản thành công." };
   }
 
+  async function issueWalkInEntryQrLive(lotId:string,expectedSmartId:string):Promise<ApiResult<WalkInQrResult>>{
+    const token=tokenRef.current,actor=actorRef.current,epoch=sessionEpoch.current;
+    const current=()=>!authTransition.current&&!loggedOutRef.current&&tokenRef.current===token&&sessionEpoch.current===epoch&&
+      actor!==null&&actorRef.current!==null&&sameGoActor(actor,actorRef.current)&&actor.smartId===expectedSmartId&&actor.grants.split("|").includes("DRIVER");
+    if(!token||!current()||!isUuid(lotId))return {ok:false,status:403,errorMessage:"Chưa xác nhận tài khoản hoặc bãi xe."};
+    // QR is bound to this exact auth session. Never refresh/replay the issue request.
+    const res=await smartParkFetch<unknown>(`/api/v1/me/lots/${lotId}/walk-in-entry-qr`,{method:"POST",token});
+    if(!current())return {ok:false,status:401,errorMessage:"Phiên đăng nhập đã thay đổi."};
+    if(!res.ok)return {ok:false,status:res.status,errorMessage:"Chưa cấp được mã vào bãi. Kiểm tra kết nối hoặc đăng nhập."};
+    if(!isWalkInQrResult(res.data,lotId))return {ok:false,status:502,errorMessage:"Mã nhận được không hợp lệ."};
+    return {ok:true,status:res.status,data:res.data};
+  }
+
   async function issueSmartPassQrLive(): Promise<{
     ok: boolean;
     message?: string;
@@ -1172,10 +1191,14 @@ export function GoProvider({ children }: { children: ReactNode }) {
       toggleTheftLockLive,
       removeVehicleLive,
       issueSmartPassQrLive,
+      walkInAuthRevision,
+      walkInDriver: Boolean(actorRef.current?.grants.split("|").includes("DRIVER")),
+      issueWalkInEntryQrLive,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       backendConnected,
+      walkInAuthRevision,
       userFullName,
       userSmartId,
       userEmail,
