@@ -32,6 +32,7 @@ import {
   type PlatformRole,
 } from "@smartpark/ui";
 import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
+import { parseControlFinance, type FinanceReadState } from "@/features/finance/types/control-finance-read";
 import type { AuditLogItem } from "@/lib/mock-data";
 import type { ControlSystemSession } from "@/features/lot/types/control-system-session";
 import { parseGovernance, confirmedGovernanceReceipt, validGovernanceUpdate, governanceFlags, type GovernanceRead, type GovernanceSnapshot, type GovernanceUpdate } from "@/features/lot/types/control-lot-governance";
@@ -63,6 +64,9 @@ interface RoleContextValue {
   liveMaintenance: LiveMaintenanceState | null;
   liveControlStaff: LiveControlStaff[];
   liveFinance: LiveFinanceOverview | null;
+  financeReadState: FinanceReadState;
+  financeScopeRevision: number;
+  refreshFinance: () => Promise<void>;
   livePaymentConfig: LivePaymentConfig | null;
   liveDisputes: LiveDisputeTicket[];
   liveMarketing: LiveMarketingOverview | null;
@@ -293,6 +297,38 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const [liveMaintenance, setLiveMaintenance] = useState<LiveMaintenanceState | null>(null);
   const [liveControlStaff, setLiveControlStaff] = useState<LiveControlStaff[]>([]);
   const [liveFinance, setLiveFinance] = useState<LiveFinanceOverview | null>(null);
+  const [financeReadState, setFinanceReadState] = useState<FinanceReadState>("idle");
+  const [financeScopeRevision, setFinanceScopeRevision] = useState(0);
+  const financeGeneration = useRef(0);
+  const invalidateFinance = useCallback(() => {
+    financeGeneration.current++;
+    setLiveFinance(null);
+    setFinanceReadState("idle");
+    setFinanceScopeRevision(value => value + 1);
+  }, []);
+  const readFinance = useCallback(async (token: string, activeRole: PlatformRole) => {
+    if (!token || authTransition.current || tokenRef.current !== token || roleRef.current !== activeRole) return;
+    const epoch = sessionEpoch.current, generation = ++financeGeneration.current;
+    const current = () => !authTransition.current && tokenRef.current === token && roleRef.current === activeRole &&
+      sessionEpoch.current === epoch && financeGeneration.current === generation;
+    setLiveFinance(null);
+    if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") { setFinanceReadState("forbidden"); return; }
+    setFinanceReadState("loading");
+    try {
+      const response = await smartParkFetch<unknown>("/api/v1/super-admin/finance/overview", { token });
+      if (!current()) return;
+      const parsed = response.ok ? parseControlFinance(response.data) : null;
+      setLiveFinance(parsed);
+      setFinanceReadState(parsed ? "ready" : response.status === 401 || response.status === 403 ? "forbidden" : "error");
+    } catch {
+      if (current()) setFinanceReadState("error");
+    }
+  }, []);
+  const refreshFinance = useCallback(async () => {
+    const token = tokenRef.current;
+    if (!token || authTransition.current) return;
+    await readFinance(token, roleRef.current);
+  }, [readFinance]);
   const [livePaymentConfig, setLivePaymentConfig] = useState<LivePaymentConfig | null>(null);
   const [liveDisputes, setLiveDisputes] = useState<LiveDisputeTicket[]>([]);
   const [overviewStates, setOverviewStates] = useState<OverviewReadStates>(() => overviewReadStates("idle"));
@@ -359,10 +395,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     clearLotGovernance();
     clearControlLots(); resetOverviewSources(); setLiveCustomers([]);
     setLiveMaintenance(null); setLiveControlStaff([]);
-    setLiveFinance(null); setLivePaymentConfig(null); setLiveMarketing(null);
+    invalidateFinance(); setLivePaymentConfig(null); setLiveMarketing(null);
     invalidateMonitoring();
     setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
-  }, [clearLotGovernance, clearControlLots, invalidateMonitoring, resetOverviewSources]);
+  }, [clearLotGovernance, clearControlLots, invalidateFinance, invalidateMonitoring, resetOverviewSources]);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
       roleRef.current = nextRole;
@@ -430,6 +466,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     if (!current()) return;
     const monitoringRequest = beginMonitoring();
     resetOverviewSources("loading");
+    // Clear the previous snapshot immediately, not after the queued finance read.
+    financeGeneration.current++;
+    setLiveFinance(null);
+    setFinanceReadState(activeRole === "SYS_ADMIN" || activeRole === "SYS_ACCOUNTANT" ? "loading" : "forbidden");
     // Wave 1 (max 4 concurrent requests): critical Shell global search, Partner/Lot badges, and Overview KPIs.
     // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
     const [, , , custRes] = await Promise.all([
@@ -502,20 +542,16 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         },
         async () => {
           if (!current()) return;
-          if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") {
-            setLiveFinance(null);
-            return;
-          }
-          const finRes = await smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token });
-          if (current() && finRes.ok && finRes.data) setLiveFinance(finRes.data);
+          await readFinance(token, activeRole);
         },
       ],
       3
     );
-  }, [beginMonitoring, readMonitoring, readControlLots, resetOverviewSources, readOverviewSource]);
+  }, [beginMonitoring, readMonitoring, readControlLots, resetOverviewSources, readOverviewSource, readFinance]);
 
   const saveToken = useCallback((token: string | null) => {
     if (tokenRef.current !== token) {
+      invalidateFinance();
       invalidateMonitoring();
       resetOverviewSources();
       clearLotGovernance();
@@ -524,7 +560,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     }
     tokenRef.current = token;
     if (!token) { loadGeneration.current++; clearProtected(); }
-  }, [clearProtected, clearLotGovernance, clearControlLots, invalidateMonitoring, resetOverviewSources]);
+  }, [clearProtected, clearLotGovernance, clearControlLots, invalidateFinance, invalidateMonitoring, resetOverviewSources]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
@@ -545,6 +581,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           if (changedToken) {
             void readControlLots(refreshRes.data.accessToken, activeRole);
             void refreshMonitoring();
+            void readFinance(refreshRes.data.accessToken, activeRole);
             void runWithConcurrencyLimit(OVERVIEW_SOURCES.map(source => () => readOverviewSource(source, refreshRes.data!.accessToken, activeRole)), 2);
           }
           return refreshRes.data.accessToken;
@@ -559,7 +596,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       return null;
     },
-    [saveToken, onOtpLoginRoute, readControlLots, refreshMonitoring, readOverviewSource]
+    [saveToken, onOtpLoginRoute, readControlLots, refreshMonitoring, readOverviewSource, readFinance]
   );
 
   const authedFetch = useCallback(
@@ -705,11 +742,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           })
         );
       } else if (domain === "finance") {
-        tasks.push(
-          smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token }).then((r) => {
-            if (r.ok && r.data) setLiveFinance(r.data);
-          })
-        );
+        tasks.push(readFinance(token, roleRef.current));
       } else if (domain === "payments") {
         tasks.push(
           smartParkFetch<LivePaymentConfig>("/api/v1/super-admin/payments/config", { token }).then((r) => {
@@ -749,7 +782,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       await Promise.all(tasks);
     },
-    [role, refreshOrReauthenticate, refreshMonitoring, readControlLots, readOverviewSource]
+    [role, refreshOrReauthenticate, refreshMonitoring, readControlLots, readOverviewSource, readFinance]
   );
 
   const loginWithCredentials = useCallback(
@@ -1313,6 +1346,9 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMaintenance,
       liveControlStaff,
       liveFinance,
+      financeReadState,
+      financeScopeRevision,
+      refreshFinance,
       livePaymentConfig,
       liveDisputes,
       liveMarketing,
@@ -1373,6 +1409,9 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMaintenance,
       liveControlStaff,
       liveFinance,
+      financeReadState,
+      financeScopeRevision,
+      refreshFinance,
       livePaymentConfig,
       liveDisputes,
       liveMarketing,

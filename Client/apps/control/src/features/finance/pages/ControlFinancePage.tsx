@@ -7,17 +7,27 @@ import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
 
 export default function ControlFinancePage() {
-  const { role, liveFinance, settlePartnerLotLive } = useControlRole();
+  const { financeScopeRevision } = useControlRole();
+  return <FinancePage key={financeScopeRevision} />;
+}
+
+function FinancePage() {
+  const { role, backendConnected, liveFinance, financeReadState, refreshFinance, settlePartnerLotLive } = useControlRole();
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [settlingLotId, setSettlingLotId] = useState<string | null>(null);
   const [transferRefs, setTransferRefs] = useState<Record<string, string>>({});
 
   const canFinance = role === "SYS_ADMIN" || role === "SYS_ACCOUNTANT";
-  const settlements = liveFinance?.settlements ?? [];
-  const ledger = liveFinance?.recentLedger ?? [];
+  const finance = canFinance && backendConnected && financeReadState === "ready" ? liveFinance : null;
+  const settlements = finance?.settlements ?? [];
+  const ledger = finance?.recentLedger ?? [];
+  const unknown = "Chưa có dữ liệu";
+  const message = !canFinance || financeReadState === "forbidden" ? "Chưa xác nhận quyền xem dữ liệu tài chính." :
+    financeReadState === "loading" ? "Đang tải dữ liệu tài chính." :
+    financeReadState === "error" ? "Không thể xác nhận dữ liệu tài chính." : "Chưa có dữ liệu tài chính.";
 
   async function handleSettle(lotId: string, settlementId: string | null) {
-    if (!canFinance) {
+    if (!canFinance || !finance) {
       setNotice({ tone: "error", text: "Chỉ Quản trị hệ thống hoặc Kế toán nền tảng mới được chốt chi trả đối soát." });
       return;
     }
@@ -37,7 +47,7 @@ export default function ControlFinancePage() {
   }
 
   function handleExportCsv() {
-    if (settlements.length === 0) return;
+    if (!finance || settlements.length === 0) return;
     const header = "Bãi xe,Chủ bãi,Doanh thu gộp (VND),Hoa hồng (VND),Thực nhận (VND),Trạng thái,Mã chuyển khoản\n";
     const body = settlements
       .map(
@@ -59,14 +69,20 @@ export default function ControlFinancePage() {
       title="Tài chính, Đối soát & Hoa hồng Nền tảng"
       subtitle="Quản lý sổ cái bất biến, chốt kỳ đối soát đối tác và theo dõi chiết khấu nền tảng"
       actions={
+        <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => void refreshFinance()} disabled={!canFinance || !backendConnected || financeReadState === "loading"}
+          className="min-h-[44px] rounded-md border border-border-strong bg-surface px-4 text-xs font-semibold text-primary-navy disabled:opacity-50">
+          Tải lại tài chính
+        </button>
         <button
           type="button"
           onClick={handleExportCsv}
-          disabled={!canFinance || settlements.length === 0}
+          disabled={!finance || settlements.length === 0}
           className="min-h-[40px] rounded-md border border-border-strong bg-surface px-4 text-xs font-semibold text-primary-navy hover:bg-surface-subtle disabled:opacity-50"
         >
           Xuất bảng đối soát CSV
         </button>
+        </div>
       }
     >
       {!canFinance ? (
@@ -75,19 +91,20 @@ export default function ControlFinancePage() {
         </AlertBanner>
       ) : null}
 
+      {!finance && canFinance ? <AlertBanner tone="warning">{message}</AlertBanner> : null}
       {notice ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-        <KpiCard label="Tổng dòng tiền qua nền tảng" value={formatVnd(liveFinance?.totalGrossVnd ?? 0)} tone="blue" />
+        <KpiCard label="Tổng dòng tiền qua nền tảng" value={finance ? formatVnd(finance.totalGrossVnd) : unknown} tone="blue" />
         <KpiCard
-          label={`Hoa hồng nền tảng (${liveFinance?.commissionRatePercent ?? 5}%)`}
-          value={formatVnd(liveFinance?.totalCommissionVnd ?? 0)}
+          label={finance ? `Hoa hồng nền tảng (${finance.commissionRatePercent}%)` : "Hoa hồng nền tảng"}
+          value={finance ? formatVnd(finance.totalCommissionVnd) : unknown}
           tone="success"
         />
-        <KpiCard label="Đã chi trả đối tác" value={formatVnd(liveFinance?.totalPaidOutVnd ?? 0)} tone="success" />
+        <KpiCard label="Đã chi trả đối tác" value={finance ? formatVnd(finance.totalPaidOutVnd) : unknown} tone="success" />
         <KpiCard
           label="Còn chờ chi trả"
-          value={formatVnd(Math.max(0, (liveFinance?.totalNetPayoutVnd ?? 0) - (liveFinance?.totalPaidOutVnd ?? 0)))}
+          value={finance ? formatVnd(finance.totalNetPayoutVnd - finance.totalPaidOutVnd) : unknown}
           tone="warning"
         />
       </section>
@@ -110,6 +127,7 @@ export default function ControlFinancePage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border-default">
+            {settlements.length === 0 ? <tr><td colSpan={6} className="px-4 py-6 text-center text-text-secondary">{finance ? "Đã xác nhận chưa có mục đối soát." : "Dữ liệu đối soát chưa được xác nhận."}</td></tr> : null}
             {settlements.map((s) => (
               <tr key={s.lotId} className="hover:bg-surface-bg">
                 <td className="px-4 py-3">
@@ -170,7 +188,7 @@ export default function ControlFinancePage() {
       <section className="overflow-x-auto rounded-xl border border-border-default bg-surface">
         <div className="border-b border-border-default px-4 py-3">
           <h2 className="font-title text-base font-semibold text-primary-navy">
-            Sổ cái giao dịch ví gần nhất (Append-Only Ledger — {ledger.length} bút toán)
+            Sổ cái giao dịch ví gần nhất (Append-Only Ledger{finance ? ` — ${ledger.length} bút toán` : ""})
           </h2>
         </div>
         <table className="w-full border-collapse text-left text-sm">
@@ -184,6 +202,7 @@ export default function ControlFinancePage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border-default">
+            {ledger.length === 0 ? <tr><td colSpan={5} className="px-4 py-6 text-center text-text-secondary">{finance ? "Đã xác nhận chưa có bút toán ví gần đây." : "Dữ liệu sổ cái chưa được xác nhận."}</td></tr> : null}
             {ledger.map((tx) => (
               <tr key={tx.id} className="hover:bg-surface-bg">
                 <td className="px-4 py-3 font-mono text-xs">{formatShortVnTime(tx.createdAt)}</td>
