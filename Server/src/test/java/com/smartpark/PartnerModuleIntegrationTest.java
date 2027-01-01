@@ -193,47 +193,21 @@ class PartnerModuleIntegrationTest {
     }
 
     @Test
-    void assistedTopupUpdatesWalletLedgerOnceAndIsIdempotent() throws Exception {
+    void assistedTopupIsRetiredAndHistoricalLedgerIsReadOnly() throws Exception {
         String ownerToken = login("owner.a@smartpark.local", "PARTNER", null);
-
-        // First call credits +150,000 VND
-        mockMvc.perform(post("/api/v1/partner/lots/{lotId}/finance/assisted-topup", lotAlphaId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
-                        .header("Idempotency-Key", "TOPUP-IT-001")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "recipientSmartId", "SP-DRV-P1",
-                                "amount", 150000,
-                                "note", "Nạp hộ tiền mặt ca sáng"
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.newMainBalance").value(250000))
-                .andExpect(jsonPath("$.idempotentReplay").value(false));
-
-        // Replay with exact same Idempotency-Key must NOT double credit
-        mockMvc.perform(post("/api/v1/partner/lots/{lotId}/finance/assisted-topup", lotAlphaId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
-                        .header("Idempotency-Key", "TOPUP-IT-001")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "recipientSmartId", "SP-DRV-P1",
-                                "amount", 150000
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.newMainBalance").value(250000))
-                .andExpect(jsonPath("$.idempotentReplay").value(true));
-
-        Long balance = jdbcTemplate.queryForObject("SELECT main_balance FROM wallets WHERE id = ?", Long.class, driverWalletId);
-        Integer ledgerCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wallet_transactions WHERE wallet_id = ?", Integer.class, driverWalletId);
-        assertThat(balance).isEqualTo(250000L);
-        assertThat(ledgerCount).isEqualTo(1);
-
-        // Finance overview reflects real DB cash collected
-        mockMvc.perform(get("/api/v1/partner/lots/{lotId}/finance", lotAlphaId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.assistedTopupCashVnd").value(150000))
-                .andExpect(jsonPath("$.recentAssistedTopups.length()").value(1));
+        for (int i=0;i<2;i++) {
+            mockMvc.perform(post("/api/v1/partner/lots/{lotId}/finance/assisted-topup",lotAlphaId)
+                    .header(HttpHeaders.AUTHORIZATION,"Bearer "+ownerToken)
+                    .header("Idempotency-Key","TOPUP-IT-001").contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(Map.of("recipientSmartId","SP-DRV-P1","amount",150000))))
+                    .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("ASSISTED_TOPUP_RETIRED"));
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT main_balance FROM wallets WHERE id=?",Long.class,driverWalletId)).isEqualTo(100000L);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM wallet_transactions WHERE wallet_id=?",Long.class,driverWalletId)).isZero();
+        mockMvc.perform(get("/api/v1/partner/lots/{lotId}/finance",lotAlphaId)
+                .header(HttpHeaders.AUTHORIZATION,"Bearer "+ownerToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assistedTopupCashVnd").value(0))
+                .andExpect(jsonPath("$.recentAssistedTopups.length()").value(0));
     }
 
     @Test

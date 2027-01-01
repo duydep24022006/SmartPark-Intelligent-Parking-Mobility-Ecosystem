@@ -226,13 +226,15 @@ export function isValidTopupOrder(value: unknown, expectedProvider?: TopupProvid
 
 export function safeSandboxCheckoutUrl(raw: string | null | undefined, provider: TopupProvider = "VNPAY"): string | null {
   if (!raw || !isTopupProvider(provider) || raw !== raw.trim() || /[\\\s\x00-\x1f\x7f]/.test(raw)) return null;
-  const host = provider === "MOMO" ? "test-payment.momo.vn" : "sandbox.vnpayment.vn";
+  const hosts = provider === "MOMO" ? ["test-payment.momo.vn"] : ["sandbox.vnpayment.vn", "sandbox.vnpaytest.vn"];
   try {
     const parsed = new URL(raw);
     // The literal authority check also rejects explicit default ports and encoded/lookalike hosts.
-    if (parsed.protocol !== "https:" || parsed.hostname !== host ||
+    if (parsed.protocol !== "https:" || !hosts.includes(parsed.hostname) ||
         parsed.username || parsed.password || parsed.port ||
-        !raw.toLowerCase().startsWith("https://" + host + "/")) return null;
+        !raw.toLowerCase().startsWith("https://" + parsed.hostname + "/")) return null;
+    if (provider === "VNPAY" && (parsed.pathname !== "/paymentv2/vpcpay.html" || parsed.hash ||
+        !raw.toLowerCase().startsWith("https://" + parsed.hostname + "/paymentv2/vpcpay.html"))) return null;
     return parsed.href;
   } catch {
     return null;

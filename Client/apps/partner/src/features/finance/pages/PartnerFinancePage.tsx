@@ -1,13 +1,12 @@
 "use client";
 
-// SRS Traceability: A20-A27 (Partner Finance, Settlements, Assisted Top-Up A26)
+// SRS Traceability: A20-A27 (Partner Finance, Settlements, historical Assisted Top-Up A26)
 import { KpiCard, StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
-import { AssistedTopupForm } from "../components/AssistedTopupForm";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerFinancePage() {
-  const { currentLot, selectedLotId, currentUser, backendConnected, loadState, offlineMode, liveFinance, assistedTopupLive } = usePartner();
+  const { currentLot, selectedLotId, backendConnected, loadState, offlineMode, liveFinance } = usePartner();
   const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
     Boolean(selectedLotId) && currentLot.id === selectedLotId;
   const finance = lotConfirmed && loadState.finance === "ready" && liveFinance?.lotId === currentLot.id
@@ -24,7 +23,7 @@ export default function PartnerFinancePage() {
           : "Chưa xác nhận dữ liệu tài chính của bãi đang chọn.";
 
   return (
-    <PartnerShell title={`Tài chính, Đối soát & Nạp hộ Ví — ${currentLot.name}`}>
+    <PartnerShell title={`Tài chính & Đối soát — ${currentLot.name}`}>
       <section className="order-2 grid grid-cols-1 gap-4 sm:grid-cols-2 min-[1280px]:order-1 min-[1280px]:grid-cols-4">
         <KpiCard
           label="Tổng doanh thu ghi nhận"
@@ -33,9 +32,9 @@ export default function PartnerFinancePage() {
           tone={finance ? "success" : "default"}
         />
         <KpiCard
-          label="Tiền mặt nạp hộ tại quầy"
+          label="Tiền mặt nạp hộ trước đây"
           value={finance ? formatVnd(finance.assistedTopupCashVnd) : "—"}
-          hint={finance ? "Ghi sổ cái & gắn ca trực" : unavailable}
+          hint={finance ? "Bản ghi lịch sử, không nhận nạp mới" : unavailable}
           tone={finance ? "blue" : "default"}
         />
         <KpiCard
@@ -52,11 +51,11 @@ export default function PartnerFinancePage() {
         />
       </section>
 
-      <div className="order-1 grid min-w-0 grid-cols-1 gap-6 min-[1280px]:order-2 min-[1280px]:grid-cols-12">
-        <AssistedTopupForm key={`${currentLot.id}:${currentUser?.userId ?? ""}`} lotId={currentLot.id} lotName={currentLot.name} operatorId={currentUser?.userId ?? ""} connected={backendConnected && loadState.lots === "ready" && !offlineMode} submitTopup={assistedTopupLive} />
+      <div className="order-1 min-w-0 min-[1280px]:order-2">
 
-        <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6 min-[1280px]:col-span-7">
-          <h2 className="font-title text-section-title text-text-main">Lịch sử nạp hộ tại bãi</h2>
+        <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-6">
+          <h2 className="font-title text-section-title text-text-main">Lịch sử nạp hộ tại bãi (đã ngừng)</h2>
+          <p className="mt-2 text-sm text-text-secondary">Bãi xe không còn nhận nạp hộ ví. Khách hàng tự nạp trên SmartPark Go. Nếu giao dịch cũ chưa xác nhận, không thu lại tiền; kiểm tra lịch sử và liên hệ quản lý để đối soát.</p>
           {!finance ? (
             <p role="status" className="mt-3 text-sm text-text-secondary">{unavailable}</p>
           ) : finance.recentAssistedTopups.length === 0 ? (

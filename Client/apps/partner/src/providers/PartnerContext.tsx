@@ -1,5 +1,7 @@
 "use client";
 
+import { sendTariffRequest, type TariffScope, type TariffAction } from "@/features/tariff/api/partner-tariff-api";
+
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   computeAvailableCapacity,
@@ -7,21 +9,23 @@ import {
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
-  type LiveAssistedTopupResponse,
   type LiveCapabilitiesResponse,
   type LivePartnerDevice,
   type LivePartnerDevicesOverview,
   type LivePartnerFinanceOverview,
   type LiveLotSummary,
   type LivePartnerLot,
-  type LivePartnerSession,
   type LivePartnerSupportTicket,
   type LiveResidentRoom,
   type LiveServicePlan,
   type LiveStaffMember,
   type PartnerRole,
 } from "@smartpark/ui";
-import { isPartnerSessionClosed, parsePartnerSessions, type PartnerSession } from "@/features/parking/types/session-state";
+import { hasConfirmedPricing, isPartnerSessionClosed, parsePartnerSessions, pendingPricingMessage, type PartnerSession, type PartnerSessionApi } from "@/features/parking/types/session-state";
+import { sendWalkInAction, walkInFailure, walkInEntryUiEnabled, type WalkInScope, type WalkInAction, type WalkInResult } from "@/features/parking/api/walk-in-entry";
+import { fetchWalkInBaseEstimate, type WalkInBaseEstimate } from "@/features/parking/api/walk-in-base-estimate";
+import { gatePresentation, parseGateWorkspace, type GateWorkspace } from "@/features/parking/types/gate-workspace";
+import { parseLotCapabilities, confirmedCapabilityReceipt, validCapabilityUpdate, type CapabilityScope, type CapabilityUpdate, type CapabilityMutationResult } from "@/features/lot/types/lot-capability-state";
 export type { PartnerSession } from "@/features/parking/types/session-state";
 import { verifyPartnerOtp, partnerOtpError } from "@/features/identity/partner-otp-api";
 import { evidenceFailure, listGateEvidence, readGateEvidence, uploadGateEvidence, type EvidenceDirection, type EvidenceMeta, type EvidenceResult, type EvidenceScope } from "@/features/parking/api/gate-evidence";
@@ -37,6 +41,7 @@ export interface PartnerLot {
   held: number;
   mode: "Tự động" | "Bán tự động" | "Thủ công";
   lotType: string;
+  uiPreset: LivePartnerLot["uiPreset"] | null;
 }
 
 const LOT_TYPE_VI: Record<string, string> = {
@@ -48,17 +53,18 @@ const LOT_TYPE_VI: Record<string, string> = {
   HOUSEHOLD: "Hộ gia đình",
 };
 
+function parseLotUiPreset(value: unknown): PartnerLot["uiPreset"] {
+  return value === "LITE" || value === "STANDARD" || value === "ADVANCED" ? value : null;
+}
+
+type DashboardView = "full" | "lite";
+
 function mapApiModeToVi(mode: string): PartnerLot["mode"] {
   if (mode === "AUTOMATED") return "Tự động";
   if (mode === "SEMI_AUTOMATED") return "Bán tự động";
   return "Thủ công";
 }
 
-function mapViModeToApi(mode: PartnerLot["mode"]): "AUTOMATED" | "SEMI_AUTOMATED" | "MANUAL" {
-  if (mode === "Tự động") return "AUTOMATED";
-  if (mode === "Bán tự động") return "SEMI_AUTOMATED";
-  return "MANUAL";
-}
 
 export interface PartnerUserInfo {
   userId: string;
@@ -82,20 +88,32 @@ function loadResult<T>(res: ApiResult<T>, valid: boolean, empty = false): Partne
   return empty ? "empty" : "ready";
 }
 
-export interface AssistedTopupInput {
-  recipientSmartId: string;
-  amount: number;
-  note?: string;
-  idempotencyKey?: string;
-  expectedLotId?: string;
-  expectedOperatorId?: string;
-}
+// Staff list DTOs can contain optional contact fields and newer unknown role/status
+// values. Keep those displayable but never infer an action or identity from them.
+type StaffListMember = Omit<LiveStaffMember, "role" | "status"> & { role: string; status: string };
 
-export interface AssistedTopupResult {
-  ok: boolean;
-  message: string;
-  data?: LiveAssistedTopupResponse;
-  outcome: "confirmed" | "rejected" | "unknown";
+function parseStaffList(value: unknown): StaffListMember[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: StaffListMember[] = [];
+  const ids = new Set<string>();
+  const present = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+  const optionalText = (v: unknown): v is string | null | undefined => v == null || typeof v === "string";
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    const { roleGrantId, userId, smartId, fullName, email, phone, role, status, mustChangePassword } = row;
+    if (!present(roleGrantId) || roleGrantId !== roleGrantId.trim() || ids.has(roleGrantId) ||
+        !present(userId) || userId !== userId.trim() || !present(smartId) || !present(fullName) ||
+        !optionalText(email) || !optionalText(phone) || !optionalText(role) || !optionalText(status) ||
+        (mustChangePassword !== undefined && typeof mustChangePassword !== "boolean")) return null;
+    ids.add(roleGrantId);
+    result.push({
+      roleGrantId, userId, smartId, fullName,
+      email: email ?? "", phone: phone ?? "", role: role ?? "", status: status ?? "",
+      ...(mustChangePassword === undefined ? {} : { mustChangePassword }),
+    });
+  }
+  return result;
 }
 
 interface PartnerStateValue {
@@ -107,20 +125,35 @@ interface PartnerStateValue {
   selectedLotId: string;
   setSelectedLotId: (id: string) => void;
   currentLot: PartnerLot;
+  dashboardView: DashboardView;
+  setDashboardView: (view: DashboardView) => void;
   publicLots: LiveLotSummary[];
   sessions: PartnerSession[];
   sessionsConfirmed: boolean;
   canActOnSession: (id: string) => boolean;
+  canSettleSession: (id: string) => boolean;
   reloadSessions: () => Promise<void>;
   liveCapabilities: LiveCapabilitiesResponse | null;
+  capabilitiesConfirmed: boolean;
+  reloadCapabilities: () => Promise<void>;
+  gateWorkspaceRevision: string;
+  entryAdmission: "allowed" | "denied" | "unknown";
+  readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
+  walkInEntryRequestLive: (scope: WalkInScope, action: WalkInAction) => Promise<WalkInResult>;
+  readWalkInBaseEstimate: (scope: WalkInScope, sessionId: string) => Promise<ApiResult<WalkInBaseEstimate>>;
+  readHandover: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
+  readActivityReport: (lotId: string, role: PartnerRole, operatorId: string, from: string, to: string, signal: AbortSignal) => Promise<ApiResult<unknown>>;
+  readLotCapacity: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
+  requestPlateOcrLive: (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal) => Promise<Response>;
   liveResidents: LiveResidentRoom[];
   liveServices: LiveServicePlan[];
-  liveStaff: LiveStaffMember[];
+  liveStaff: StaffListMember[];
   liveFinance: LivePartnerFinanceOverview | null;
   liveDevices: LivePartnerDevicesOverview | null;
   liveSupportTickets: LivePartnerSupportTicket[];
   loadState: PartnerLoadState;
   reloadCurrentLot: () => Promise<void>;
+  tariffRequestLive: (scope: TariffScope, action: TariffAction) => Promise<ApiResult<unknown>>;
   offlineMode: boolean;
   setOfflineMode: (v: boolean) => void;
   offlineQueueCount: number;
@@ -134,27 +167,21 @@ interface PartnerStateValue {
   recordVehicleEntryLive: (
     plate: string,
     vehicleType: string
-  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   markSessionPaid: (id: string) => { ok: boolean; message: string };
   confirmVehicleExited: (id: string) => { ok: boolean; message: string };
   markSessionPaidLive: (
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ) => Promise<{ ok: boolean; message: string }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   confirmVehicleExitedLive: (
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ) => Promise<{ ok: boolean; message: string; session?: LivePartnerSession }>;
+  ) => Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }>;
   listEvidenceLive: (scope: EvidenceScope, sessionId: string) => Promise<EvidenceResult<EvidenceMeta[]>>;
   readEvidenceLive: (scope: EvidenceScope, sessionId: string, imageId: string) => Promise<EvidenceResult<Blob>>;
   uploadEvidenceLive: (scope: EvidenceScope, sessionId: string, direction: EvidenceDirection, photo: Blob, requestId: string) => Promise<EvidenceResult<EvidenceMeta>>;
-  updateLotOperatingMode: (lotId: string, mode: PartnerLot["mode"]) => void;
-  updateCapabilitiesLive: (payload: {
-    operatingMode: PartnerLot["mode"];
-    uiPreset: "LITE" | "STANDARD" | "ADVANCED";
-    capabilities: Record<string, boolean>;
-    reason: string;
-  }) => Promise<{ ok: boolean; message: string; newVersion?: number }>;
+  updateCapabilitiesLive: (scope: CapabilityScope, payload: CapabilityUpdate) => Promise<CapabilityMutationResult>;
   createResidentLive: (payload: {
     roomCode: string;
     residentName: string;
@@ -183,7 +210,6 @@ interface PartnerStateValue {
     roleGrantId: string,
     status: "ACTIVE" | "SUSPENDED"
   ) => Promise<{ ok: boolean; message: string }>;
-  assistedTopupLive: (payload: AssistedTopupInput) => Promise<AssistedTopupResult>;
   performDeviceActionLive: (
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE",
@@ -213,6 +239,7 @@ const EMPTY_LOT: PartnerLot = {
   held: 0,
   mode: "Thủ công",
   lotType: "—",
+  uiPreset: null,
 };
 
 const PartnerContext = createContext<PartnerStateValue | null>(null);
@@ -231,10 +258,21 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       setSessions([]);
       setLoadState(prev => ({ ...prev, sessions: "forbidden" }));
     }
+    const admission = gateAdmissionProofRef.current;
+    if (admission && (!user || user.userId !== admission.operatorId ||
+        !user.grants.some(g => g.lotId === admission.lotId && g.role === admission.role))) {
+      gateAdmissionProofRef.current = null;
+      gateAdmissionRead.current++;
+      setGateAdmissionVersion(n => n + 1);
+    }
     currentUserRef.current = user;
     setCurrentUserState(user);
   }, []);
   const [backendConnected, setBackendConnected] = useState(false);
+  const gateWorkspaceTokenRevision = useRef(0);
+  const gateAdmissionProofRef = useRef<{ key: string; lotId: string; operatorId: string; role: PartnerRole; status: "allowed" | "denied" | "unknown"; configVersion: number | null } | null>(null);
+  const gateAdmissionRead = useRef(0);
+  const [, setGateAdmissionVersion] = useState(0);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(null);
   const sessionEpoch = useRef(0);
@@ -243,6 +281,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const lastLoadedLotKeyRef = useRef<string>("");
 
   const [lots, setLots] = useState<PartnerLot[]>([]);
+  const [dashboardPreference, setDashboardPreference] = useState<{ scope: string; view: DashboardView } | null>(null);
   const [publicLots, setPublicLots] = useState<LiveLotSummary[]>([]);
   const [selectedLotId, setSelectedLotIdState] = useState<string>("");
   const selectedLotRef = useRef("");
@@ -258,9 +297,21 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const sessionReadVersion = useRef(0);
   const verifiedSessionsRef = useRef<{ token: string; lotId: string; operatorId: string; role: PartnerRole; epoch: number; scopeEpoch: number; rows: PartnerSession[] } | null>(null);
   const [liveCapabilities, setLiveCapabilities] = useState<LiveCapabilitiesResponse | null>(null);
+  const capabilityReadVersion = useRef(0);
+  const capabilityProofRef = useRef<{ token: string; lotId: string; operatorId: string; role: PartnerRole; epoch: number; scopeEpoch: number; generation: number; snapshot: LiveCapabilitiesResponse } | null>(null);
+  const capabilityMutations = useRef(new Set<string>());
+
+  // A later explicit list denial or a newer confirmed lot configuration invalidates cached admission proof.
+  const existingAdmission = gateAdmissionProofRef.current;
+  if (existingAdmission && (["forbidden", "error", "empty"].includes(loadState.lots) ||
+      (liveCapabilities?.lotId === existingAdmission.lotId && existingAdmission.configVersion !== null &&
+        liveCapabilities.configVersion > existingAdmission.configVersion))) {
+    gateAdmissionProofRef.current = null;
+  }
   const [liveResidents, setLiveResidents] = useState<LiveResidentRoom[]>([]);
   const [liveServices, setLiveServices] = useState<LiveServicePlan[]>([]);
-  const [liveStaff, setLiveStaff] = useState<LiveStaffMember[]>([]);
+  const [liveStaff, setLiveStaff] = useState<StaffListMember[]>([]);
+  const staffListProofRef = useRef<{ lotId: string; generation: number; rows: StaffListMember[] } | null>(null);
   const [liveFinance, setLiveFinance] = useState<LivePartnerFinanceOverview | null>(null);
   const [liveDevices, setLiveDevices] = useState<LivePartnerDevicesOverview | null>(null);
   const [liveSupportTickets, setLiveSupportTickets] = useState<LivePartnerSupportTicket[]>([]);
@@ -273,9 +324,12 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     verifiedSessionsRef.current = null;
     setLoadState(prev => ({ ...INITIAL_LOAD_STATE, lots: prev.lots, publicLots: prev.publicLots }));
     setSessions([]);
+    capabilityReadVersion.current++;
+    capabilityProofRef.current = null;
     setLiveCapabilities(null);
     setLiveResidents([]);
     setLiveServices([]);
+    staffListProofRef.current = null;
     setLiveStaff([]);
     setLiveFinance(null);
     setLiveDevices(null);
@@ -294,6 +348,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
 
   const saveToken = useCallback((token: string | null) => {
     if (tokenRef.current !== token) {
+      gateWorkspaceTokenRevision.current++;
       lastLoadedLotKeyRef.current = "";
       sessionReadVersion.current++;
       verifiedSessionsRef.current = null;
@@ -435,12 +490,41 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     setLoadState(prev => ownsRead() ? { ...prev, sessions: status } : prev);
   }, []);
 
+  const readCapabilitySlice = useCallback(async (token: string, lotId: string, activeRole: PartnerRole, current: () => boolean) => {
+    if (!current()) return;
+    const version = ++capabilityReadVersion.current, epoch = sessionEpoch.current, scopeEpoch = lotScopeEpoch.current;
+    const generation = lotGeneration.current, operatorId = currentUserRef.current?.userId;
+    const ownsRead = () => current() && capabilityReadVersion.current === version &&
+      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch && lotGeneration.current === generation &&
+      tokenRef.current === token && selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId &&
+      Boolean(currentUserRef.current?.grants.some(g => g.lotId === lotId && g.role === activeRole));
+    capabilityProofRef.current = null;
+    setLiveCapabilities(null);
+    const readable = activeRole === "OWNER" || activeRole === "MANAGER";
+    setLoadState(prev => ({ ...prev, capabilities: readable ? "loading" : "skipped" }));
+    if (!readable) return;
+    if (!operatorId || !ownsRead() || offlineModeRef.current) {
+      if (current()) setLoadState(prev => ({ ...prev, capabilities: "error" }));
+      return;
+    }
+    const response = await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/capabilities`, { token });
+    if (!ownsRead()) return;
+    const snapshot = response.ok && !offlineModeRef.current ? parseLotCapabilities(response.data, lotId) : null;
+    if (snapshot) {
+      capabilityProofRef.current = { token, lotId, operatorId, role: activeRole, epoch, scopeEpoch, generation, snapshot };
+      setLiveCapabilities(snapshot);
+    }
+    const status = snapshot ? "ready" : response.status === 403 ? "forbidden" : "error";
+    setLoadState(prev => ownsRead() ? { ...prev, capabilities: status } : prev);
+  }, []);
+
   const loadLotDetails = useCallback(async (token: string, lotId: string, activeRole: PartnerRole) => {
     const generation = ++lotGeneration.current;
     const epoch = sessionEpoch.current;
     const current = () => !authTransition.current && sessionEpoch.current === epoch && !loggedOutRef.current && tokenRef.current === token &&
       selectedLotRef.current === lotId && lotGeneration.current === generation;
     if (!current()) return;
+    staffListProofRef.current = null;
     const report = (slice: PartnerLoadSlice, status: PartnerLoadStatus) => {
       if (current()) setLoadState(prev => current() ? { ...prev, [slice]: status } : prev);
     };
@@ -449,19 +533,11 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       residents: "loading", services: "loading", staff: "loading", finance: "loading", devices: "loading", support: "loading",
     } : prev);
     // Wave 1 (max 2 concurrent requests): active parking sessions + lot capabilities (eliminates sequential waterfall).
-    const [, capRes] = await Promise.all([
+    await Promise.all([
       loadSessionSlice(token, lotId, activeRole, current),
-      activeRole === "OWNER" || activeRole === "MANAGER"
-        ? smartParkFetch<LiveCapabilitiesResponse>(`/api/v1/partner/lots/${lotId}/capabilities`, { token })
-        : Promise.resolve(null),
+      readCapabilitySlice(token, lotId, activeRole, current),
     ]);
     if (!current()) return;
-    if (capRes) report("capabilities", loadResult(capRes, Boolean(capRes.data)));
-    if (capRes && capRes.ok && capRes.data) {
-      setLiveCapabilities(capRes.data);
-    } else if (activeRole !== "OWNER" && activeRole !== "MANAGER") {
-      setLiveCapabilities(null);
-    }
 
     // Wave 2 (capped at 3 concurrent requests): secondary operational tabs without blocking route transitions.
     await runWithConcurrencyLimit(
@@ -486,9 +562,13 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         },
         async () => {
           if (!current()) return;
-          const stfRes = await smartParkFetch<LiveStaffMember[]>(`/api/v1/partner/lots/${lotId}/staff`, { token });
-          report("staff", loadResult(stfRes, Array.isArray(stfRes.data), stfRes.data?.length === 0));
-          if (current() && stfRes.ok && Array.isArray(stfRes.data)) setLiveStaff(stfRes.data);
+          const stfRes = await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/staff`, { token });
+          if (!current()) return;
+          const rows = stfRes.ok ? parseStaffList(stfRes.data) : null;
+          staffListProofRef.current = rows === null ? null : { lotId, generation, rows };
+          // Invalid or denied responses must clear previous rows, not just show a banner.
+          setLiveStaff(prev => current() ? rows ?? [] : prev);
+          report("staff", loadResult(stfRes, rows !== null, rows?.length === 0));
         },
         async () => {
           if (!current()) return;
@@ -509,7 +589,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       ],
       3
     );
-  }, [loadSessionSlice]);
+  }, [loadSessionSlice, readCapabilitySlice]);
 
   const refreshLotsAndSessions = useCallback(
     async (token: string, preferredLotId: string | null, activeRole: PartnerRole) => {
@@ -564,6 +644,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         held: l.held,
         mode: mapApiModeToVi(l.operatingMode),
         lotType: LOT_TYPE_VI[l.lotType] ?? l.lotType,
+        uiPreset: parseLotUiPreset(l.uiPreset),
       }));
       setLots(mapped);
       // Respect a newer user selection while the network-wide list was loading.
@@ -747,6 +828,11 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     return Boolean(target && !isPartnerSessionClosed(target.state));
   }, [sessionScopeConfirmed]);
 
+  const canSettleSession = useCallback((id: string) => {
+    if (!canActOnSession(id)) return false;
+    return hasConfirmedPricing(verifiedSessionsRef.current?.rows.find(s => s.id === id));
+  }, [canActOnSession]);
+
   const reloadSessions = useCallback(async () => {
     if (lotLoadStatusRef.current !== "ready") { await reloadCurrentLot(); return; }
     const token = tokenRef.current, lotId = selectedLotRef.current, user = currentUserRef.current;
@@ -759,9 +845,30 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     await loadSessionSlice(token, lotId, activeRole, current);
   }, [loadSessionSlice, resolveRoleForLot, reloadCurrentLot]);
 
+  // Admission authorization is a scoped in-memory observation, never an offline permission granted by a toggle.
+  const gateAdmissionKey = useCallback((lotId: string, requestedRole: PartnerRole) => {
+    const user = currentUserRef.current;
+    return tokenRef.current && user?.userId && !authTransition.current && !loggedOutRef.current &&
+      selectedLotRef.current === lotId && resolveRoleForLot(user, lotId) === requestedRole &&
+      user.grants.some(g => g.lotId === lotId && g.role === requestedRole)
+      ? JSON.stringify([sessionEpoch.current, lotScopeEpoch.current, gateWorkspaceTokenRevision.current, user.userId, lotId, requestedRole])
+      : null;
+  }, [resolveRoleForLot]);
+
+  const gateEntryStatus = useCallback((lotId: string, requestedRole: PartnerRole) => {
+    const key = gateAdmissionKey(lotId, requestedRole), proof = gateAdmissionProofRef.current;
+    return key && proof?.key === key && (lotLoadStatusRef.current === "ready" || lotLoadStatusRef.current === "loading")
+      ? proof.status : "unknown";
+  }, [gateAdmissionKey]);
+  const entryAdmission = gateEntryStatus(selectedLotId, role);
+  const admissionBlocked = "Chưa xác nhận quyền ghi nhận xe vào cho bãi và tài khoản hiện tại. Không tạo phiên hoặc lưu tạm.";
+
   const unconfirmedGateMessage = "Phiên xe chưa được xác nhận hoặc đã kết thúc. Hãy tải lại danh sách trước khi xử lý.";
 
   function recordVehicleEntry(plate: string, vehicleType: string): { ok: boolean; message: string } {
+    if (!offlineModeRef.current || currentLot.id !== selectedLotRef.current || gateEntryStatus(currentLot.id, role) !== "allowed") {
+      return { ok: false, message: admissionBlocked };
+    }
     const norm = plate.trim().toUpperCase();
     if (!norm) return { ok: false, message: "Vui lòng nhập biển số xe hợp lệ." };
     const cleanNorm = norm.replace(/[^A-Z0-9]/g, "");
@@ -791,50 +898,59 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
         customer: `Khách vào mới (${vehicleType})`,
         smartId: "Vãng lai",
         entryTime: "Hôm nay • Vừa vào",
-        fee: vehicleType === "Ô tô con" ? 30000 : 10000,
+        pricingStatus: "PENDING_CALCULATION",
+        fee: null, // Local pending record: no confirmed fee or entry ticket.
         state: "ACTIVE",
-        ticketQrCode: `SP-TKT-${Math.floor(100000 + Math.random() * 900000)}`,
+        ticketQrCode: "",
         theftLocked: false,
         requiresSmartPassQr: false,
         exitQrVerified: false,
       },
       ...prev,
     ]);
-    if (offlineMode) {
-      setOfflineQueueCount((c) => c + 1);
-    } else if (currentLot.id) {
-      void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/entry`, {
-        method: "POST",
-        body: { plate: norm, vehicleType },
-      }).then(() => reloadCurrentLot());
-    }
+    setOfflineQueueCount((c) => c + 1);
     return {
       ok: true,
-      message: offlineMode
-        ? `Đã lưu tạm xe ${norm} vào hàng đợi ngoại tuyến. Sức chứa cập nhật ${currentLot.present + 1}/${currentLot.capacity}.`
-        : `Đã ghi nhận xe ${norm} vào cổng thành công. Sức chứa cập nhật ${currentLot.present + 1}/${currentLot.capacity}.`,
+      message: `Đã ghi tạm xe ${norm} trong phiên này. CHƯA được máy chủ xác nhận, chưa cấp vé và không xác nhận xe đã qua cổng. Không tự đồng bộ; tải lại có thể mất dữ liệu tạm.`,
     };
   }
 
   async function recordVehicleEntryLive(
     plate: string,
     vehicleType: string
-  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     const norm = plate.trim().toUpperCase();
     if (!norm) return { ok: false, message: "Vui lòng nhập biển số phương tiện." };
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe đang hoạt động." };
-    if (offlineMode) {
-      return recordVehicleEntry(norm, vehicleType);
+    const lotId = currentLot.id;
+    if (!lotId || lotId !== selectedLotRef.current || gateEntryStatus(lotId, role) !== "allowed") {
+      return { ok: false, message: admissionBlocked };
     }
-    const res = await authedFetch<LivePartnerSession>(
-      `/api/v1/partner/lots/${currentLot.id}/sessions/entry`,
-      {
-        method: "POST",
-        body: { plate: norm, vehicleType },
-      }
+    if (offlineModeRef.current) return recordVehicleEntry(norm, vehicleType);
+    const admissionKey = gateAdmissionKey(lotId, role);
+    const canSend = () => Boolean(admissionKey && gateAdmissionKey(lotId, role) === admissionKey &&
+      gateEntryStatus(lotId, role) === "allowed" && backendConnected && lotLoadStatusRef.current === "ready" && !offlineModeRef.current);
+    if (!canSend()) return { ok: false, message: admissionBlocked };
+    const res = await authedFetch<PartnerSessionApi>(
+      `/api/v1/partner/lots/${lotId}/sessions/entry`,
+      { method: "POST", body: { plate: norm, vehicleType } },
+      canSend
     );
     if (!res.ok || !res.data) {
+      // A server authorization denial removes the cached permission for this exact scope.
+      if ((res.status === 403 || res.status === 401) && gateAdmissionKey(lotId, role) === admissionKey) {
+        const proof = gateAdmissionProofRef.current;
+        if (proof?.key === admissionKey) {
+          gateAdmissionProofRef.current = { ...proof, status: "denied" };
+          gateAdmissionRead.current++;
+          setGateAdmissionVersion(n => n + 1);
+        }
+      }
       return { ok: false, message: res.errorMessage ?? "Không thể ghi nhận xe vào bãi." };
+    }
+    const parsed = parsePartnerSessions([res.data], lotId)?.[0];
+    if (!parsed || parsed.state !== "ACTIVE") {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được dữ liệu phiên xe phản hồi. Kiểm tra danh sách trước khi thử lại." };
     }
     await reloadCurrentLot();
     return {
@@ -846,6 +962,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
 
   function markSessionPaid(id: string): { ok: boolean; message: string } {
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
     setSessions((prev) =>
@@ -855,7 +972,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
+      }, () => canSettleSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
@@ -866,11 +983,12 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   async function markSessionPaidLive(
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ): Promise<{ ok: boolean; message: string }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const confirmedRead = verifiedSessionsRef.current;
-    const res = await authedFetch<LivePartnerSession>(
+    const res = await authedFetch<PartnerSessionApi>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/pay`,
       {
         method: "POST",
@@ -880,26 +998,34 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
       },
-      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
+      () => verifiedSessionsRef.current === confirmedRead && canSettleSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác thực cổng ra / thu phí thất bại" };
     }
+    const paid = parsePartnerSessions([res.data], currentLot.id)?.[0];
+    if (!paid || paid.id !== id || paid.state !== "PAID_PENDING_EXIT" || !hasConfirmedPricing(paid)) {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được kết quả thu phí. Kiểm tra phiên trước khi thử lại." };
+    }
     await reloadCurrentLot();
     return {
       ok: true,
-      message: `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR và thu phí cho xe ${verification.exitPlate.trim().toUpperCase()}. Tiếp tục Bước 2 để xác nhận xe qua cổng.`,
+      message: paid.fee === 0 ? `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR cho xe ${verification.exitPlate.trim().toUpperCase()}, phí 0 đồng, không phát sinh khoản thu. Tiếp tục Bước 2.` :
+        `Bước 1 hoàn tất: Đã đối chiếu Biển số + QR và thu phí cho xe ${verification.exitPlate.trim().toUpperCase()}. Tiếp tục Bước 2 để xác nhận xe qua cổng.`,
+      session: res.data,
     };
   }
 
   async function confirmVehicleExitedLive(
     id: string,
     verification: { exitPlate: string; qrToken?: string; manualOverrideReason?: string }
-  ): Promise<{ ok: boolean; message: string; session?: LivePartnerSession }> {
+  ): Promise<{ ok: boolean; message: string; session?: PartnerSessionApi }> {
     if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const confirmedRead = verifiedSessionsRef.current;
-    const res = await authedFetch<LivePartnerSession>(
+    const res = await authedFetch<PartnerSessionApi>(
       `/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`,
       {
         method: "POST",
@@ -909,10 +1035,15 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
           manualOverrideReason: verification.manualOverrideReason?.trim() || undefined,
         },
       },
-      () => verifiedSessionsRef.current === confirmedRead && canActOnSession(id)
+      () => verifiedSessionsRef.current === confirmedRead && canSettleSession(id)
     );
     if (!res.ok) {
       return { ok: false, message: res.errorMessage ?? "Xác nhận xe ra khỏi bãi thất bại" };
+    }
+    const exited = parsePartnerSessions([res.data], currentLot.id)?.[0];
+    if (!exited || exited.id !== id || exited.state !== "EXITED" || !hasConfirmedPricing(exited)) {
+      await reloadCurrentLot();
+      return { ok: false, message: "Chưa xác nhận được kết quả xe ra. Kiểm tra phiên trước khi thử lại." };
     }
     await reloadCurrentLot();
     return {
@@ -924,8 +1055,10 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
 
   function confirmVehicleExited(id: string): { ok: boolean; message: string } {
     if (!canActOnSession(id)) return { ok: false, message: unconfirmedGateMessage };
+    if (!canSettleSession(id)) return { ok: false, message: pendingPricingMessage };
     const target = sessions.find((s) => s.id === id);
     if (!target) return { ok: false, message: "Không tìm thấy phiên gửi xe." };
+    if (!hasConfirmedPricing(target)) return { ok: false, message: pendingPricingMessage };
     if (target.state !== "PAID_PENDING_EXIT" && target.fee > 0) {
       return {
         ok: false,
@@ -942,13 +1075,93 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       void authedFetch(`/api/v1/partner/lots/${currentLot.id}/sessions/${id}/exit`, {
         method: "POST",
         body: { exitPlate: target.plate, qrToken: target.ticketQrCode },
-      }, () => canActOnSession(id)).then(() => reloadCurrentLot());
+      }, () => canSettleSession(id)).then(() => reloadCurrentLot());
     }
     return {
       ok: true,
       message: `Bước 2 hoàn tất: Đã xác nhận xe ${target.plate} ra khỏi bãi và cập nhật sức chứa.`,
     };
   }
+
+  // Pricing commands are scoped to a confirmed lot and owner/manager. Never replay a
+  // mutation after an expired session, a scope change, or an unknown network result.
+  const tariffRequestLive = useCallback(async (scope: TariffScope, action: TariffAction): Promise<ApiResult<unknown>> => {
+    const token = tokenRef.current, epoch = sessionEpoch.current, scopeEpoch = lotScopeEpoch.current;
+    const current = () => !authTransition.current && !loggedOutRef.current && Boolean(tokenRef.current) &&
+      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
+      selectedLotRef.current === scope.lotId && currentUserRef.current?.userId === scope.operatorId &&
+      lotLoadStatusRef.current === "ready" &&
+      (scope.role === "OWNER" || scope.role === "MANAGER") &&
+      Boolean(currentUserRef.current?.grants.some(g => g.lotId === scope.lotId && g.role === scope.role));
+    if (offlineModeRef.current) return { ok:false, status:503, errorMessage:"Không thể thao tác biểu phí khi ngoại tuyến." };
+    if (!token || !current()) return { ok:false, status:403, errorMessage:"Chưa xác nhận quyền quản lý biểu phí." };
+    const result = await sendTariffRequest(token, scope, action);
+    return current() && !offlineModeRef.current ? result : { ok:false, status:401, errorMessage:"Phạm vi phiên đã thay đổi." };
+  }, []);
+
+  // These two foreground reads share the existing in-memory token/grant epoch.
+  // They do not refresh auth, mutate the global list, or grant gate authority.
+  const readScopedSnapshot = useCallback(async (path: string, lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal): Promise<ApiResult<unknown>> => {
+    const token=tokenRef.current,key=gateAdmissionKey(lotId,requestedRole);
+    const current=()=>Boolean(key && token && !signal?.aborted && tokenRef.current===token &&
+      gateAdmissionKey(lotId,requestedRole)===key && currentUserRef.current?.userId===operatorId &&
+      lotLoadStatusRef.current==="ready" && !offlineModeRef.current);
+    if(!current())return {ok:false,status:403,errorMessage:"Phạm vi chưa được xác nhận"};
+    const result=await smartParkFetch<unknown>(path,{token,...(signal?{signal}:{})});
+    return current()?result:{ok:false,status:403,errorMessage:"Phạm vi đã thay đổi"};
+  },[gateAdmissionKey]);
+
+  const readHandover = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal) =>
+    readScopedSnapshot(`/api/v1/partner/lots/${lotId}/handover`,lotId,requestedRole,operatorId,signal),[readScopedSnapshot]);
+
+  const readLotCapacity = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal) =>
+    readScopedSnapshot("/api/v1/partner/lots",lotId,requestedRole,operatorId,signal),[readScopedSnapshot]);
+
+  const readActivityReport = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, from: string, to: string, signal: AbortSignal) => {
+    if(requestedRole!=="OWNER"&&requestedRole!=="MANAGER") return Promise.resolve({ok:false,status:403});
+    return readScopedSnapshot(`/api/v1/partner/lots/${lotId}/reports/activity?${new URLSearchParams({from,to})}`,lotId,requestedRole,operatorId,signal);
+  },[readScopedSnapshot]);
+
+  // Read-only workspace with latest-request and exact actor/lot/role/epoch checks.
+  // An in-flight response may revoke proof while offline, but can never establish fresh offline permission.
+  const readGateWorkspace = useCallback(async (lotId: string, requestedRole: PartnerRole): Promise<GateWorkspace | null> => {
+    const token = tokenRef.current, key = gateAdmissionKey(lotId, requestedRole);
+    const operatorId = currentUserRef.current?.userId;
+    if (!token || !key || !operatorId || offlineModeRef.current) return null;
+    const sequence = ++gateAdmissionRead.current;
+    const current = () => sequence === gateAdmissionRead.current && gateAdmissionKey(lotId, requestedRole) === key;
+    try {
+      const response = await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/workspace`, { token });
+      if (!current()) return null;
+      const workspace = response.ok ? parseGateWorkspace(response.data, lotId, requestedRole) : null;
+      const status = workspace ? (gatePresentation(workspace).manualEntry ? "allowed" : "denied") : response.status === 403 ? "denied" : "unknown";
+      if (!offlineModeRef.current || status !== "allowed") {
+        gateAdmissionProofRef.current = { key, lotId, operatorId, role: requestedRole, status, configVersion: workspace?.configVersion ?? null };
+        setGateAdmissionVersion(n => n + 1);
+      }
+      return offlineModeRef.current ? null : workspace;
+    } catch {
+      if (current()) {
+        gateAdmissionProofRef.current = { key, lotId, operatorId, role: requestedRole, status: "unknown", configVersion: null };
+        setGateAdmissionVersion(n => n + 1);
+      }
+      return null;
+    }
+  }, [gateAdmissionKey]);
+
+  // Use the existing in-memory access token only; no refresh/replay for OCR.
+  // The BFF independently checks the authoritative workspace on every image.
+  const requestPlateOcrLive = useCallback(async (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal): Promise<Response> => {
+    const token = tokenRef.current, key = gateAdmissionKey(scope.lotId, scope.role);
+    const current = () => key !== null && gateAdmissionKey(scope.lotId, scope.role) === key &&
+      tokenRef.current === token && currentUserRef.current?.userId === scope.operatorId &&
+      lotLoadStatusRef.current === "ready" && !offlineModeRef.current && !signal.aborted;
+    const denied = () => new Response(JSON.stringify({ detected: false }), { status: 403, headers: { "content-type": "application/json" } });
+    if (!token || !current()) return denied();
+    const result = await fetch("/api/alpr", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      credentials: "omit", cache: "no-store", body: JSON.stringify({ image, lotId: scope.lotId, role: scope.role }), signal });
+    return current() ? result : denied();
+  }, [gateAdmissionKey]);
 
   // Evidence requests never silently refresh/replay under an identity or lot change.
   const withEvidenceScope = useCallback(async <T,>(scope: EvidenceScope, action: (token: string) => Promise<EvidenceResult<T>>): Promise<EvidenceResult<T>> => {
@@ -961,47 +1174,100 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     const result=await action(token);
     return current()&&!offlineModeRef.current?result:evidenceFailure(401,"Phạm vi phiên thay đổi. Không hiển thị kết quả ảnh của bãi hoặc tài khoản khác.");
   },[]);
+  const walkInEntryRequestLive=useCallback(async(scope:WalkInScope,action:WalkInAction):Promise<WalkInResult>=>{
+    const token=tokenRef.current,key=gateAdmissionKey(scope.lotId,scope.role);
+    const current=()=>key!==null&&tokenRef.current===token&&gateAdmissionKey(scope.lotId,scope.role)===key&&
+      currentUserRef.current?.userId===scope.operatorId&&lotLoadStatusRef.current==="ready"&&!offlineModeRef.current;
+    if(!token||!current())return walkInFailure(403);
+    const result=await sendWalkInAction(token,scope,action);
+    return current()?result:walkInFailure(401);
+  },[gateAdmissionKey]);
+  const readWalkInBaseEstimate=useCallback(async(scope:WalkInScope,sessionId:string):Promise<ApiResult<WalkInBaseEstimate>>=>{
+    const token=tokenRef.current,key=gateAdmissionKey(scope.lotId,scope.role),snapshot=verifiedSessionsRef.current;
+    const current=()=>{
+      const row=snapshot?.rows.find(s=>s.id===sessionId);
+      return walkInEntryUiEnabled&&key!==null&&tokenRef.current===token&&gateAdmissionKey(scope.lotId,scope.role)===key&&
+        currentUserRef.current?.userId===scope.operatorId&&sessionScopeConfirmed()&&verifiedSessionsRef.current===snapshot&&
+        row?.walkInPricing===true&&row.pricingStatus==="PENDING_CALCULATION"&&
+        (row.state==="ACTIVE"||row.state==="AWAITING_PAYMENT");
+    };
+    if(!token||!current())return {ok:false,status:403};
+    const result=await fetchWalkInBaseEstimate(token,scope.lotId,sessionId);
+    return current()?result:{ok:false,status:401};
+  },[gateAdmissionKey,sessionScopeConfirmed]);
   const listEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string)=>withEvidenceScope(scope,token=>listGateEvidence(token,scope,sessionId)),[withEvidenceScope]);
   const readEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,imageId:string)=>withEvidenceScope(scope,token=>readGateEvidence(token,scope,sessionId,imageId)),[withEvidenceScope]);
   const uploadEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,direction:EvidenceDirection,photo:Blob,requestId:string)=>withEvidenceScope(scope,token=>uploadGateEvidence(token,scope,sessionId,direction,photo,requestId)),[withEvidenceScope]);
 
-  function updateLotOperatingMode(lotId: string, mode: PartnerLot["mode"]) {
-    setLots((prev) => prev.map((l) => (l.id === lotId ? { ...l, mode } : l)));
-  }
+  const capabilityScopeConfirmed = useCallback(() => {
+    const proof = capabilityProofRef.current, user = currentUserRef.current;
+    return Boolean(proof && user && !authTransition.current && !loggedOutRef.current && !offlineModeRef.current &&
+      lotLoadStatusRef.current === "ready" && tokenRef.current === proof.token && selectedLotRef.current === proof.lotId &&
+      user.userId === proof.operatorId && resolveRoleForLot(user, proof.lotId) === proof.role &&
+      user.grants.some(g => g.lotId === proof.lotId && g.role === proof.role) &&
+      sessionEpoch.current === proof.epoch && lotScopeEpoch.current === proof.scopeEpoch && lotGeneration.current === proof.generation);
+  }, [resolveRoleForLot]);
+  const capabilitiesConfirmed = backendConnected && loadState.capabilities === "ready" && capabilityScopeConfirmed();
 
-  async function updateCapabilitiesLive(payload: {
-    operatingMode: PartnerLot["mode"];
-    uiPreset: "LITE" | "STANDARD" | "ADVANCED";
-    capabilities: Record<string, boolean>;
-    reason: string;
-  }): Promise<{ ok: boolean; message: string; newVersion?: number }> {
-    if (!liveCapabilities || !currentLot.id) {
-      return { ok: false, message: "Backend chưa kết nối" };
-    }
-    const res = await authedFetch<LiveCapabilitiesResponse>(
-      `/api/v1/partner/lots/${currentLot.id}/capabilities`,
-      {
-        method: "PATCH",
-        ifMatch: `"${liveCapabilities.configVersion}"`,
-        body: {
-          operatingMode: mapViModeToApi(payload.operatingMode),
-          uiPreset: payload.uiPreset,
-          capabilities: payload.capabilities,
-          reason: payload.reason,
-        },
+  const reloadCapabilities = useCallback(async () => {
+    const token = tokenRef.current, lotId = selectedLotRef.current, user = currentUserRef.current;
+    if (!token || !lotId || !user || offlineModeRef.current) return;
+    const activeRole = resolveRoleForLot(user, lotId), epoch = sessionEpoch.current, scopeEpoch = lotScopeEpoch.current, generation = lotGeneration.current;
+    const current = () => !authTransition.current && !loggedOutRef.current && tokenRef.current === token &&
+      selectedLotRef.current === lotId && currentUserRef.current?.userId === user.userId && sessionEpoch.current === epoch &&
+      lotScopeEpoch.current === scopeEpoch && lotGeneration.current === generation;
+    if (current()) await readCapabilitySlice(token, lotId, activeRole, current);
+  }, [resolveRoleForLot, readCapabilitySlice]);
+
+  const updateCapabilitiesLive = useCallback(async (scope: CapabilityScope, payload: CapabilityUpdate): Promise<CapabilityMutationResult> => {
+    const proof = capabilityProofRef.current;
+    const blocked = { ok: false, message: "Chưa xác nhận cấu hình hoặc quyền của bãi đang chọn. Vui lòng tải lại trước khi lưu." };
+    const current = () => capabilityProofRef.current === proof && capabilityScopeConfirmed() &&
+      proof?.lotId === scope.lotId && proof.operatorId === scope.operatorId && proof.role === "OWNER" &&
+      scope.role === "OWNER" && proof.snapshot.configVersion === scope.expectedVersion;
+    if (!proof || !current() || !validCapabilityUpdate(payload)) return blocked;
+    const key = JSON.stringify([scope.operatorId, scope.lotId, scope.role]);
+    if (capabilityMutations.current.has(key)) return { ok: false, message: "Đang lưu cấu hình. Không gửi lại yêu cầu." };
+    capabilityMutations.current.add(key);
+    try {
+      // No refresh and no replay after an uncertain configuration mutation.
+      const result = await smartParkFetch<unknown>(`/api/v1/partner/lots/${scope.lotId}/capabilities`, {
+        method: "PATCH", token: proof.token, ifMatch: `"${scope.expectedVersion}"`, body: { ...payload, reason: payload.reason.trim() },
+      });
+      if (!current()) {
+        // A completed old A command may have committed while the operator
+        // switched A→B→A. Never display its old receipt or draft. If the
+        // currently selected actor/lot is that same scope and its read is
+        // absent/older than the command's expected next version, replace only
+        // its stale proof with a fresh authoritative read. Other lots/actors
+        // keep their own proof and no mutation is replayed.
+        const user = currentUserRef.current, latest = capabilityProofRef.current;
+        const sameLotActor = user?.userId === scope.operatorId && selectedLotRef.current === scope.lotId &&
+          resolveRoleForLot(user, scope.lotId) === "OWNER" && user.grants.some(g => g.lotId === scope.lotId && g.role === "OWNER") &&
+          !authTransition.current && !loggedOutRef.current && !offlineModeRef.current &&
+          Boolean(tokenRef.current) && lotLoadStatusRef.current === "ready";
+        if (sameLotActor && (!latest || latest.lotId !== scope.lotId || latest.operatorId !== scope.operatorId ||
+            latest.snapshot.configVersion <= scope.expectedVersion)) {
+          void reloadCapabilities();
+        }
+        return { ok: false, message: "Phạm vi phiên hoặc bãi xe đã thay đổi. Hãy tải lại cấu hình trước khi thao tác." };
       }
-    );
-    if (!res.ok || !res.data) {
-      return { ok: false, message: res.errorMessage ?? "Lưu cấu hình thất bại" };
-    }
-    setLiveCapabilities(res.data);
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      newVersion: res.data.configVersion,
-      message: `Đã lưu cấu hình khả năng vận hành lên hệ thống (phiên bản v${res.data.configVersion}) và ghi nhật ký kiểm toán.`,
-    };
-  }
+      const receipt = result.ok ? confirmedCapabilityReceipt(result.data, scope, payload) : null;
+      if (!receipt) {
+        capabilityReadVersion.current++;
+        capabilityProofRef.current = null;
+        setLiveCapabilities(null);
+        setLoadState(prev => ({ ...prev, capabilities: result.status === 403 ? "forbidden" : "error" }));
+        return { ok: false, message: result.status === 409
+          ? "Phiên bản cấu hình đã thay đổi. Tải lại và kiểm tra trước khi lưu tiếp."
+          : "Chưa xác nhận kết quả lưu cấu hình. Không tự gửi lại; vui lòng tải lại cấu hình." };
+      }
+      capabilityProofRef.current = { ...proof, snapshot: receipt };
+      setLiveCapabilities(receipt);
+      setLots(prev => prev.map(lot => lot.id === scope.lotId ? { ...lot, mode: mapApiModeToVi(receipt.operatingMode), uiPreset: receipt.uiPreset } : lot));
+      return { ok: true, data: receipt, message: `Máy chủ xác nhận đã lưu cấu hình (phiên bản v${receipt.configVersion}).` };
+    } finally { capabilityMutations.current.delete(key); }
+  }, [capabilityScopeConfirmed, reloadCapabilities, resolveRoleForLot]);
 
   async function createResidentLive(payload: {
     roomCode: string;
@@ -1061,112 +1327,91 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     return { ok: true, message: "Đã cập nhật biểu phí / trạng thái gói trên hệ thống." };
   }
 
+  // Staff writes must use the exact actor and lot represented by this render.
+  const staffScopeEpoch = lotScopeEpoch.current;
+  const staffSessionEpoch = sessionEpoch.current;
+  function staffMutationScope() {
+    const lotId = selectedLotId;
+    const operatorId = currentUser?.userId;
+    const token = tokenRef.current;
+    const current = () => Boolean(token && operatorId && lotId && role === "OWNER" &&
+      !authTransition.current && !loggedOutRef.current && !offlineModeRef.current &&
+      sessionEpoch.current === staffSessionEpoch && lotScopeEpoch.current === staffScopeEpoch &&
+      selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId &&
+      Boolean(currentUserRef.current?.grants.some(g => g.lotId === lotId && g.role === "OWNER")));
+    const latest = staffListProofRef.current;
+    return { lotId, operatorId, token, current, permitted: current() &&
+      lotLoadStatusRef.current === "ready" && latest?.lotId === lotId &&
+      latest.generation === lotGeneration.current && (loadState.staff === "ready" || loadState.staff === "empty") };
+  }
+
+  async function runStaffMutation(
+    action: { method: "POST" | "PATCH"; suffix: string; body: unknown },
+    matches: (data: StaffListMember) => boolean,
+    successMessage: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    const scope = staffMutationScope();
+    if (!scope.permitted || !scope.token) {
+      return { ok: false, message: "Chưa xác nhận quyền Chủ bãi, bãi xe hoặc dữ liệu nhân sự. Không gửi yêu cầu." };
+    }
+    const stale = { ok: false, message: "Phạm vi phiên đã thay đổi. Chưa xác nhận kết quả." };
+    // A network error may follow a committed write. Do not implicitly retry.
+    const res = await smartParkFetch<LiveStaffMember>(
+      `/api/v1/partner/lots/${scope.lotId}/staff${action.suffix}`,
+      { method: action.method, body: action.body, token: scope.token },
+    );
+    if (!scope.current()) return stale;
+    const data = res.ok ? parseStaffList([res.data])?.[0] : undefined;
+    const confirmed = Boolean(data && matches(data));
+    // Only the authoritative list updates the row, even for an uncertain mutation response.
+    try { await reloadCurrentLot(); } catch { /* The write receipt and the list load are distinct. */ }
+    if (!scope.current()) return stale;
+    if (!confirmed) {
+      return { ok: false, message: (res.errorMessage ? res.errorMessage + ". " : "") +
+        "Chưa xác nhận kết quả. Kiểm tra danh sách nhân sự trước khi thử lại." };
+    }
+    return { ok: true, message: successMessage };
+  }
+
   async function createStaffLive(payload: {
     fullName: string;
     email: string;
     phone: string;
     role: "MANAGER" | "GUARD";
   }): Promise<{ ok: boolean; message: string }> {
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
-    const res = await authedFetch<LiveStaffMember>(`/api/v1/partner/lots/${currentLot.id}/staff`, {
-      method: "POST",
-      body: payload,
-    });
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thêm nhân sự thất bại" };
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      message: `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập).`,
-    };
+    if (payload.role !== "MANAGER" && payload.role !== "GUARD") {
+      return { ok: false, message: "Vai trò nhân sự không hợp lệ." };
+    }
+    return runStaffMutation(
+      { method: "POST", suffix: "", body: payload },
+      data => data.role === payload.role && data.status === "ACTIVE" &&
+        data.fullName === payload.fullName.trim() &&
+        data.email === payload.email.trim().toLowerCase() &&
+        data.phone === payload.phone.trim().replace(/[\s.-]/g, "") &&
+        data.mustChangePassword === true,
+      `Đã tạo tài khoản nhân sự ${payload.fullName} với mật khẩu tạm ngẫu nhiên (yêu cầu đổi khi đăng nhập).`,
+    );
   }
 
   async function updateStaffStatusLive(
     roleGrantId: string,
     status: "ACTIVE" | "SUSPENDED"
   ): Promise<{ ok: boolean; message: string }> {
-    if (!currentLot.id) return { ok: false, message: "Chưa chọn bãi xe" };
-    const res = await authedFetch<LiveStaffMember>(
-      `/api/v1/partner/lots/${currentLot.id}/staff/${roleGrantId}`,
-      { method: "PATCH", body: { status } }
+    const target = staffListProofRef.current?.rows.find(row => row.roleGrantId === roleGrantId);
+    if (!target || (target.role !== "MANAGER" && target.role !== "GUARD") ||
+        (target.status !== "ACTIVE" && target.status !== "SUSPENDED") ||
+        (status !== "ACTIVE" && status !== "SUSPENDED") || target.status === status ||
+        (status === "SUSPENDED" && target.userId === currentUser?.userId)) {
+      return { ok: false, message: "Không thể thay đổi trạng thái nhân sự này." };
+    }
+    return runStaffMutation(
+      { method: "PATCH", suffix: `/${encodeURIComponent(roleGrantId)}`, body: { status } },
+      data => data.roleGrantId === target.roleGrantId && data.userId === target.userId &&
+        data.role === target.role && data.status === status,
+      status === "SUSPENDED"
+        ? "Đã tạm ngừng nhân sự & thu hồi ngay phiên đăng nhập đang mở."
+        : "Đã kích hoạt lại nhân sự thành công.",
     );
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật trạng thái nhân sự thất bại" };
-    await reloadCurrentLot();
-    return {
-      ok: true,
-      message:
-        status === "SUSPENDED"
-          ? "Đã tạm ngưng nhân sự & thu hồi ngay phiên đăng nhập đang mở."
-          : "Đã kích hoạt lại nhân sự thành công.",
-    };
-  }
-
-  async function assistedTopupLive(payload: AssistedTopupInput): Promise<AssistedTopupResult> {
-    const lotId = selectedLotRef.current;
-    const operatorId = currentUserRef.current?.userId;
-    const token = tokenRef.current;
-    const epoch = sessionEpoch.current;
-    const scopeEpoch = lotScopeEpoch.current;
-    const current = () => !authTransition.current && !loggedOutRef.current &&
-      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
-      selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId;
-    const rejectBeforeSend = (message: string): AssistedTopupResult => ({ ok: false, outcome: "rejected", message });
-    const unknown = (message: string): AssistedTopupResult => ({ ok: false, outcome: "unknown", message });
-    const recipientSmartId = payload.recipientSmartId.trim().toUpperCase();
-    if (!lotId || !operatorId || !token || !current()) {
-      return rejectBeforeSend("Chưa xác nhận được phiên làm việc và bãi xe. Không gửi yêu cầu.");
-    }
-    if (payload.idempotencyKey !== undefined &&
-        (!/^PT-[0-9a-f-]{36}$/i.test(payload.idempotencyKey) ||
-          payload.expectedLotId !== lotId || payload.expectedOperatorId !== operatorId)) {
-      return rejectBeforeSend("Mã yêu cầu hoặc phạm vi bãi xe, nhân viên không khớp. Không gửi yêu cầu.");
-    }
-    const idemKey = payload.idempotencyKey ?? `PT-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      // Do not silently refresh/retry a financial mutation under another authenticated identity.
-      const res = await smartParkFetch<LiveAssistedTopupResponse>(
-        `/api/v1/partner/lots/${lotId}/finance/assisted-topup`,
-        {
-          method: "POST",
-          token,
-          idempotencyKey: idemKey,
-          body: {
-            recipientSmartId,
-            amount: payload.amount,
-            idempotencyKey: idemKey,
-            note: payload.note?.trim() || undefined,
-          },
-        }
-      );
-      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc gửi yêu cầu. Chưa xác nhận được kết quả.");
-      if (!res.ok || !res.data) {
-        // The assisted-top-up transaction rejects missing recipients or invalid fields before
-        // crediting; both are canonical business errors, not generic proxy/transport statuses.
-        // The form still preserves an existing unresolved attempt even after such a rejection.
-        const definitive = !res.offline && ((res.status === 404 && res.errorCode === "NOT_FOUND") ||
-          (res.status === 422 && res.errorCode === "VALIDATION_ERROR"));
-        const message = res.errorMessage ?? "Chưa xác nhận được kết quả nạp hộ.";
-        return definitive ? { ok: false, outcome: "rejected", message } : unknown(message);
-      }
-      const data = res.data;
-      if (typeof data.recipientSmartId !== "string" || data.recipientSmartId.toUpperCase() !== recipientSmartId ||
-          data.amount !== payload.amount || typeof data.orderCode !== "string" || !data.orderCode.trim() ||
-          typeof data.paymentId !== "string" || !data.paymentId.trim() ||
-          typeof data.topupOrderId !== "string" || !data.topupOrderId.trim() ||
-          typeof data.recipientName !== "string" || typeof data.idempotentReplay !== "boolean") {
-        return { ...unknown("Kết quả trả về không khớp yêu cầu. Cần đối soát."), data };
-      }
-      // Refresh is presentation only. An authenticated matching receipt is already confirmed.
-      try { await reloadCurrentLot(); } catch { /* Keep the confirmed receipt independent from a failed list refresh. */ }
-      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc cập nhật danh sách. Kiểm tra lại cùng mã yêu cầu.");
-      return {
-        ok: true,
-        outcome: "confirmed",
-        data,
-        message: `Đã nạp hộ ${data.amount.toLocaleString("vi-VN")} đ vào Ví chính của ${data.recipientName} (${data.recipientSmartId}). Mã đơn: ${data.orderCode}.`,
-      };
-    } catch {
-      return unknown("Không nhận được kết quả giao dịch. Kiểm tra lại cùng mã yêu cầu.");
-    }
   }
 
   async function performDeviceActionLive(
@@ -1240,6 +1485,29 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     };
   }
 
+  // Display preference is not an authorization grant. Scope epochs prevent an
+  // A→B→A switch or new login from restoring an old display override; ordinary
+  // token renewal and route navigation do not discard the current choice.
+  const dashboardScope = currentUser?.userId && selectedLotId &&
+    currentUser.grants.some(g => g.lotId === selectedLotId && g.role === role)
+    ? JSON.stringify([sessionEpoch.current, lotScopeEpoch.current, currentUser.userId, selectedLotId, role]) : null;
+  // Discard an override on any committed actor/role/scope transition, including
+  // a silent refresh that changes identity without advancing the session epoch.
+  // Returning to a previous key must use that lot's confirmed default.
+  useEffect(() => {
+    setDashboardPreference(previous => previous?.scope === dashboardScope ? previous : null);
+  }, [dashboardScope]);
+  const confirmedDashboardPreset = dashboardScope && backendConnected && !offlineMode && loadState.lots === "ready" &&
+    currentLot.id === selectedLotId
+    ? (capabilitiesConfirmed && liveCapabilities?.lotId === selectedLotId ? liveCapabilities.uiPreset : currentLot.uiPreset)
+    : null;
+  const dashboardView: DashboardView = dashboardScope && dashboardPreference?.scope === dashboardScope
+    ? dashboardPreference.view : confirmedDashboardPreset === "LITE" ? "lite" : "full";
+  const setDashboardView = useCallback((view: DashboardView) => {
+    if (dashboardScope) setDashboardPreference({ scope: dashboardScope, view });
+  }, [dashboardScope]);
+
+  const gateWorkspaceRevision = `${sessionEpoch.current}:${lotScopeEpoch.current}:${gateWorkspaceTokenRevision.current}`;
   const contextValue = useMemo<PartnerStateValue>(
     () => ({
       role,
@@ -1250,12 +1518,26 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       selectedLotId,
       setSelectedLotId,
       currentLot,
+      dashboardView,
+      setDashboardView,
       publicLots,
       sessions,
       sessionsConfirmed,
       canActOnSession,
+      canSettleSession,
       reloadSessions,
       liveCapabilities,
+      capabilitiesConfirmed,
+      reloadCapabilities,
+      readGateWorkspace,
+      walkInEntryRequestLive,
+      readWalkInBaseEstimate,
+      readHandover,
+      readLotCapacity,
+      readActivityReport,
+      requestPlateOcrLive,
+      gateWorkspaceRevision,
+      entryAdmission,
       liveResidents,
       liveServices,
       liveStaff,
@@ -1264,6 +1546,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       liveSupportTickets,
       loadState,
       reloadCurrentLot,
+      tariffRequestLive,
       offlineMode,
       setOfflineMode,
       offlineQueueCount,
@@ -1278,7 +1561,6 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       listEvidenceLive,
       readEvidenceLive,
       uploadEvidenceLive,
-      updateLotOperatingMode,
       updateCapabilitiesLive,
       createResidentLive,
       collectResidentFeeLive,
@@ -1286,7 +1568,6 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       updateServiceLive,
       createStaffLive,
       updateStaffStatusLive,
-      assistedTopupLive,
       performDeviceActionLive,
       createSupportTicketLive,
       updateLotLocationLive,
@@ -1300,12 +1581,26 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       lots,
       selectedLotId,
       currentLot,
+      dashboardView,
+      setDashboardView,
       publicLots,
       sessions,
       sessionsConfirmed,
       canActOnSession,
+      canSettleSession,
       reloadSessions,
       liveCapabilities,
+      capabilitiesConfirmed,
+      reloadCapabilities,
+      readGateWorkspace,
+      walkInEntryRequestLive,
+      readWalkInBaseEstimate,
+      readHandover,
+      readLotCapacity,
+      readActivityReport,
+      requestPlateOcrLive,
+      gateWorkspaceRevision,
+      entryAdmission,
       liveResidents,
       liveServices,
       liveStaff,
@@ -1314,6 +1609,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       liveSupportTickets,
       loadState,
       reloadCurrentLot,
+      tariffRequestLive,
       offlineMode,
       offlineQueueCount,
       loginWithCredentials,
@@ -1321,6 +1617,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       listEvidenceLive,
       readEvidenceLive,
       uploadEvidenceLive,
+      updateCapabilitiesLive,
     ]
   );
 

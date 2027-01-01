@@ -59,6 +59,7 @@ class CommonApiAndHandlerUnitTest {
         assertThat(ErrorCode.AUTH_REQUIRED.httpStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(ErrorCode.INVALID_CREDENTIALS.httpStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(ErrorCode.TWO_FA_REQUIRED.httpStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(ErrorCode.ASSISTED_TOPUP_RETIRED.httpStatus()).isEqualTo(HttpStatus.GONE);
         assertThat(ErrorCode.ACCOUNT_LOCKED.httpStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(ErrorCode.RATE_LIMITED.httpStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(ErrorCode.FORBIDDEN.httpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
@@ -78,7 +79,7 @@ class CommonApiAndHandlerUnitTest {
         assertThat(ErrorCode.VALIDATION_ERROR.httpStatus()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
         assertThat(ErrorCode.DEPENDENCY_UNAVAILABLE.httpStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(ErrorCode.INTERNAL_ERROR.httpStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
-        assertThat(ErrorCode.values()).hasSize(22);
+        assertThat(ErrorCode.values()).hasSize(23);
 
         for (ErrorCode code : ErrorCode.values()) {
             assertThat(code.defaultMessage()).as("defaultMessage for %s", code).isNotBlank();

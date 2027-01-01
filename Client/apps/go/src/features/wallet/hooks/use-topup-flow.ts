@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useGo } from "@/providers/GoContext";
 import {
   clearTopupRetryIntent, generateTopupIntentKey, isTopupPackageEligible,
@@ -11,7 +11,10 @@ import {
 import type { TopupCatalogResponse, TopupProvider } from "../types/topup-gateway-contract";
 
 export function useTopupFlow() {
-  const { mainBalance, bonusBalance, getTopupCatalogLive, createTopupOrderLive, userSmartId } = useGo();
+  const { backendConnected, walletSnapshotId, mainBalance, bonusBalance, getTopupCatalogLive, createTopupOrderLive, userSmartId } = useGo();
+  const ownerKnown = backendConnected && isTopupStorageOwner(userSmartId);
+  const balanceLoaded = ownerKnown && walletSnapshotId !== null;
+  const walletUnavailable = ownerKnown && walletSnapshotId === null;
   const [catalog, setCatalog] = useState<TopupCatalogResponse | null>(null);
   const [catalogState, setCatalogState] = useState<"LOADING" | "READY" | "ERROR">("LOADING");
   const [selection, setSelection] = useState("");
@@ -27,13 +30,14 @@ export function useTopupFlow() {
   const alive = useRef(false);
   const intent = useRef<TopupRetryIntent | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
 
   useEffect(() => {
-    if (!isTopupStorageOwner(userSmartId)) {
+    if (!balanceLoaded) {
+      setCatalog(null);
       setCatalogState("ERROR");
       return;
     }
@@ -60,11 +64,9 @@ export function useTopupFlow() {
       setSelection(saved?.packageId ?? data.packages.find(p => provider && isTopupPackageEligible(p, provider))?.packageId ?? "");
     }).catch(() => { if (!cancelled) setCatalogState("ERROR"); });
     return () => { cancelled = true; };
-  }, [getTopupCatalogLive, userSmartId, catalogAttempt]);
-
-  const balanceLoaded = isTopupStorageOwner(userSmartId);
-  const channels = catalog?.channels.filter(c => isTopupProvider(c.provider)) ?? [];
-  const visiblePackages = method ? catalog?.packages.filter(p => isTopupPackageEligible(p, method)) ?? [] : [];
+  }, [getTopupCatalogLive, userSmartId, walletSnapshotId, balanceLoaded, catalogAttempt]);
+  const channels = balanceLoaded ? catalog?.channels.filter(c => isTopupProvider(c.provider)) ?? [] : [];
+  const visiblePackages = balanceLoaded && method ? catalog?.packages.filter(p => isTopupPackageEligible(p, method)) ?? [] : [];
   const selected = visiblePackages.find(p => p.packageId === selection);
   const providerEnabled = channels.some(c => c.provider === method);
   const pendingRecovery = balanceLoaded && Boolean(readPendingTopupOrderId());
@@ -100,7 +102,7 @@ export function useTopupFlow() {
       return;
     }
     intent.current = activeIntent;
-    const current = () => alive.current && isTopupStorageOwner(userSmartId);
+    const current = () => alive.current && balanceLoaded && isTopupStorageOwner(userSmartId);
     try {
       const res = await createTopupOrderLive({ provider: method, packageId: selection }, { idempotencyKey: activeIntent.key });
       if (!current()) return;
@@ -147,7 +149,8 @@ export function useTopupFlow() {
   }
 
   return {
-    mainBalance, bonusBalance, balanceLoaded, catalogState, channels, visiblePackages,
+    mainBalance, bonusBalance, balanceLoaded, walletUnavailable,
+    catalogState: balanceLoaded ? catalogState : "ERROR" as const, channels, visiblePackages,
     selection, method, submitting, notice, retry, retryUnavailable, orderId, orderExpectation,
     locked, canSubmit, setCatalogAttempt, dismissOrder: () => { setOrderId(null); setOrderExpectation(null); }, setTracking, selectPackage, selectProvider, handleConfirm,
   };

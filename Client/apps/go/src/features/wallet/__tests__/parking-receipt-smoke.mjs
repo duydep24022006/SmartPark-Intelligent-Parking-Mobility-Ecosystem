@@ -28,19 +28,19 @@ async function open(browser,w,h){
   if(u.origin!==origin)return route.abort();
   if(!p.startsWith("/api/"))return route.continue();
   calls.push(method+" "+p);
-  if(p.endsWith("/auth/refresh")&&method==="POST")return route.fulfill({json:{accessToken:"synthetic-only"}});
+  if(p.endsWith("/auth/refresh")&&method==="POST")return route.fulfill({json:{accessToken:'synthetic-only',tokenType:'Bearer',expiresIn:600,userId:state.userId==='synthetic-user-A'?'22000000-0000-4000-8000-000000000001':'22000000-0000-4000-8000-000000000002',smartId:state.userId,fullName:'Synthetic account',portal:'GO',roles:[{role:'DRIVER',lotId:null}]}});
   if(method!=="GET"){writes.push(method+" "+p);return route.fulfill({status:409,json:{}});}
   if(p.endsWith("/public/lots")||p.endsWith("/me/notifications")||p.endsWith("/me/tickets"))return route.fulfill({json:[]});
   if(p.endsWith("/me/dashboard"))return route.fulfill({status:state.dashboardStatus,json:state.dashboardStatus===200 ? {
-   userId:state.userId,smartId:state.userId,fullName:"Synthetic account",email:"",phone:null,
-   wallet:{walletId:null,mainBalance:90000,bonusBalance:1000,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},
+   userId:state.userId==='synthetic-user-A'?'22000000-0000-4000-8000-000000000001':'22000000-0000-4000-8000-000000000002',smartId:state.userId,fullName:"Synthetic account",email:"",phone:null,
+   wallet:{walletId:state.userId==='synthetic-user-A'?'33000000-0000-4000-8000-000000000001':'33000000-0000-4000-8000-000000000002',mainBalance:90000,bonusBalance:1000,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},
    vehicles:[{id:"car-a",plate:paidA.plate,vehicleType:"CAR",verified:true,theftLocked:false}],
    sessions:state.sessions,reservations:[],transactions:[],
   } : {message:"Synthetic dashboard unavailable"}});
   if(p.endsWith("/me/passes"))return route.fulfill({json:{myPasses:[],availablePlans:[]}});
   if(p.endsWith("/me/residential"))return route.fulfill({json:{units:[],bills:[]}});
   if(p.endsWith("/me/loyalty"))return route.fulfill({json:{tier:"BASIC",pointsBalance:0,lifetimePoints:0,activePromotions:[]}});
-  if(p.endsWith("/me/wallet/limits"))return route.fulfill({json:{walletId:"synthetic",oneTapLimit:0,dailyLimit:0,lowBalanceThreshold:0,oneTapEnabled:false}});
+  if(p.endsWith("/me/wallet/limits"))return route.fulfill({json:{walletId:state.userId==='synthetic-user-A'?'33000000-0000-4000-8000-000000000001':'33000000-0000-4000-8000-000000000002',oneTapLimit:0,dailyLimit:0,lowBalanceThreshold:0,oneTapEnabled:false}});
   unknown.push(p);return route.fulfill({status:404,json:{}});
  });
  async function goto(relative){

@@ -719,6 +719,78 @@ class ControlCenterAuditIntegrationTest {
                 .andExpect(status().isUnprocessableEntity());
     }
 
+    @Test
+    void bookedPendingPriceIsUnknownAndNeverRevenueOrPaidExit() throws Exception {
+        UUID pendingActive = UUID.randomUUID(), pendingAwaiting = UUID.randomUUID(), finalizedZero = UUID.randomUUID();
+        UUID legacyZero = UUID.randomUUID(), legacyPaid = UUID.randomUUID();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        for (int i = 0; i < 3; i++) {
+            UUID vehicle = UUID.randomUUID(), reservation = UUID.randomUUID();
+            jdbcTemplate.update("INSERT INTO vehicles(id,owner_user_id,plate_normalized,vehicle_type) VALUES(?,?,?,'MOTORBIKE')",
+                    vehicle, driverDebtId, "AUDITBOOK" + i);
+            jdbcTemplate.update("""
+                    INSERT INTO reservations(id,lot_id,user_id,vehicle_id,arrival_at,hold_until,status,vehicle_type)
+                    VALUES(?,?,?,?,?,?,'CHECKED_IN','MOTORBIKE')
+                    """, reservation, lotId, driverDebtId, vehicle, Timestamp.from(now.minusSeconds(3600)), Timestamp.from(now.plusSeconds(60)));
+            UUID session = List.of(pendingActive, pendingAwaiting, finalizedZero).get(i);
+            boolean finalized = i == 2;
+            jdbcTemplate.update("""
+                    INSERT INTO parking_sessions(id,lot_id,user_id,vehicle_id,plate_normalized,entry_gate_id,tariff_id,reservation_id,
+                        status,entry_at,exit_at,base_fee,total_fee,vehicle_type,pricing_status,pricing_tariff_version,pricing_finalized_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0,'MOTORBIKE',?,1,?)
+                    """, session, lotId, driverDebtId, vehicle, "AUDITBOOK" + i, gateInId, tariffMotoId, reservation,
+                    List.of("ACTIVE", "AWAITING_PAYMENT", "COMPLETED").get(i), Timestamp.from(now.minusSeconds(1800)),
+                    finalized ? Timestamp.from(now) : null, finalized ? "FINALIZED" : "PENDING_CALCULATION",
+                    finalized ? Timestamp.from(now.minusSeconds(30)) : null);
+        }
+        jdbcTemplate.update("""
+                INSERT INTO parking_sessions(id,lot_id,user_id,plate_normalized,entry_gate_id,tariff_id,status,base_fee,total_fee,vehicle_type,paid_at)
+                VALUES(?,?,?,?,?,?,'ACTIVE',0,0,'MOTORBIKE',NULL),(?,?,?,?,?,?,'PAID',1234,1234,'MOTORBIKE',?)
+                """, legacyZero, lotId, driverDebtId, "AUDITLEGACY0", gateInId, tariffMotoId,
+                legacyPaid, lotId, driverDebtId, "AUDITLEGACY1", gateInId, tariffMotoId, Timestamp.from(now));
+        jdbcTemplate.update("""
+                INSERT INTO payments(lot_id,user_id,session_id,purpose,amount,provider,auth_method,status,idempotency_key,paid_at)
+                VALUES(?,?,?,'PARKING_FEE',1234,'WALLET','ONE_TAP','PAID',?,?)
+                """, lotId, driverDebtId, legacyPaid, "synthetic-pricing-" + legacyPaid, Timestamp.from(now));
+
+        String admin = loginControl("audit.admin@smartpark.local");
+        String accountant = loginControl("audit.acc@smartpark.local");
+        String support = loginControl("audit.sup@smartpark.local");
+        for (String token : List.of(admin, accountant, support)) {
+            JsonNode sessions = objectMapper.readTree(mockMvc.perform(get("/api/v1/super-admin/sessions")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            Map<String, JsonNode> byId = new java.util.HashMap<>();
+            sessions.forEach(row -> byId.put(row.path("id").asText(), row));
+            for (UUID id : List.of(pendingActive, pendingAwaiting)) {
+                JsonNode row = byId.get(id.toString());
+                assertThat(row.path("totalFee").isNull()).as("pending fee must be JSON null, never placeholder 0").isTrue();
+                assertThat(row.path("pricingStatus").asText()).isEqualTo("PENDING_CALCULATION");
+            }
+            assertThat(byId.get(pendingActive.toString()).path("status").asText()).isEqualTo("ACTIVE");
+            assertThat(byId.get(pendingAwaiting.toString()).path("status").asText()).isEqualTo("AWAITING_PAYMENT");
+            assertThat(byId.get(finalizedZero.toString()).path("pricingStatus").asText()).isEqualTo("FINALIZED");
+            assertThat(byId.get(finalizedZero.toString()).path("totalFee").asLong(-1)).isZero();
+            assertThat(byId.get(legacyZero.toString()).path("pricingStatus").asText()).isEqualTo("LEGACY");
+            assertThat(byId.get(legacyZero.toString()).path("totalFee").asLong(-1)).isZero();
+            assertThat(byId.get(legacyPaid.toString()).path("totalFee").asLong(-1)).isEqualTo(1234);
+        }
+        mockMvc.perform(get("/api/v1/super-admin/sessions").param("status", "PAID_PENDING_EXIT")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + support)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(legacyPaid.toString()));
+        mockMvc.perform(get("/api/v1/super-admin/partners").header(HttpHeaders.AUTHORIZATION, "Bearer " + accountant))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].monthlyRevenue").value(1234));
+        mockMvc.perform(get("/api/v1/super-admin/finance/overview").header(HttpHeaders.AUTHORIZATION, "Bearer " + accountant))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalGrossVnd").value(1234));
+        mockMvc.perform(get("/api/v1/super-admin/system-overview").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeParkingSessions").value(4));
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM payments WHERE session_id in (?,?)", Long.class, pendingActive, pendingAwaiting)).isZero();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbcTemplate.update("UPDATE parking_sessions SET status='PAID' WHERE id=?", pendingActive))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        String driver = loginGo("audit.debt@smartpark.local");
+        mockMvc.perform(get("/api/v1/super-admin/sessions").header(HttpHeaders.AUTHORIZATION, "Bearer " + driver))
+                .andExpect(status().isForbidden());
+    }
+
     private String loginControl(String email) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

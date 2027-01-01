@@ -33,7 +33,8 @@ public class TopupController {
     }
 
     @GetMapping("/me/wallet/topups/catalog")
-    public TopupCatalogResponse catalog() {
+    public TopupCatalogResponse catalog(HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
         return service.catalog();
     }
 
@@ -53,12 +54,14 @@ public class TopupController {
     }
 
     @GetMapping("/public/vnpay/return")
-    public Map<String,String> returned(@RequestParam MultiValueMap<String,String> fields) {
+    public Map<String,String> returned(@RequestParam MultiValueMap<String,String> fields, HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
         return reply(service.verifyReturn(fields) ? "00" : "97");
     }
 
     @GetMapping("/public/vnpay/ipn")
-    public Map<String,String> ipn(@RequestParam MultiValueMap<String,String> fields) {
+    public Map<String,String> ipn(@RequestParam MultiValueMap<String,String> fields, HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
         try {
             return reply(service.confirm(fields));
         } catch (DuplicateKeyException conflict) {

@@ -41,6 +41,9 @@ public class AuthSessionEntity {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    @Column(name = "go_password_email_verified", nullable = false, updatable = false)
+    private boolean goPasswordEmailVerified;
+
     @Column(name = "rotated_at")
     private Instant rotatedAt;
 
@@ -58,6 +61,12 @@ public class AuthSessionEntity {
                              String refreshTokenHash,
                              String deviceLabel,
                              Instant expiresAt) {
+        this(id,createdAt,userId,familyId,portal,refreshTokenHash,deviceLabel,expiresAt,false);
+    }
+
+    public AuthSessionEntity(UUID id,Instant createdAt,UUID userId,UUID familyId,PortalType portal,
+                             String refreshTokenHash,String deviceLabel,Instant expiresAt,boolean goPasswordEmailVerified) {
+        this.goPasswordEmailVerified=goPasswordEmailVerified;
         this.id = id;
         this.createdAt = createdAt;
         this.userId = userId;
@@ -67,6 +76,8 @@ public class AuthSessionEntity {
         this.deviceLabel = deviceLabel;
         this.expiresAt = expiresAt;
     }
+
+    public boolean isGoPasswordEmailVerified(){return goPasswordEmailVerified;}
 
     public UUID getId() {
         return id;

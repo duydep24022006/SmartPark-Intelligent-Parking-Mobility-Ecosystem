@@ -14,6 +14,7 @@ import java.util.UUID;
 @Repository
 public class GateEvidenceRepository {
     private final JdbcTemplate jdbc;
+    private final WalkInEvidenceClaimRepository preEntry;
     // Held only inside short DB transactions, never around HTTP.
     private static final long QUOTA_LOCK = 7291501501L;
     private static final long READ_BUDGET_LOCK = 7291501502L;
@@ -47,7 +48,8 @@ public class GateEvidenceRepository {
             rs.getTimestamp("effective_expiry").toInstant(),
             rs.getTimestamp("deleted_at")==null?null:rs.getTimestamp("deleted_at").toInstant());
 
-    public GateEvidenceRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public GateEvidenceRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; this.preEntry=new WalkInEvidenceClaimRepository(jdbc); }
+    public WalkInEvidenceClaimRepository preEntry(){return preEntry;}
 
     public boolean liveAccess(SmartParkPrincipal p, UUID lot, Instant now) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -85,21 +87,34 @@ public class GateEvidenceRepository {
     public void lockQuota() { jdbc.query("SELECT pg_advisory_xact_lock(?)", rs -> null, QUOTA_LOCK); }
     public void lockReadBudget() { jdbc.query("SELECT pg_advisory_xact_lock(?)", rs -> null, READ_BUDGET_LOCK); }
     public long reservedBytes() {
-        return jdbc.queryForObject("SELECT COALESCE(sum(byte_count),0) FROM gate_evidence WHERE state<>'DELETED'", Long.class);
+        return jdbc.queryForObject("""
+                SELECT COALESCE(sum(byte_count),0) FROM (
+                    SELECT byte_count FROM gate_evidence WHERE state<>'DELETED'
+                    UNION ALL SELECT byte_count FROM walk_in_entry_evidence_claims WHERE state NOT IN ('ATTACHED','DELETED')
+                ) counted
+                """,Long.class);
     }
 
     public long uploadCount(UUID lot, UUID actor, Instant since) {
         return jdbc.queryForObject("""
-            SELECT count(*) FROM gate_evidence e JOIN images i ON i.id=e.image_id
-            WHERE e.lot_id=? AND i.captured_by=? AND i.captured_at>=?
-            """, Long.class, lot, actor, Timestamp.from(since));
+            SELECT count(*) FROM (
+                SELECT e.image_id FROM gate_evidence e JOIN images i ON i.id=e.image_id
+                WHERE e.lot_id=? AND i.captured_by=? AND i.captured_at>=?
+                UNION ALL SELECT image_id FROM walk_in_entry_evidence_claims
+                WHERE lot_id=? AND actor_id=? AND captured_at>=? AND state<>'ATTACHED'
+            ) counted
+            """, Long.class, lot, actor, Timestamp.from(since),lot,actor,Timestamp.from(since));
     }
 
     public long lotUploadCount(UUID lot, Instant since) {
         return jdbc.queryForObject("""
-            SELECT count(*) FROM gate_evidence e JOIN images i ON i.id=e.image_id
-            WHERE e.lot_id=? AND i.captured_at>=?
-            """, Long.class, lot, Timestamp.from(since));
+            SELECT count(*) FROM (
+                SELECT e.image_id FROM gate_evidence e JOIN images i ON i.id=e.image_id
+                WHERE e.lot_id=? AND i.captured_at>=?
+                UNION ALL SELECT image_id FROM walk_in_entry_evidence_claims
+                WHERE lot_id=? AND captured_at>=? AND state<>'ATTACHED'
+            ) counted
+            """, Long.class, lot, Timestamp.from(since),lot,Timestamp.from(since));
     }
 
     public Optional<Row> direction(UUID lot, UUID session, String direction, boolean lock) {
@@ -114,13 +129,36 @@ public class GateEvidenceRepository {
 
     public boolean intentExists(UUID lot, UUID request) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM gate_evidence WHERE lot_id=? AND request_id=?)",
-                Boolean.class, lot, request));
+                """
+                SELECT EXISTS(SELECT 1 FROM gate_evidence WHERE lot_id=? AND request_id=?
+                    UNION ALL SELECT 1 FROM walk_in_entry_evidence_claims WHERE lot_id=? AND request_id=?)
+                """, Boolean.class, lot, request,lot,request));
     }
 
     public List<Row> list(UUID lot, UUID session, Instant now) {
         return jdbc.query(SELECT + " WHERE e.lot_id=? AND e.session_id=? AND e.state='READY' AND i.deleted_at IS NULL AND "
                 + EXPIRY + ">? ORDER BY e.direction", MAPPER, lot, session, Timestamp.from(now));
+    }
+
+    /** Recorded metadata only, for physically present sessions. No storage read. */
+    public record EntryCoverage(long retainedReady,long reserved,long unavailable,long noAssociation) {}
+
+    public EntryCoverage entryCoverage(UUID lot,Instant now) {
+        return jdbc.queryForObject("""
+                SELECT count(*) FILTER(WHERE e.state='READY' AND i.deleted_at IS NULL AND
+                """+EXPIRY+"""
+                > ?) AS ready,
+                    count(*) FILTER(WHERE e.state='RESERVED' AND i.deleted_at IS NULL AND
+                """+EXPIRY+"""
+                > ?) AS reserved,
+                    count(*) FILTER(WHERE e.image_id IS NOT NULL) AS associated,
+                    count(*) FILTER(WHERE e.image_id IS NULL) AS none
+                FROM parking_sessions s LEFT JOIN gate_evidence e ON e.session_id=s.id AND e.lot_id=s.lot_id AND e.direction='ENTRY'
+                LEFT JOIN images i ON i.id=e.image_id
+                WHERE s.lot_id=? AND s.status IN ('ACTIVE','AWAITING_PAYMENT','PAID','EXCEPTION')
+                """,(rs,n)->new EntryCoverage(rs.getLong("ready"),rs.getLong("reserved"),
+                    rs.getLong("associated")-rs.getLong("ready")-rs.getLong("reserved"),rs.getLong("none")),
+                Timestamp.from(now),Timestamp.from(now),lot);
     }
 
     public void reserve(UUID image, UUID lot, UUID session, UUID actor, String direction, UUID gate,

@@ -18,10 +18,10 @@ async function setup(browser,width,rows,status=200){
  await p.route("**/*",route=>{const q=route.request(),u=new URL(q.url()),path=u.pathname,m=q.method();
   if(u.origin!==origin){external.push(u.origin);if(u.hostname==="fonts.googleapis.com")return route.fulfill({contentType:"text/css",body:""});return route.abort();}
   if(!path.startsWith("/api/"))return route.continue();
-  if(m==="POST"&&path.endsWith("/auth/refresh")){calls.push("mock-bootstrap");return route.fulfill({json:{accessToken:"synthetic-only"}});}
+  if(m==="POST"&&path.endsWith("/auth/refresh")){calls.push("mock-bootstrap");return route.fulfill({json:{accessToken:'synthetic-only',tokenType:'Bearer',expiresIn:600,userId:'22000000-0000-4000-8000-000000000001',smartId:'SYN-DEADLINE',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}]}});}
   if(m!=="GET"){unexpected.push(m+" "+path);return route.abort();}
   let json=[],code=200;
-  if(path.endsWith("/me/dashboard")){code=state.status;json=code===200?{userId:"synthetic-deadline",smartId:"SYN-DEADLINE",fullName:"Người thử",email:"",phone:null,wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[{id:"car-1",plate:"SYN-CAR",vehicleType:"CAR",verified:true,theftLocked:false}],sessions:[],reservations:state.rows,transactions:[]}:{message:"Synthetic unavailable"};}
+  if(path.endsWith("/me/dashboard")){code=state.status;json=code===200?{userId:'22000000-0000-4000-8000-000000000001',smartId:"SYN-DEADLINE",fullName:"Người thử",email:"",phone:null,wallet:{walletId:null,mainBalance:0,bonusBalance:0,oneTapEnabled:false,creditEnabled:false,creditLimit:0,creditUsed:0,creditStatus:"INACTIVE"},vehicles:[{id:"car-1",plate:"SYN-CAR",vehicleType:"CAR",verified:true,theftLocked:false}],sessions:[],reservations:state.rows,transactions:[]}:{message:"Synthetic unavailable"};}
   else if(path.endsWith("/public/lots"))json=lots;
   else if(path.endsWith("/me/tickets")||path.endsWith("/me/notifications"))json=[];
   else if(path.endsWith("/me/passes"))json={myPasses:[],availablePlans:[]};

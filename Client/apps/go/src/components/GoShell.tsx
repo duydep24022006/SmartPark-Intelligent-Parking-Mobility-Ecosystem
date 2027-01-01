@@ -61,7 +61,7 @@ export function GoShell({
               className="h-9 w-9 shrink-0 rounded-lg object-contain ring-1 ring-white/15"
             />
             <div>
-              <div className="text-label-sm text-on-primary-navy/80">Xin chào, {userFullName}</div>
+              <h1 className="text-label-sm font-normal text-on-primary-navy/80">Xin chào, {userFullName}</h1>
               <div className="font-mono text-mono-md text-on-primary-navy">{userSmartId}</div>
             </div>
           </div>

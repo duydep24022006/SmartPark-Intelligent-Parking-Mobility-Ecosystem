@@ -2,6 +2,7 @@
 
 // SRS Traceability: U30-U41 (Profile, Vehicles, Passes, Residential Bills, Loyalty, Tickets, Notifications, Password)
 import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
@@ -42,8 +43,13 @@ function GoProfileContent() {
   return (
     <GoShell headerTitle="Cá nhân & Dịch vụ" headerSubtitle={`${userFullName} • ${userSmartId}`}>
       {notice ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
+      <Link href="/statistics" className="flex min-h-11 items-center justify-between rounded-xl border border-border-default bg-surface px-4 py-3 text-sm font-semibold text-action-blue">Thống kê của tôi <span aria-hidden="true">›</span></Link>
 
-      <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-surface-subtle p-1 text-xs font-semibold">
+      <div
+        role="group"
+        aria-label="Danh mục hồ sơ cá nhân"
+        className="grid grid-cols-4 gap-1.5 rounded-xl bg-surface-subtle p-1 text-xs font-semibold"
+      >
         {(
           [
             { id: "ACCOUNT", label: "Xe & Hồ sơ" },
@@ -55,8 +61,9 @@ function GoProfileContent() {
           <button
             key={item.id}
             type="button"
+            aria-pressed={tab === item.id}
             onClick={() => setTab(item.id)}
-            className={`min-h-[38px] rounded-lg px-2 transition-colors ${
+            className={`min-h-[44px] rounded-lg px-2 transition-colors ${
               tab === item.id
                 ? "bg-primary-navy text-white"
                 : "text-text-secondary hover:bg-surface"

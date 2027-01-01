@@ -8,6 +8,7 @@ import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
 import { BookingArrivalCard } from "../components/BookingArrivalCard";
 import { BookingDeadlineReminder, confirmedHoldDeadline } from "../components/BookingDeadlineReminder";
+import { ReservationReminderPanel } from "../components/ReservationReminderPanel";
 
 function GoBookingContent() {
   const searchParams = useSearchParams();
@@ -113,6 +114,7 @@ function GoBookingContent() {
       ) : null}
 
       <BookingDeadlineReminder reservations={hasDashboard ? reservations : []} now={now} />
+      <ReservationReminderPanel />
 
       <form
         onSubmit={handleBook}
@@ -139,22 +141,29 @@ function GoBookingContent() {
         </label>
 
         <label className="flex flex-col gap-1.5 text-sm">
-          <span className="font-semibold">Phương tiện giữ suất</span>
+          <span id="booking-vehicle-label" className="font-semibold">Phương tiện giữ suất</span>
           <select
             value={selectedVehicleId}
+            aria-labelledby="booking-vehicle-label"
+            aria-describedby="booking-vehicle-snapshot"
             onChange={(e) => { setSelectedVehicleId(e.target.value); setResult(null); }}
             className="min-h-[48px] rounded-lg border border-border-strong bg-surface px-3"
           >
-            {vehicles.length > 0 ? (
+            {hasDashboard && vehicles.length > 0 ? (
               vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.plate} ({v.vehicleType === "CAR" ? "Ô tô" : v.vehicleType === "EBIKE" ? "Xe điện" : "Xe máy"})
                 </option>
               ))
             ) : (
-              <option value="">Chưa có phương tiện đăng ký</option>
+              <option value="">{hasDashboard ? "Chưa có phương tiện đăng ký" : "Chưa xác nhận phương tiện"}</option>
             )}
           </select>
+          <span id="booking-vehicle-snapshot" className="text-xs text-text-secondary" role="status">
+            {hasDashboard
+              ? "Dữ liệu phương tiện đã tải gần nhất, chưa xác nhận cập nhật trực tiếp."
+              : "Chưa xác nhận danh sách phương tiện. Vui lòng chờ hoặc cập nhật lại."}
+          </span>
         </label>
 
         <label className="flex flex-col gap-1.5 text-sm">
@@ -182,7 +191,7 @@ function GoBookingContent() {
         </div>
         <button
           type="submit"
-          disabled={disabled}
+          disabled={!hasDashboard || disabled}
           className="min-h-[52px] rounded-xl bg-action-blue font-title text-card-title text-on-action-blue disabled:opacity-50"
         >
           {submitting ? "Đang giữ suất..." : "Xác nhận giữ suất"}

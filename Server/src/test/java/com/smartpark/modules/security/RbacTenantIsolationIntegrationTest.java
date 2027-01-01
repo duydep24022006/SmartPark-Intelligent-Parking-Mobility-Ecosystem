@@ -176,13 +176,13 @@ class RbacTenantIsolationIntegrationTest {
     }
 
     @Test
-    void guardCanStillPerformAuthorizedAssistedTopup() throws Exception {
+    void guardCannotPerformRetiredAssistedTopup() throws Exception {
         mvc.perform(post("/api/v1/partner/lots/{lotId}/finance/assisted-topup", lotA)
                 .with(authentication(guardA())).header("Idempotency-Key", "rbac-guard-topup")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"recipientSmartId\":\"SP-R-DRV-A\",\"amount\":20000}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.newMainBalance").value(120000));
-        assertThat(jdbc.queryForObject("SELECT main_balance FROM wallets WHERE user_id=?", Long.class, driverA)).isEqualTo(120000);
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("ASSISTED_TOPUP_RETIRED"));
+        assertThat(jdbc.queryForObject("SELECT main_balance FROM wallets WHERE user_id=?", Long.class, driverA)).isEqualTo(100000);
     }
 
     @Test

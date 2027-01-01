@@ -1,12 +1,13 @@
 interface PartnerLaneFocusProps {
   activeDirection: "ENTRY" | "EXIT";
   disabled?: boolean;
+  cameraAvailable?: boolean;
   onSelectEntry: () => void;
   onSelectExit: () => void;
 }
 
 /** Presentation only: reflects the current workspace, without owning any operational state. */
-export function PartnerLaneFocus({ activeDirection, disabled, onSelectEntry, onSelectExit }: PartnerLaneFocusProps) {
+export function PartnerLaneFocus({ activeDirection, disabled, cameraAvailable = true, onSelectEntry, onSelectExit }: PartnerLaneFocusProps) {
   const options = [
     { direction: "ENTRY", label: "Làn Vào (Cấp vé QR)", select: onSelectEntry },
     { direction: "EXIT", label: "Làn Ra (2 Yếu tố)", select: onSelectExit },
@@ -31,14 +32,14 @@ export function PartnerLaneFocus({ activeDirection, disabled, onSelectEntry, onS
             >
               <span>{label}</span>
               <span aria-hidden="true" className={active ? "text-white/90" : "text-text-secondary"}>
-                {active ? "Đang làm việc" : "Chưa chọn"}
+                {active ? (cameraAvailable ? "Đang chọn • Camera nếu mở" : "Đang chọn") : "Làn còn lại"}
               </span>
             </button>
           );
         })}
       </div>
       <p className="text-xs leading-relaxed text-text-secondary">
-        Chỉ làn đang chọn hiển thị vùng làm việc. Camera dùng theo làn đang chọn, không chạy song song.
+        Màn hình rộng hiển thị cả hai làn; màn nhỏ chọn làn để thao tác. {cameraAvailable ? "Camera nếu mở chỉ thuộc làn đang chọn; " : ""}Ảnh tạm và thao tác mỗi làn được giữ riêng.
       </p>
     </div>
   );

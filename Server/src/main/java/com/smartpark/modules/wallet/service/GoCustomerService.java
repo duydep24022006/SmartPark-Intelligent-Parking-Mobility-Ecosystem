@@ -3,6 +3,7 @@ package com.smartpark.modules.wallet.service;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.CapacitySnapshot;
+import com.smartpark.common.domain.ParkingPricingStatus;
 import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
@@ -144,7 +145,9 @@ public class GoCustomerService {
 
         List<CustomerSessionDto> sessions = jdbcTemplate.query("""
                 SELECT ps.id, ps.lot_id, l.name AS lot_name, ps.plate_normalized, ps.vehicle_type,
-                       ps.entry_at, ps.paid_at, ps.exit_at, ps.total_fee, ps.status, ps.parking_note
+                       ps.entry_at, ps.paid_at, ps.exit_at,
+                       CASE WHEN ps.pricing_status = 'PENDING_CALCULATION' THEN NULL ELSE ps.total_fee END AS total_fee,
+                       ps.pricing_status, ps.status, ps.parking_note
                 FROM parking_sessions ps
                 JOIN lots l ON l.id = ps.lot_id
                 WHERE ps.user_id = ?
@@ -159,7 +162,8 @@ public class GoCustomerService {
                 toInstant(rs.getTimestamp("entry_at")),
                 toInstant(rs.getTimestamp("paid_at")),
                 toInstant(rs.getTimestamp("exit_at")),
-                rs.getLong("total_fee"),
+                rs.getObject("total_fee", Long.class),
+                ParkingPricingStatus.valueOf(rs.getString("pricing_status")),
                 rs.getString("status"),
                 rs.getString("parking_note")
         ), userId);
@@ -358,13 +362,15 @@ public class GoCustomerService {
     public GoDashboardResponse payMySession(UUID sessionId, String idempotencyKey, boolean usePostpaid) {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         List<Map<String, Object>> sessions = jdbcTemplate.queryForList(
-                "SELECT id, lot_id, plate_normalized, total_fee, status FROM parking_sessions WHERE id = ? AND user_id = ? FOR UPDATE",
+                "SELECT id, lot_id, plate_normalized, total_fee, status, pricing_status FROM parking_sessions WHERE id = ? AND user_id = ? FOR UPDATE",
                 sessionId, principal.userId()
         );
         if (sessions.isEmpty()) {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe thuộc tài khoản của bạn");
         }
         Map<String, Object> session = sessions.getFirst();
+        if(!ParkingPricingStatus.permitsExistingPayment(session.get("pricing_status")))
+            throw new ApiException(ErrorCode.VERSION_CONFLICT,"Phí gửi xe chưa được chốt; chưa thể thanh toán.");
         String status = (String) session.get("status");
         long fee = ((Number) session.get("total_fee")).longValue();
         UUID lotId = (UUID) session.get("lot_id");

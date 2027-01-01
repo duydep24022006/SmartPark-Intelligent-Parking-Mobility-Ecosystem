@@ -17,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
@@ -30,7 +31,7 @@ import java.util.regex.Pattern;
 @Service
 public final class EmailOtpService {
     public enum Purpose {
-        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT, CONTROL_LOGIN, PARTNER_LOGIN;
+        REGISTRATION, PASSWORD_RESET, LOGIN, ENROLLMENT, CONTROL_LOGIN, PARTNER_LOGIN, GO_PASSWORD_LOGIN;
         String stored() { return "EMAIL_" + name(); }
     }
     public enum IssueStatus { ACCEPTED, RATE_LIMITED, UNAVAILABLE }
@@ -95,7 +96,7 @@ public final class EmailOtpService {
         boolean reserved = Boolean.TRUE.equals(tx.execute(status -> {
             lockGlobal();
             lockDestination(destination);
-            Instant now = clock.instant();
+            Instant now = nowAtDatabasePrecision();
             Integer recent = jdbc.queryForObject("""
                     SELECT count(*) FROM otp_codes WHERE destination = ?
                     AND left(purpose, 6) = 'EMAIL_' AND created_at > ?
@@ -134,7 +135,7 @@ public final class EmailOtpService {
                     WHERE c.id = ? AND c.used_at = c.created_at AND c.expires_at > ?
                     AND NOT EXISTS (SELECT 1 FROM otp_codes n WHERE n.destination = c.destination
                         AND n.purpose = c.purpose AND n.created_at > c.created_at)
-                    """, id, Timestamp.from(clock.instant())) == 1;
+                    """, id, Timestamp.from(nowAtDatabasePrecision())) == 1;
         }));
         return activated ? new IssueResult(IssueStatus.ACCEPTED, id) : new IssueResult(IssueStatus.UNAVAILABLE, null);
     }
@@ -180,7 +181,7 @@ public final class EmailOtpService {
                     rs.getInt("attempts")), challengeId, destination, purpose.stored(), userId);
             if (rows.isEmpty()) return java.util.Optional.empty();
             Challenge row = rows.getFirst();
-            Instant now = clock.instant();
+            Instant now = nowAtDatabasePrecision();
             if (row.used() || !now.isBefore(row.expires()) || row.attempts() >= MAX_ATTEMPTS) {
                 return java.util.Optional.empty();
             }
@@ -198,6 +199,12 @@ public final class EmailOtpService {
             onWrongCode.run();
             return java.util.Optional.empty();
         });
+    }
+
+    // JDBC/PostgreSQL stores timestamps at microsecond precision. Floor before persistence
+    // and comparison so a rounded-up expiry can never extend the five-minute TTL.
+    private Instant nowAtDatabasePrecision() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     boolean isEnabled() { return enabled; }

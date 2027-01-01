@@ -2,6 +2,7 @@
 
 // SRS Traceability: S03 (Partner KYC & Approval), S18-S20 (Partner 360, Strict Admin Onboarding & Suspend)
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { AlertBanner, StatusBadge, formatVnd } from "@smartpark/ui";
@@ -98,6 +99,7 @@ export default function ControlPartnersPage() {
       }
     >
       {feedback ? <AlertBanner tone={feedback.tone}>{feedback.text}</AlertBanner> : null}
+      {isAdmin && backendConnected ? <AlertBanner tone="info">Sau khi kiểm tra hồ sơ, chọn cấu hình giao diện và khả năng vận hành theo thiết bị thực tế của từng bãi. Bãi không có camera vẫn có thể vận hành thủ công; cấu hình không thay thế thẩm định KYC 5/5.</AlertBanner> : null}
 
       {showCreateForm && isAdmin ? (
         <CreatePartnerKycForm
@@ -198,6 +200,10 @@ export default function ControlPartnersPage() {
                       <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{p.status === "PENDING_APPROVAL" ? "Thẩm định 5 tiêu chí KYC" : "Hồ sơ KYC"}</span>
                     </button>
+
+                    {isAdmin && backendConnected && (p.status === "PENDING_APPROVAL" || p.status === "ACTIVE") ? (
+                      <Link href={`/lots?configureLot=${encodeURIComponent(p.id)}`} className="min-h-[38px] inline-flex items-center rounded-md border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-primary-navy hover:bg-surface-subtle">Cấu hình vận hành</Link>
+                    ) : null}
 
                     {p.status === "ACTIVE" ? (
                       <button

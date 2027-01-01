@@ -3,6 +3,7 @@ package com.smartpark.modules.parking.service;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.CapacitySnapshot;
+import com.smartpark.common.domain.ParkingPricingStatus;
 import com.smartpark.common.domain.RoleName;
 import com.smartpark.common.domain.VehicleType;
 import com.smartpark.common.security.SmartParkPrincipal;
@@ -121,7 +122,9 @@ public class PartnerParkingService {
                 SELECT ps.id, ps.lot_id, ps.user_id, ps.plate_normalized, ps.vehicle_type,
                        COALESCE(u.full_name, 'Khách vãng lai') AS customer_name,
                        COALESCE(u.smart_id, 'Vãng lai') AS smart_id,
-                       ps.entry_at, ps.paid_at, ps.exit_at, ps.total_fee, ps.status, ps.parking_note,
+                       ps.entry_at, ps.paid_at, ps.exit_at,
+                       CASE WHEN ps.pricing_status = 'PENDING_CALCULATION' THEN NULL ELSE ps.total_fee END AS total_fee,
+                       ps.pricing_status, ps.walk_in_pricing, ps.status, ps.parking_note,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -133,7 +136,9 @@ public class PartnerParkingService {
                 """, (rs, rowNum) -> {
             UUID id = UUID.fromString(rs.getString("id"));
             String storedTicket = rs.getString("ticket_qr_code");
-            String effectiveTicket = storedTicket != null
+            boolean walkInPricing = rs.getBoolean("walk_in_pricing");
+            boolean pendingOrdinary = walkInPricing && "PENDING_CALCULATION".equals(rs.getString("pricing_status"));
+            String effectiveTicket = pendingOrdinary ? null : storedTicket != null
                     ? storedTicket
                     : "SP-TKT-" + id.toString().substring(0, 6).toUpperCase(Locale.ROOT);
             boolean hasGoAccount = rs.getObject("user_id") != null;
@@ -147,13 +152,15 @@ public class PartnerParkingService {
                     toInstant(rs.getTimestamp("entry_at")),
                     toInstant(rs.getTimestamp("paid_at")),
                     toInstant(rs.getTimestamp("exit_at")),
-                    rs.getLong("total_fee"),
+                    rs.getObject("total_fee", Long.class),
+                    ParkingPricingStatus.valueOf(rs.getString("pricing_status")),
                     rs.getString("status"),
                     rs.getString("parking_note"),
                     effectiveTicket,
                     rs.getBoolean("theft_locked"),
                     hasGoAccount,
-                    rs.getTimestamp("exit_qr_verified_at") != null
+                    rs.getTimestamp("exit_qr_verified_at") != null,
+                    walkInPricing
             );
         }, lotId);
     }
@@ -273,7 +280,7 @@ public class PartnerParkingService {
                 lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD
         );
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.user_id, ps.vehicle_id,
+                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.pricing_status, ps.user_id, ps.vehicle_id,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -285,6 +292,8 @@ public class PartnerParkingService {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe tại bãi này");
         }
         Map<String, Object> row = rows.getFirst();
+        if(!ParkingPricingStatus.permitsExistingPayment(row.get("pricing_status")))
+            throw new ApiException(ErrorCode.VERSION_CONFLICT,"Phí gửi xe chưa được chốt; chưa thể thanh toán hoặc xác nhận xe ra.");
         String currentStatus = (String) row.get("status");
         String plate = (String) row.get("plate_normalized");
         if ("COMPLETED".equals(currentStatus) || "CANCELLED".equals(currentStatus)) {
@@ -330,7 +339,7 @@ public class PartnerParkingService {
                 lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD
         );
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.user_id, ps.vehicle_id,
+                SELECT ps.status, ps.plate_normalized, ps.total_fee, ps.pricing_status, ps.user_id, ps.vehicle_id,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -342,6 +351,8 @@ public class PartnerParkingService {
             throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy phiên gửi xe tại bãi này");
         }
         Map<String, Object> row = rows.getFirst();
+        if(!ParkingPricingStatus.permitsExistingPayment(row.get("pricing_status")))
+            throw new ApiException(ErrorCode.VERSION_CONFLICT,"Phí gửi xe chưa được chốt; chưa thể thanh toán hoặc xác nhận xe ra.");
         String currentStatus = (String) row.get("status");
         String plate = (String) row.get("plate_normalized");
         long totalFee = ((Number) row.get("total_fee")).longValue();

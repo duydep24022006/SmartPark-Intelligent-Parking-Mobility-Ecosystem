@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import static com.smartpark.modules.parking.TariffNumericLimits.MAX_SAFE_VND;
 
 /**
  * Internal A08/UC31 lifecycle for the supported all-day ELAPSED_BLOCK tariff only.
@@ -146,6 +147,7 @@ public final class ParkingTariffPublicationService {
     }
     private void checkExpected(DraftRow row,ExpectedRule expected){
         if(expected==null)return;
+        validateInput(expected.blockMinutes(),expected.priceVnd());
         validateStoredDraft(row);
         int matching=jdbc.queryForObject("SELECT count(*) FROM tariff_rules WHERE tariff_id=? AND block_minutes=? AND price=?",Integer.class,row.id(),expected.blockMinutes(),expected.priceVnd());
         if(matching!=1)throw conflict("Biểu phí nháp đã thay đổi; vui lòng tải lại trước khi tiếp tục.");
@@ -156,8 +158,8 @@ public final class ParkingTariffPublicationService {
         int valid=jdbc.queryForObject("""
                 SELECT count(*) FROM tariff_rules WHERE tariff_id=? AND rule_type=? AND day_mask=127
                   AND start_time IS NULL AND end_time IS NULL AND holiday_date IS NULL AND priority=0
-                  AND block_minutes>0 AND price>=0
-                """,Integer.class,row.id(),ParkingTariffQuoteService.ELAPSED_BLOCK);
+                  AND block_minutes>0 AND price BETWEEN 0 AND ?
+                """,Integer.class,row.id(),ParkingTariffQuoteService.ELAPSED_BLOCK,MAX_SAFE_VND);
         if(total!=1||valid!=1)throw invalid("Biểu phí phải có đúng một quy tắc tính theo mốc thời gian cả ngày.");
     }
     private void insertRule(UUID id,int block,long price){
@@ -169,7 +171,7 @@ public final class ParkingTariffPublicationService {
                 "blockMinutes",block,"priceVnd",price);
     }
     private static Instant instant(Timestamp t){return t==null?null:t.toInstant();}
-    private static void validateInput(int block,long price){if(block<=0||price<0)throw invalid("Mốc thời gian phải dương và giá không âm.");}
+    private static void validateInput(int block,long price){if(block<=0||price<0||price>MAX_SAFE_VND)throw invalid("Mốc thời gian phải dương và giá không âm.");}
     private static String reason(String reason){
         String value=reason==null?"":reason.trim();if(value.length()<5||value.length()>300)throw invalid("Lý do cần từ 5 đến 300 ký tự.");return value;
     }

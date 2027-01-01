@@ -4,10 +4,13 @@
 import { useState, type FormEvent } from "react";
 import { AlertBanner, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
+import { PartnerListStateMessage, partnerListStatus } from "@/components/PartnerListStateMessage";
 import { usePartner } from "@/providers/PartnerContext";
 
 export default function PartnerSupportPage() {
-  const { currentLot, liveSupportTickets, createSupportTicketLive } = usePartner();
+  const { currentLot, liveSupportTickets, createSupportTicketLive, backendConnected, loadState, reloadCurrentLot } = usePartner();
+  const sourceStatus = partnerListStatus(backendConnected, loadState.lots, loadState.support);
+  const listStatus = sourceStatus === "ready" && liveSupportTickets.length === 0 ? "loading" : sourceStatus;
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -77,9 +80,13 @@ export default function PartnerSupportPage() {
 
         <section className="rounded-xl border border-border-default bg-surface p-6 lg:col-span-7">
           <h2 className="font-title text-section-title">
-            Danh sách phiếu hỗ trợ của bãi ({liveSupportTickets.length})
+            Danh sách phiếu hỗ trợ của bãi{listStatus === "ready" ? ` (${liveSupportTickets.length})` : listStatus === "empty" ? " (0)" : ""}
           </h2>
-          {liveSupportTickets.length === 0 ? (
+          {listStatus !== "ready" && listStatus !== "empty" ? (
+            <div className="mt-3">
+              <PartnerListStateMessage status={listStatus} label="danh sách phiếu hỗ trợ" onRetry={reloadCurrentLot} />
+            </div>
+          ) : listStatus === "empty" ? (
             <p className="mt-3 text-sm text-text-secondary">
               Bãi xe này chưa có phiếu hỗ trợ nào. Khi gửi yêu cầu ở bên trái, tiến độ xử lý từ CSKH sẽ hiển thị tại đây.
             </p>

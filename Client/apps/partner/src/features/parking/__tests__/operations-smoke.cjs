@@ -14,8 +14,8 @@ if(!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/?$/i.test(conf
 }
 const baseUrl=new URL(configuredBase).origin;
 const folder=process.env.SP17B_EVIDENCE_DIR||path.join(os.tmpdir(),'SP17B-evidence');fs.mkdirSync(folder,{recursive:true});
-const lot='lot-synthetic';
-const otherLot='lot-synthetic-other';
+const lot='11000000-0000-4000-8000-000000000001';
+const otherLot='11000000-0000-4000-8000-000000000002';
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 async function awaitSignal(signal,label){let timer;try{await Promise.race([signal.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label+' timed out')),10000);})]);}finally{clearTimeout(timer);}}
 const fixture=Array.from({length: 12},(_,i)=>({id:'synthetic-'+i,lotId:lot,plate:i===0?'29A-123.45':`30K-${10000+i}`,customerName:i===0?'Nguyễn Văn An':`Khách thử ${i+1}`,smartId:'SP-SYNTH-'+i,entryAt:'2026-12-30T09:00:00Z',totalFee:10000+i*1000,status:i===1?'PAID':i===2?'COMPLETED':'ACTIVE',ticketQrCode:'TEST-TICKET-'+i,theftLocked:i===3,requiresSmartPassQr:i===0,exitQrVerified:i===1,parkingNote:i===4?'Evidence':null}));
@@ -26,11 +26,11 @@ for(const [width,height] of [[1440,900],[1024,768],[390,844]]){
 const page=await browser.newPage({viewport:{width,height}});
 await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(baseUrl).origin?route.continue():route.abort());
 const sessions=fixture.map(s=>({...s}));const mutations=[];const errors=[];let hiddenId='';let hideAfterPay=false;
-const alprStarted=deferred(), releaseAlpr=deferred(), payStarted=deferred(), releasePay=deferred();
+const alprStarted=deferred(), releaseAlpr=deferred(), alprSettled=deferred(), payStarted=deferred(), releasePay=deferred();
 await page.route('**/api/alpr',async route=>{
   alprStarted.resolve();
   await releaseAlpr.promise;
-  await route.fulfill({json:{detected:true,plate:'30K-10004',confidence:99,elapsedMs:1}});
+  try { await route.fulfill({json:{detected:true,plate:'30K-10004',confidence:99,elapsedMs:1}}); } catch { /* cancellation is expected after beginning pay */ } finally { alprSettled.resolve(); }
 });
 page.on('pageerror',err=>errors.push(err.message));
 await page.route('**/api/backend/**',async route=>{
@@ -39,6 +39,7 @@ let data=[];let http=200;
 if(p.includes('/auth/'))data={accessToken:'synthetic-test-only',fullName:'Nhân viên thử',userId:'synthetic-user',smartId:'SP-TEST',roles:[{role:'OWNER',lotId:lot},{role:'OWNER',lotId:otherLot}]};
 else if(p.endsWith('/partner/lots')||p.endsWith('/public/lots')) data=[{id:lot,name:'Bãi thử nghiệm',address:'Địa chỉ mẫu',capacity:50,present:10,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'},{id:otherLot,name:'Bãi thử thứ hai',address:'Địa chỉ mẫu',capacity:50,present:0,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'}];
 else if(p.endsWith('/sessions'))data=p.includes(otherLot)?[]:sessions.filter(s=>s.id!==hiddenId);
+else if(p.endsWith('/workspace'))data={lotId:p.split('/').at(-2),operatingMode:'AUTOMATED',configVersion:1,actorRoles:['OWNER'],enabledCapabilities:['MANUAL_ENTRY','QR_SCAN','PHOTO_CAPTURE','ALPR'],allowedActions:['GATE_MANUAL_ENTRY','GATE_MANUAL_EXIT','GATE_QR_SCAN']};
 else if(p.endsWith('/capabilities'))data={capabilities:[],configVersion:1};
 else if(p.endsWith('/finance')||p.endsWith('/devices'))data={};
 else if(method==='POST'&&(/\/(pay|exit)$/).test(p)){const target=sessions.find(s=>p.includes('/'+s.id+'/'));mutations.push({path:p,body:request.postDataJSON()});if(target){if(p.endsWith('/pay')){
@@ -70,17 +71,18 @@ await page.getByRole('button',{name:/Tất cả/}).click();
 const active=page.locator('[data-session-row]:visible').filter({hasText:'29A-123.45'});await active.getByRole('button',{name:/Xử lý ra cổng/}).click();
 const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(mutations.length,0);assert.equal(await dialog.evaluate(e=>e.scrollWidth-e.clientWidth),0);assert.equal(await dialog.evaluate(()=>document.activeElement?.id),'exit-details-title');
 await dialog.getByPlaceholder(/SmartPark Go/).fill('SYNTH-QR');
+await dialog.getByRole('button',{name:'Mở Camera quét QR / Đọc biển số'}).waitFor();
 // Start a synthetic uploaded-image recognition before pay; release its result while pay is pending.
 await dialog.locator('input[type=file]').setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64')});
 await awaitSignal(alprStarted,'ALPR request');
 await dialog.getByRole('button',{name:/Bước 1/}).click();
 await awaitSignal(payStarted,'Pay request');
 try {
-  const alprResponse=page.waitForResponse(r=>r.url().endsWith('/api/alpr'));
   releaseAlpr.resolve();
-  await alprResponse;
-  // Wait for recognition rendering, not a fixed sleep.
-  await dialog.getByText('30K-10004',{exact:true}).last().waitFor({timeout:10000});
+  await awaitSignal(alprSettled,'ALPR cancellation/settlement');
+  // Starting pay cancels the previous OCR generation; no stale suggestion should render.
+  assert.equal(await dialog.getByRole('button',{name:'Dùng biển số gợi ý'}).count(),0);
+  assert.equal(await dialog.getByText(/Gợi ý OCR — chưa xác nhận/).count(),0);
   assert.match(await dialog.getByRole('heading',{name:/Xử lý ra cổng/}).innerText(),/29A-123.45/);
   assert.equal(await dialog.getByPlaceholder(/Nhập\/quét lại biển số/).inputValue(),'29A-123.45');
 } finally {

@@ -1,8 +1,11 @@
+import math
 import re
 import time
+from numbers import Real
 from typing import Any
 
 import cv2
+import numpy as np
 from fast_alpr import ALPR
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,32 +28,66 @@ alpr = ALPR(
 )
 
 
-def format_vietnam_plate(raw: str) -> str:
-    clean = re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
-    if not clean:
-        return ""
-    # Xe máy / 2 ký tự sê-ri (VD: 70F166666 -> 70F1-666.66, 44L19999 -> 44L1-9999)
-    m2 = re.match(r"^(\d{2})([A-Z][A-Z0-9])(\d{4,5})$", clean)
-    if m2:
-        prov, series, digits = m2.group(1), m2.group(2), m2.group(3)
-        formatted_digits = f"{digits[:3]}.{digits[3:]}" if len(digits) == 5 else digits
-        return f"{prov}{series}-{formatted_digits}"
-    # Ô tô / 1 ký tự chữ sê-ri (VD: 30H45678 -> 30H-456.78)
-    m1 = re.match(r"^(\d{2})([A-Z])(\d{4,5})$", clean)
-    if m1:
-        prov, series, digits = m1.group(1), m1.group(2), m1.group(3)
-        formatted_digits = f"{digits[:3]}.{digits[3:]}" if len(digits) == 5 else digits
-        return f"{prov}{series}-{formatted_digits}"
-    return clean
+# Only the currently supported ordinary Vietnamese plate shapes can become OCR
+# suggestions. Other plate types remain available through explicit manual entry.
+_SERIAL = r"(?:[0-9]{3}\.[0-9]{2}|[0-9]{4,5})"
+_EXPLICIT_PLATE = re.compile(
+    rf"([0-9]{{2}})[ \t]*([A-Z][A-Z0-9]?)(?:[ \t\r\n]*-[ \t\r\n]*|[ \t\r\n]+)({_SERIAL})"
+)
+_COMPACT_PLATES = (
+    re.compile(rf"([0-9]{{2}})([A-Z][A-Z0-9])({_SERIAL})"),
+    re.compile(rf"([0-9]{{2}})([A-Z])({_SERIAL})"),
+)
 
 
-def extract_confidence(conf: Any) -> float:
-    if conf is None:
-        return 0.0
+def format_vietnam_plate(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.isascii():
+        return None
+    text = raw.strip().upper()
+    if not text or len(text) > 32:
+        return None
+    # Respect an explicit separator before trying the legacy compact shapes.
+    # Do not delete unknown characters or repair letters/digits by guessing.
+    match = _EXPLICIT_PLATE.fullmatch(text)
+    if match is None:
+        match = next((m for pattern in _COMPACT_PLATES if (m := pattern.fullmatch(text))), None)
+    if match is None:
+        return None
+    province, series, serial = match.groups()
+    digits = serial.replace(".", "")
+    formatted_digits = f"{digits[:3]}.{digits[3:]}" if len(digits) == 5 else digits
+    return f"{province}{series}-{formatted_digits}"
+
+
+def scalar_confidence(value: Any) -> float | None:
+    # A string, boolean, NaN, infinite or out-of-range value is not a score.
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        return None
+    try:
+        score = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return score if math.isfinite(score) and 0.0 <= score <= 1.0 else None
+
+
+def extract_confidence(conf: Any) -> float | None:
+    if isinstance(conf, np.ndarray):
+        if conf.ndim == 0:
+            return scalar_confidence(conf.item())
+        if conf.ndim != 1:
+            return None
+        conf = conf.tolist()
     if isinstance(conf, (list, tuple)):
-        vals = [float(x) for x in conf if x is not None]
-        return float(sum(vals) / len(vals)) if vals else 0.0
-    return float(conf)
+        if not conf:
+            return None
+        scores = []
+        for item in conf:
+            score = scalar_confidence(item)
+            if score is None:
+                return None
+            scores.append(score)
+        return sum(scores) / len(scores)
+    return scalar_confidence(conf)
 
 
 def predict_or_unavailable(image):
@@ -107,24 +144,33 @@ def recognize(req: RecognizeRequest):
         return no_detection_result(elapsed_ms)
 
     candidates = []
-    for r in results:
-        raw_text = (r.ocr.text if r.ocr else "") or ""
-        raw_text = raw_text.replace("_", "").strip().upper()
-        ocr_conf = extract_confidence(r.ocr.confidence if r.ocr else 0.0)
-        det_conf = float(r.detection.confidence) if r.detection else 0.0
-        combined_conf = round(((ocr_conf if ocr_conf > 0 else det_conf) * 100.0), 1)
-        box = r.detection.bounding_box if r.detection else None
-        bbox_dict = clip_bbox(box, w, h, padded_offset)
-        if box is not None and bbox_dict is None:
-            # A box entirely outside the original photograph (padding only) is not evidence.
+    for result in results:
+        detector = getattr(result, "detection", None)
+        box = getattr(detector, "bounding_box", None)
+        try:
+            bbox_dict = clip_bbox(box, w, h, padded_offset)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            bbox_dict = None
+        if bbox_dict is None:
+            # Missing, malformed or padding-only geometry is not image evidence.
             continue
-        formatted = format_vietnam_plate(raw_text)
+
+        ocr = getattr(result, "ocr", None)
+        raw = getattr(ocr, "text", None)
+        raw_text = raw.strip().upper() if isinstance(raw, str) else ""
+        ocr_confidence = extract_confidence(getattr(ocr, "confidence", None))
+        detector_confidence = scalar_confidence(getattr(detector, "confidence", None))
+        formatted = format_vietnam_plate(raw)
+        # Numeric zero is the existing no-usable-OCR response sentinel, not an
+        # invented score. Detector confidence never substitutes for OCR.
+        ocr_percent = round(ocr_confidence * 100.0, 1) if ocr_confidence is not None else 0.0
+        usable = bool(formatted and ocr_percent > 0 and detector_confidence is not None and detector_confidence > 0)
         candidates.append(
             {
-                "plate": formatted,
+                "plate": formatted if usable else None,
                 "rawPlate": raw_text,
-                "confidence": combined_conf,
-                "detectorConfidence": round(det_conf * 100.0, 1),
+                "confidence": ocr_percent if usable else 0.0,
+                "detectorConfidence": round(detector_confidence * 100.0, 1) if detector_confidence is not None else 0.0,
                 "bbox": bbox_dict,
             }
         )
@@ -132,19 +178,19 @@ def recognize(req: RecognizeRequest):
     if not candidates:
         return no_detection_result(elapsed_ms)
 
-    # Chọn kết quả có biển số hợp lệ + độ tin cậy cao nhất
-    candidates.sort(key=lambda c: (len(c["rawPlate"]) >= 7, c["confidence"]), reverse=True)
+    # Prefer actual syntactically valid OCR suggestions over detector-only boxes;
+    # even a high score is informational and not verified vehicle identity.
+    candidates.sort(key=lambda c: (c["plate"] is not None, c["confidence"], c["detectorConfidence"]), reverse=True)
     best = candidates[0]
 
-    # Vẽ khung xanh lá khoanh chính xác biển số lên ảnh gốc
     annotated = img.copy()
-    if best["bbox"]:
-        b = best["bbox"]
-        cv2.rectangle(annotated, (b["x1"], b["y1"]), (b["x2"], b["y2"]), (34, 197, 94), 3)
-        label = f"{best['plate']} ({best['confidence']}%)"
-        ty = max(24, b["y1"] - 10)
-        cv2.putText(annotated, label, (b["x1"], ty), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (15, 43, 76), 4, cv2.LINE_AA)
-        cv2.putText(annotated, label, (b["x1"], ty), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (34, 197, 94), 2, cv2.LINE_AA)
+    b = best["bbox"]
+    color = (34, 197, 94) if best["plate"] else (0, 165, 255)
+    cv2.rectangle(annotated, (b["x1"], b["y1"]), (b["x2"], b["y2"]), color, 3)
+    label = f"{best['plate']} ({best['confidence']}%)" if best["plate"] else "OCR unclear"
+    ty = max(24, b["y1"] - 10)
+    cv2.putText(annotated, label, (b["x1"], ty), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (15, 43, 76), 4, cv2.LINE_AA)
+    cv2.putText(annotated, label, (b["x1"], ty), cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2, cv2.LINE_AA)
 
     return {
         "detected": bool(best["plate"]),

@@ -19,6 +19,7 @@ import {
 import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
+import { readSessionFee } from "@/features/parking/lib/session-pricing";
 
 export default function GoHomePage() {
   const {
@@ -26,6 +27,7 @@ export default function GoHomePage() {
     mainBalance,
     bonusBalance,
     sessionPaid,
+    sessionPricingFreshness,
     activeSession,
     vehicles,
     reservations,
@@ -33,6 +35,7 @@ export default function GoHomePage() {
     refreshExtrasLive,
   } = useGo();
   const [refreshing, setRefreshing] = useState(false);
+  const activeFee = readSessionFee(activeSession?.fee, activeSession?.pricingStatus, sessionPricingFreshness);
   const primaryPlate = activeSession?.plate ?? vehicles[0]?.plate ?? "Chưa đăng ký xe";
   const activeReservation = reservations.find(
     (r) => r.status === "CONFIRMED" || r.status === "PENDING"
@@ -63,7 +66,7 @@ export default function GoHomePage() {
           type="button"
           disabled={refreshing}
           onClick={() => void handleRefresh()}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-action-blue hover:bg-surface-bg disabled:opacity-50"
+          className="inline-flex min-h-[44px] items-center gap-1 rounded-md px-3 py-2 font-semibold text-action-blue hover:bg-surface-bg disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
           <span>Làm mới</span>
@@ -113,7 +116,7 @@ export default function GoHomePage() {
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="text-label-sm font-semibold text-action-blue">
-                {sessionPaid ? "ĐÃ THANH TOÁN • CHỜ RA CỔNG" : `ĐANG GỬI XE • #${activeSession.shortCode}`}
+                {activeFee.kind !== "known" ? activeFee.label : sessionPaid ? "ĐÃ THANH TOÁN • CHỜ RA CỔNG" : `ĐANG GỬI XE • #${activeSession.shortCode}`}
               </span>
               <h3 className="font-title text-card-title text-text-main">{activeSession.lotName}</h3>
               <p className="text-body-sm text-text-secondary">
@@ -121,9 +124,9 @@ export default function GoHomePage() {
               </p>
             </div>
             <div className="text-right">
-              <span className="block text-label-sm text-text-secondary">Phí tạm tính</span>
+              <span className="block text-label-sm text-text-secondary">{sessionPaid && activeFee.kind === "known" ? "Còn phải trả" : "Phí tạm tính"}</span>
               <span className="font-mono text-mono-lg tabular-nums text-action-blue">
-                {sessionPaid ? "0 ₫" : formatVnd(activeSession.fee)}
+                {activeFee.kind === "known" ? (sessionPaid ? "0 ₫" : formatVnd(activeFee.amount)) : activeFee.label}
               </span>
             </div>
           </div>
@@ -134,12 +137,18 @@ export default function GoHomePage() {
             >
               Chi tiết &amp; Vị trí
             </Link>
-            <Link
-              href={sessionPaid ? `/receipt?sessionId=${encodeURIComponent(activeSession.id)}` : "/payment"}
-              className="flex min-h-[48px] items-center justify-center rounded-lg bg-action-blue font-label text-label-sm text-on-action-blue"
-            >
-              {sessionPaid ? "Xem biên nhận" : "Thanh toán"}
-            </Link>
+            {activeFee.kind === "known" ? (
+              <Link
+                href={sessionPaid ? `/receipt?sessionId=${encodeURIComponent(activeSession.id)}` : "/payment"}
+                className="flex min-h-[48px] items-center justify-center rounded-lg bg-action-blue font-label text-label-sm text-on-action-blue"
+              >
+                {sessionPaid ? "Xem biên nhận" : "Thanh toán"}
+              </Link>
+            ) : (
+              <span role="status" className="flex min-h-[48px] items-center justify-center rounded-lg border border-border-default bg-surface-bg px-2 text-center text-label-sm text-text-secondary">
+                {activeFee.kind === "pending" ? "Chờ tính phí" : "Chưa xác nhận phí"}
+              </span>
+            )}
           </div>
         </section>
       ) : (

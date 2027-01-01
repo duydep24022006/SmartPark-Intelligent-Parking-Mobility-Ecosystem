@@ -14,7 +14,8 @@ public record SystemSessionDto(
         Instant entryAt,
         Instant paidAt,
         Instant exitAt,
-        long totalFee,
+        Long totalFee,
+        String pricingStatus,
         String status,
         String parkingNote
 ) {

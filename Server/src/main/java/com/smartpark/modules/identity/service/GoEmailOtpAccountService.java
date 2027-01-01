@@ -10,6 +10,10 @@ import com.smartpark.modules.identity.repository.GoEmailOtpRepository;
 import com.smartpark.modules.identity.repository.GoEmailOtpRepository.Driver;
 import com.smartpark.modules.identity.repository.GoEmailOtpRepository.PolicyRow;
 import jakarta.annotation.PreDestroy;
+import com.smartpark.common.security.TokenHasher;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -38,6 +42,9 @@ public final class GoEmailOtpAccountService {
     private final AuthService auth;
     private final Clock clock;
     private final boolean registrationEnabled;
+    private final GoStrictEmailOtpPolicy strict;
+    private final TransactionTemplate passwordTx;
+    private final String dummyHash;
     private final SecureRandom random = new SecureRandom();
     // Keep external email work away from response timing and bound outstanding requests.
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
@@ -50,10 +57,13 @@ public final class GoEmailOtpAccountService {
     public GoEmailOtpAccountService(EmailOtpService otp, GoEmailOtpRepository repository,
                                     PasswordEncoder passwords, ObjectMapper mapper,
                                     TenantAuthorizationService authorization, AuditService audit,
-                                    AuthService auth, Clock clock,
+                                    AuthService auth, Clock clock, GoStrictEmailOtpPolicy strict, PlatformTransactionManager transactions,
                                     @Value("${SMARTPARK_GO_EMAIL_REGISTRATION_ENABLED:false}") boolean registrationEnabled) {
         this.otp=otp; this.repository=repository; this.passwords=passwords; this.mapper=mapper;
         this.authorization=authorization; this.audit=audit; this.auth=auth; this.clock=clock; this.registrationEnabled=registrationEnabled;
+        this.strict=strict; this.passwordTx=new TransactionTemplate(transactions);
+        this.passwordTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.dummyHash=strict.required()?passwords.encode(UUID.randomUUID().toString()):null;
     }
 
     @PreDestroy void stopWorker() { worker.shutdownNow(); }
@@ -100,6 +110,7 @@ public final class GoEmailOtpAccountService {
     public GoEmailOtpDtos.Accepted request(GoEmailOtpDtos.Request request, String observedPeer) {
         requireEnabled();
         requestLimiter.take(observedPeer, clock.millis());
+        if(strict.required() && request.purpose()==GoEmailOtpDtos.PublicPurpose.LOGIN) throw invalid();
         String dest=email(request.email());
         String policyContext=request.purpose()==GoEmailOtpDtos.PublicPurpose.REGISTRATION
                 ? policyBinding(requireConsent(request.consentAccepted(),request.consentPolicyId(),request.consentVersion(),false))
@@ -182,10 +193,77 @@ public final class GoEmailOtpAccountService {
     }
     public AuthService.LoginResult login(GoEmailOtpDtos.Login request, String observedPeer) {
         requireEnabled(); verifyLimiter.take(observedPeer,clock.millis());
+        if(strict.required()) throw invalid();
         String dest=email(request.email()); Driver before=eligibleVerified(dest,false);
         return otp.consumeAndApply(request.challengeId(),dest,LOGIN,before.id(),request.code(),() -> {
             Driver driver=sameVerified(dest,before.id());
             return auth.issueGoEmailSession(new VerifiedDriver(driver.id()),request.deviceLabel());
+        }).orElseThrow(GoEmailOtpAccountService::invalid);
+    }
+
+    private record Candidate(UUID id,String email,String binding) {}
+    private static String binding(String hash){return "GO_PASSWORD_LOGIN_V1:"+TokenHasher.sha256Hex(hash)+":DRIVER";}
+    private static boolean deliverable(String dest){
+        String domain=dest.substring(dest.lastIndexOf('@')+1);
+        return !domain.equals("localhost") && !domain.endsWith(".invalid") && !domain.endsWith(".test")
+                && !domain.endsWith(".local") && !domain.endsWith(".localhost");
+    }
+    private void requireStrict(){
+        if(!strict.required()) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        requireEnabled();
+    }
+    private Candidate passwordProof(String dest,String password){
+        if(password.getBytes(StandardCharsets.UTF_8).length>72) return null;
+        return passwordTx.execute(status->{
+            Driver driver=deliverable(dest)?repository.eligible(dest,clock.instant(),true):null;
+            if(driver==null || !repository.isVerified(driver.id(),dest)){
+                passwords.matches(password,dummyHash);return null;
+            }
+            if(!passwords.matches(password,driver.passwordHash())){
+                failed(driver.id(),"INVALID_PASSWORD");return null;
+            }
+            return new Candidate(driver.id(),dest,binding(driver.passwordHash()));
+        });
+    }
+    private Driver current(Candidate candidate,boolean lock){
+        if(!strict.required() || !otp.isEnabled()) return null;
+        Driver driver=repository.eligible(candidate.email(),clock.instant(),lock);
+        return driver!=null && candidate.id().equals(driver.id()) && repository.isVerified(driver.id(),candidate.email())
+                && candidate.binding().equals(binding(driver.passwordHash()))?driver:null;
+    }
+    private void failed(UUID user,String reason){
+        repository.failedPasswordLogin(user,clock.instant());
+        audit.record(user,null,"AUTH_LOGIN_FAILED","USER",user,null,Map.of("portal","GO","reason",reason),null);
+    }
+
+    public GoEmailOtpDtos.Accepted requestPasswordLogin(GoEmailOtpDtos.PasswordLoginRequest request,String peer){
+        requireStrict();requestLimiter.take(peer,clock.millis());String dest=email(request.email());
+        UUID challenge=UUID.randomUUID();
+        Candidate candidate=passwordProof(dest,request.password());
+        if(candidate!=null) submit(()->{
+            if(current(candidate,false)!=null)
+                otp.issue(challenge,dest,GO_PASSWORD_LOGIN,candidate.id(),candidate.binding());
+        });
+        return accepted(challenge);
+    }
+
+    static final class VerifiedPasswordDriver {
+        private final Candidate candidate;
+        private VerifiedPasswordDriver(Candidate candidate){this.candidate=candidate;}
+        UUID userId(){return candidate.id();}
+        boolean matches(String email,String hash){
+            return candidate.email().equals(email) && candidate.binding().equals(binding(hash));
+        }
+    }
+    public AuthService.LoginResult loginWithPasswordOtp(GoEmailOtpDtos.PasswordLoginVerify request,String peer){
+        requireStrict();verifyLimiter.take(peer,clock.millis());String dest=email(request.email());
+        Candidate candidate=passwordProof(dest,request.password());
+        if(candidate==null) throw invalid();
+        return otp.consumeAndApply(request.challengeId(),dest,GO_PASSWORD_LOGIN,candidate.id(),request.code(),candidate.binding(),()->{
+            if(current(candidate,true)==null) throw invalid();
+            return auth.issueGoPasswordEmailSession(new VerifiedPasswordDriver(candidate),request.deviceLabel());
+        },()->{
+            if(current(candidate,true)!=null) failed(candidate.id(),"INVALID_EMAIL_OTP");
         }).orElseThrow(GoEmailOtpAccountService::invalid);
     }
 

@@ -57,11 +57,11 @@ async function open(browser, width, height, { dashboardStatus=200, lotsStatus=20
     if (u.origin !== origin) return route.abort();
     if (!u.pathname.startsWith("/api/")) return route.continue();
     const p = u.pathname, method = request.method();
-    if (p.endsWith("/auth/refresh") && method === "POST") return route.fulfill({json:{accessToken:"synthetic-only"}});
+    if (p.endsWith("/auth/refresh") && method === "POST") return route.fulfill({json:{accessToken:'synthetic-only',tokenType:'Bearer',expiresIn:600,userId:'22000000-0000-4000-8000-000000000001',smartId:'synthetic',fullName:'Synthetic',portal:'GO',roles:[{role:'DRIVER',lotId:null}]}});
     if (method !== "GET") { writes.push(method+" "+p); return route.fulfill({status:409,json:{}}); }
     if (p.endsWith("/public/lots")) return route.fulfill({status:state.lotsStatus,json:state.lotsStatus===200 ? lots : {message:"Synthetic unavailable"}});
     if (p.endsWith("/me/dashboard")) return route.fulfill({status:state.dashboardStatus,json:state.dashboardStatus===200 ? {
-      userId:"synthetic", smartId:"synthetic", fullName:"Synthetic", email:"", phone:null,
+      userId:'22000000-0000-4000-8000-000000000001', smartId:"synthetic", fullName:"Synthetic", email:"", phone:null,
       wallet:{walletId:null, mainBalance:0, bonusBalance:0, oneTapEnabled:false, creditEnabled:false, creditLimit:0, creditUsed:0, creditStatus:"INACTIVE"},
       vehicles:[{id:"synthetic-car", plate:"SYN-CURRENT", vehicleType:"CAR", verified:true, theftLocked:false}],
       sessions:[], reservations:state.reservations, transactions:[],

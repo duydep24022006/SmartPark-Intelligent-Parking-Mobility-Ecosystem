@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePartner } from "@/providers/PartnerContext";
 import { isUuid, normalizeEvidencePlate, prepareGatePhoto, type EvidenceDirection, type EvidenceScope } from "../api/gate-evidence";
-import type { LivePartnerSession } from "@smartpark/ui";
+import type { PartnerSessionApi } from "../types/session-state";
 
 type Draft = { photo: Blob; requestId: string; scopeKey: string; direction: EvidenceDirection; selectedSessionId: string; confirmedPlate: string | null };
 type CommitAttempt = { ownerEpoch: number; draft: Draft|null };
@@ -66,7 +66,7 @@ export function useGateEvidence(direction: EvidenceDirection, selectedSessionId:
     else if(result.status===401 || result.status===403){replacePending(null);discardDraft();setCommitNotice({ownerKey,text:result.message});}
     else replacePending({...p,state:"failed",message:result.message});
   }
-  function afterCommit(attempt:CommitAttempt, session:LivePartnerSession|undefined){
+  function afterCommit(attempt:CommitAttempt, session:PartnerSessionApi|undefined){
     // Always drop the current draft once the gate action is confirmed; retain only
     // an explicitly bound upload attempt when server response matches every key.
     if(!active.current || liveRef.current.ownerKey!==ownerKey)return;

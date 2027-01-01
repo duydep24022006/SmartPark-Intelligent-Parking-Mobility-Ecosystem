@@ -99,6 +99,8 @@ public class SecurityConfig {
                             "/api/v1/auth/go/email-otp/register",
                             "/api/v1/auth/go/email-otp/reset-password",
                             "/api/v1/auth/go/email-otp/login",
+                            "/api/v1/auth/go/email-otp/password/request",
+                            "/api/v1/auth/go/email-otp/password/login",
                             "/api/v1/auth/control/email-otp/request",
                             "/api/v1/auth/control/email-otp/login",
                             "/api/v1/auth/partner/email-otp/request",

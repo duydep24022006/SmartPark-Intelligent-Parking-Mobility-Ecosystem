@@ -1,5 +1,7 @@
 package com.smartpark.modules.parking.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.smartpark.common.domain.ParkingPricingStatus;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -13,12 +15,14 @@ public record PartnerSessionDto(
         Instant entryAt,
         Instant paidAt,
         Instant exitAt,
-        long totalFee,
+        @JsonInclude(JsonInclude.Include.ALWAYS) Long totalFee,
+        ParkingPricingStatus pricingStatus,
         String status,
         String parkingNote,
-        String ticketQrCode,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String ticketQrCode,
         boolean theftLocked,
         boolean requiresSmartPassQr,
-        boolean exitQrVerified
+        boolean exitQrVerified,
+        boolean walkInPricing
 ) {
 }

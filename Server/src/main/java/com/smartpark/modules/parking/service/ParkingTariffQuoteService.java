@@ -5,6 +5,7 @@ import com.smartpark.common.domain.VehicleType;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import static com.smartpark.modules.parking.TariffNumericLimits.MAX_SAFE_VND;
 
 /**
  * Read-only preview for an explicitly configured, whole-day elapsed-block rule.
@@ -19,7 +20,7 @@ public final class ParkingTariffQuoteService {
     public ParkingTariffQuoteService(ParkingTariffCatalog catalog){this.catalog=Objects.requireNonNull(catalog);}
 
     public record Quote(ParkingTariffCatalog.Version tariff,Instant entryAt,Instant exitAt,long amountVnd) {}
-    public enum Failure { MISSING_RULE, AMBIGUOUS_RULE, UNSUPPORTED_RULE, UNSUPPORTED_FREE_OR_CAP }
+    public enum Failure { MISSING_RULE, AMBIGUOUS_RULE, UNSUPPORTED_RULE, UNSUPPORTED_FREE_OR_CAP, UNSAFE_AMOUNT }
     public static final class QuoteUnavailable extends RuntimeException {
         private final Failure failure;
         QuoteUnavailable(Failure failure){super("Tariff quote unavailable: "+failure);this.failure=failure;}
@@ -38,7 +39,9 @@ public final class ParkingTariffQuoteService {
         ParkingTariffCatalog.requireMicrosecond(entryAt);ParkingTariffCatalog.requireMicrosecond(exitAt);
         if(exitAt.isBefore(entryAt))throw new IllegalArgumentException("Exit precedes entry");
         var rule=supportedRule(version,rules);
-        return new Quote(version,entryAt,exitAt,ParkingElapsedBlockQuote.calculate(entryAt,exitAt,rule.blockMinutes(),rule.priceVnd()));
+        long amount=ParkingElapsedBlockQuote.calculate(entryAt,exitAt,rule.blockMinutes(),rule.priceVnd());
+        if(amount>MAX_SAFE_VND)throw new QuoteUnavailable(Failure.UNSAFE_AMOUNT);
+        return new Quote(version,entryAt,exitAt,amount);
     }
 
     public ParkingTariffCatalog.Rule supportedRule(ParkingTariffCatalog.Version version,java.util.List<ParkingTariffCatalog.Rule> rules) {
@@ -51,6 +54,7 @@ public final class ParkingTariffQuoteService {
                 rule.startTime()!=null||rule.endTime()!=null||rule.holidayDate()!=null||
                 rule.priority()!=0||rule.blockMinutes()==null||rule.blockMinutes()<=0||rule.priceVnd()<0)
             throw new QuoteUnavailable(Failure.UNSUPPORTED_RULE);
+        if(rule.priceVnd()>MAX_SAFE_VND)throw new QuoteUnavailable(Failure.UNSAFE_AMOUNT);
         return rule;
     }
 }

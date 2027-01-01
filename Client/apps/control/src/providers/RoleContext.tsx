@@ -28,12 +28,19 @@ import {
   type LivePostpaidAccount,
   type LivePostpaidHistoryItem,
   type LiveSettlementItem,
-  type LiveSystemSession,
   type LiveTopupDenominationConfig,
   type PlatformRole,
 } from "@smartpark/ui";
 import { completeControlEmailOtp, type ControlOtpLogin } from "@/features/identity/api/email-otp";
+import { parseControlFinance, type FinanceReadState } from "@/features/finance/types/control-finance-read";
 import type { AuditLogItem } from "@/lib/mock-data";
+import type { ControlSystemSession } from "@/features/lot/types/control-system-session";
+import { parseGovernance, confirmedGovernanceReceipt, validGovernanceUpdate, governanceFlags, type GovernanceRead, type GovernanceSnapshot, type GovernanceUpdate } from "@/features/lot/types/control-lot-governance";
+import { parseControlLotList, type ControlLotListStatus } from "@/features/lot/types/control-lot-list";
+import { OVERVIEW_PATHS, OVERVIEW_SOURCES, overviewReadStates, parseOverviewRows, type OverviewSource, type OverviewReadStatus, type OverviewReadStates, type OverviewRows } from "@/features/lot/types/control-overview-sources";
+
+type GovernanceRequest = { lotId: string; token: string; epoch: number; role: PlatformRole };
+const EMPTY_GOVERNANCE_READ: GovernanceRead = { lotId: "", status: "idle", snapshot: null };
 
 export interface ActionResult {
   ok: boolean;
@@ -46,7 +53,10 @@ interface RoleContextValue {
   setRole: (role: PlatformRole) => void;
   backendConnected: boolean;
   liveLots: LiveLotSummary[];
-  liveSessions: LiveSystemSession[];
+  lotListStatus: ControlLotListStatus;
+  lotListRevision: number;
+  liveSessions: ControlSystemSession[];
+  overviewReadStates: OverviewReadStates;
   livePostpaid: LivePostpaidAccount[];
   liveCustomers: LiveCustomerSummary[];
   livePartners: LivePartnerSummary[];
@@ -54,10 +64,17 @@ interface RoleContextValue {
   liveMaintenance: LiveMaintenanceState | null;
   liveControlStaff: LiveControlStaff[];
   liveFinance: LiveFinanceOverview | null;
+  financeReadState: FinanceReadState;
+  financeScopeRevision: number;
+  refreshFinance: () => Promise<void>;
   livePaymentConfig: LivePaymentConfig | null;
   liveDisputes: LiveDisputeTicket[];
   liveMarketing: LiveMarketingOverview | null;
   liveMonitoring: LiveMonitoringOverview | null;
+  monitoringState: "idle" | "loading" | "ready" | "unavailable";
+  monitoringScopeRevision: number;
+  monitoringActionPending: string | null;
+  refreshMonitoring: () => Promise<void>;
   liveAuthSessions: LiveAuthSessionItem[];
   livePolicies: LivePlatformPolicies | null;
   auditLogs: AuditLogItem[];
@@ -108,17 +125,11 @@ interface RoleContextValue {
     }
   ) => Promise<ActionResult>;
   adjustLotCapacityLive: (lotId: string, newTotalCapacity: number, reason: string) => Promise<ActionResult>;
-  updateLotCapabilitiesLive: (
-    lotId: string,
-    configVersion: number,
-    payload: {
-      lotType?: string;
-      operatingMode?: string;
-      uiPreset?: string;
-      capabilities: Record<string, boolean>;
-      reason: string;
-    }
-  ) => Promise<ActionResult>;
+  lotGovernance: GovernanceRead;
+  governanceSessionRevision: number;
+  readLotGovernance: (lotId: string) => Promise<void>;
+  clearLotGovernance: () => void;
+  updateLotCapabilitiesLive: (lotId: string, configVersion: number, payload: GovernanceUpdate) => Promise<ActionResult>;
   updatePostpaidLive: (
     userId: string,
     payload: { creditLimit?: number; creditStatus?: string; reason: string }
@@ -216,6 +227,38 @@ function mapAuditRow(row: LiveAuditLog, idx: number): AuditLogItem {
   };
 }
 
+// Validate the one monitoring slice before rendering data or permitting device commands.
+const validMonitoringCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const validMonitoringDate = (value: unknown) => value == null ||
+  (typeof value === "string" && Number.isFinite(Date.parse(value)));
+const knownMonitoringStatuses = new Set(["ACTIVE", "DEGRADED", "OFFLINE", "MAINTENANCE"]);
+const knownTelemetryModes = new Set(["LIVE_HEARTBEAT", "NO_HARDWARE_TELEMETRY", "SANDBOX_SIMULATED"]);
+function validMonitoringDevice(value: unknown): value is LiveMonitoringDevice {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const d = value as LiveMonitoringDevice;
+  return [d.id, d.name, d.lotId, d.lotName, d.gateCode, d.connectionType].every(v => typeof v === "string") &&
+    d.id.length > 0 && d.lotId.length > 0 && knownMonitoringStatuses.has(d.status) &&
+    typeof d.telemetryMode === "string" && knownTelemetryModes.has(d.telemetryMode) &&
+    (d.latencyMs === null || validMonitoringCount(d.latencyMs)) && validMonitoringDate(d.lastHeartbeatAt) &&
+    validMonitoringDate(d.lastSeenAt) && (d.pendingCommand == null || typeof d.pendingCommand === "string");
+}
+function validMonitoring(value: LiveMonitoringOverview | undefined | null): value is LiveMonitoringOverview {
+  if (!value || !validMonitoringCount(value.totalDevices) || !validMonitoringCount(value.onlineDevices) ||
+      !validMonitoringCount(value.warningDevices) || !validMonitoringCount(value.openIncidents) ||
+      !Array.isArray(value.devices) || value.devices.length !== value.totalDevices || !value.devices.every(validMonitoringDevice)) return false;
+
+  // The current server response is a complete list, not a paginated subset.
+  // Its counters and measured average are calculated from these same device rows.
+  const online = value.devices.filter(d => d.status === "ACTIVE").length;
+  const latencies = value.devices.flatMap(d => d.latencyMs != null && d.latencyMs > 0 ? [d.latencyMs] : []);
+  const expectedAverage = latencies.length ? Math.round((latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length / 1000) * 100) / 100 : null;
+  return new Set(value.devices.map(d => d.id)).size === value.totalDevices &&
+    value.onlineDevices === online && value.warningDevices === value.totalDevices - online &&
+    value.avgLatencySec === expectedAverage &&
+    value.hasLiveHardwareTelemetry === value.devices.some(d => d.telemetryMode === "LIVE_HEARTBEAT");
+}
+
 export function RoleProvider({ children, emailOtpEnabled = false }: { children: ReactNode; emailOtpEnabled?: boolean }) {
   const onOtpLoginRoute = useCallback(() => emailOtpEnabled && typeof window !== "undefined" &&
     (window.location.pathname === "/login" || window.location.pathname === "/login/verify"), [emailOtpEnabled]);
@@ -228,7 +271,25 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const authTransition = useRef(false);
   const manualLoginRef = useRef(false);
   const [liveLots, setLiveLots] = useState<LiveLotSummary[]>([]);
-  const [liveSessions, setLiveSessions] = useState<LiveSystemSession[]>([]);
+  const [lotListStatus, setLotListStatus] = useState<ControlLotListStatus>("idle");
+  const [lotListRevision, setLotListRevision] = useState(0);
+  const lotListGeneration = useRef(0);
+  const clearControlLots = useCallback(() => {
+    lotListGeneration.current++;
+    setLiveLots([]);
+    setLotListStatus("idle");
+  }, []);
+  const governanceRequest = useRef<GovernanceRequest | null>(null);
+  const governanceProof = useRef<{ request: GovernanceRequest; snapshot: GovernanceSnapshot } | null>(null);
+  const governanceMutations = useRef(new Set<string>());
+  const [lotGovernance, setLotGovernance] = useState<GovernanceRead>(EMPTY_GOVERNANCE_READ);
+  const [governanceSessionRevision, setGovernanceSessionRevision] = useState(0);
+  const clearLotGovernance = useCallback(() => {
+    governanceRequest.current = null;
+    governanceProof.current = null;
+    setLotGovernance(EMPTY_GOVERNANCE_READ);
+  }, []);
+  const [liveSessions, setLiveSessions] = useState<ControlSystemSession[]>([]);
   const [livePostpaid, setLivePostpaid] = useState<LivePostpaidAccount[]>([]);
   const [liveCustomers, setLiveCustomers] = useState<LiveCustomerSummary[]>([]);
   const [livePartners, setLivePartners] = useState<LivePartnerSummary[]>([]);
@@ -236,20 +297,108 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
   const [liveMaintenance, setLiveMaintenance] = useState<LiveMaintenanceState | null>(null);
   const [liveControlStaff, setLiveControlStaff] = useState<LiveControlStaff[]>([]);
   const [liveFinance, setLiveFinance] = useState<LiveFinanceOverview | null>(null);
+  const [financeReadState, setFinanceReadState] = useState<FinanceReadState>("idle");
+  const [financeScopeRevision, setFinanceScopeRevision] = useState(0);
+  const financeGeneration = useRef(0);
+  const invalidateFinance = useCallback(() => {
+    financeGeneration.current++;
+    setLiveFinance(null);
+    setFinanceReadState("idle");
+    setFinanceScopeRevision(value => value + 1);
+  }, []);
+  const readFinance = useCallback(async (token: string, activeRole: PlatformRole) => {
+    if (!token || authTransition.current || tokenRef.current !== token || roleRef.current !== activeRole) return;
+    const epoch = sessionEpoch.current, generation = ++financeGeneration.current;
+    const current = () => !authTransition.current && tokenRef.current === token && roleRef.current === activeRole &&
+      sessionEpoch.current === epoch && financeGeneration.current === generation;
+    setLiveFinance(null);
+    if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") { setFinanceReadState("forbidden"); return; }
+    setFinanceReadState("loading");
+    try {
+      const response = await smartParkFetch<unknown>("/api/v1/super-admin/finance/overview", { token });
+      if (!current()) return;
+      const parsed = response.ok ? parseControlFinance(response.data) : null;
+      setLiveFinance(parsed);
+      setFinanceReadState(parsed ? "ready" : response.status === 401 || response.status === 403 ? "forbidden" : "error");
+    } catch {
+      if (current()) setFinanceReadState("error");
+    }
+  }, []);
+  const refreshFinance = useCallback(async () => {
+    const token = tokenRef.current;
+    if (!token || authTransition.current) return;
+    await readFinance(token, roleRef.current);
+  }, [readFinance]);
   const [livePaymentConfig, setLivePaymentConfig] = useState<LivePaymentConfig | null>(null);
   const [liveDisputes, setLiveDisputes] = useState<LiveDisputeTicket[]>([]);
+  const [overviewStates, setOverviewStates] = useState<OverviewReadStates>(() => overviewReadStates("idle"));
+  const overviewGenerations = useRef<Record<OverviewSource, number>>({ sessions: 0, partners: 0, kyc: 0, postpaid: 0, disputes: 0 });
+  const clearOverviewRow = useCallback((source: OverviewSource) => {
+    switch (source) {
+      case "sessions": setLiveSessions([]); break;
+      case "partners": setLivePartners([]); break;
+      case "kyc": setLiveKycVehicles([]); break;
+      case "postpaid": setLivePostpaid([]); break;
+      case "disputes": setLiveDisputes([]); break;
+    }
+  }, []);
+  const resetOverviewSources = useCallback((status: OverviewReadStatus = "idle") => {
+    for (const source of OVERVIEW_SOURCES) {
+      overviewGenerations.current[source]++;
+      clearOverviewRow(source);
+    }
+    setOverviewStates(overviewReadStates(status));
+  }, [clearOverviewRow]);
+  const commitOverviewRows = useCallback((parsed: OverviewRows) => {
+    switch (parsed.source) {
+      case "sessions": setLiveSessions(parsed.rows); break;
+      case "partners": setLivePartners(parsed.rows); break;
+      case "kyc": setLiveKycVehicles(parsed.rows); break;
+      case "postpaid": setLivePostpaid(parsed.rows); break;
+      case "disputes": setLiveDisputes(parsed.rows); break;
+    }
+  }, []);
+  const readOverviewSource = useCallback(async (source: OverviewSource, token: string, activeRole: PlatformRole) => {
+    if (!token || authTransition.current || tokenRef.current !== token || roleRef.current !== activeRole) return;
+    const epoch = sessionEpoch.current, generation = ++overviewGenerations.current[source];
+    const current = () => !authTransition.current && tokenRef.current === token && roleRef.current === activeRole &&
+      sessionEpoch.current === epoch && overviewGenerations.current[source] === generation;
+    clearOverviewRow(source);
+    setOverviewStates(previous => ({ ...previous, [source]: "loading" }));
+    const response = await smartParkFetch<unknown>(OVERVIEW_PATHS[source], { token });
+    if (!current()) return;
+    const parsed = response.ok ? parseOverviewRows(source, response.data) : null;
+    if (parsed) commitOverviewRows(parsed);
+    setOverviewStates(previous => ({ ...previous, [source]: parsed ? parsed.rows.length > 0 ? "ready" : "empty" :
+      response.status === 401 || response.status === 403 ? "forbidden" : "error" }));
+  }, [clearOverviewRow, commitOverviewRows]);
   const [liveMarketing, setLiveMarketing] = useState<LiveMarketingOverview | null>(null);
   const [liveMonitoring, setLiveMonitoring] = useState<LiveMonitoringOverview | null>(null);
+  const [monitoringState, setMonitoringState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const monitoringGeneration = useRef(0);
+  const monitoringProof = useRef<{ token: string; epoch: number; role: PlatformRole; generation: number; snapshot: LiveMonitoringOverview } | null>(null);
+  const monitoringAction = useRef<string | null>(null);
+  const [monitoringActionPending, setMonitoringActionPending] = useState<string | null>(null);
+  const [monitoringScopeRevision, setMonitoringScopeRevision] = useState(0);
+  const invalidateMonitoring = useCallback(() => {
+    monitoringGeneration.current++;
+    monitoringProof.current = null;
+    setLiveMonitoring(null);
+    setMonitoringState("idle");
+    setMonitoringScopeRevision(revision => revision + 1);
+  }, []);
   const [liveAuthSessions, setLiveAuthSessions] = useState<LiveAuthSessionItem[]>([]);
   const [livePolicies, setLivePolicies] = useState<LivePlatformPolicies | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const clearProtected = useCallback(() => {
-    setLiveLots([]); setLiveSessions([]); setLivePostpaid([]); setLiveCustomers([]);
-    setLivePartners([]); setLiveKycVehicles([]); setLiveMaintenance(null); setLiveControlStaff([]);
-    setLiveFinance(null); setLivePaymentConfig(null); setLiveDisputes([]); setLiveMarketing(null);
-    setLiveMonitoring(null); setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
-  }, []);
+    clearLotGovernance();
+    clearControlLots(); resetOverviewSources(); setLiveCustomers([]);
+    setLiveMaintenance(null); setLiveControlStaff([]);
+    invalidateFinance(); setLivePaymentConfig(null); setLiveMarketing(null);
+    invalidateMonitoring();
+    setLiveAuthSessions([]); setLivePolicies(null); setAuditLogs([]);
+  }, [clearLotGovernance, clearControlLots, invalidateFinance, invalidateMonitoring, resetOverviewSources]);
   const setRole = useCallback((nextRole: PlatformRole) => {
     if (roleRef.current !== nextRole) {
       roleRef.current = nextRole;
@@ -260,24 +409,77 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     setRoleState(nextRole);
   }, [clearProtected]);
 
+  const beginMonitoring = useCallback(() => {
+    const generation = ++monitoringGeneration.current;
+    monitoringProof.current = null;
+    setLiveMonitoring(null);
+    setMonitoringState("loading");
+    return generation;
+  }, []);
+  const readMonitoring = useCallback(async (token: string, current: () => boolean, generation: number) => {
+    const latest = () => current() && monitoringGeneration.current === generation;
+    if (!latest()) return;
+    try {
+      const res = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
+      if (!latest()) return;
+      if (res.ok && validMonitoring(res.data)) {
+        monitoringProof.current = { token, epoch: sessionEpoch.current, role: roleRef.current, generation, snapshot: res.data };
+        setLiveMonitoring(res.data);
+        setMonitoringState("ready");
+        return;
+      }
+    } catch {
+      if (!latest()) return;
+    }
+    setLiveMonitoring(null);
+    setMonitoringState("unavailable");
+  }, []);
+  const refreshMonitoring = useCallback(async () => {
+    const token = tokenRef.current, epoch = sessionEpoch.current, activeRole = roleRef.current;
+    const generation = beginMonitoring();
+    if (!token || authTransition.current) { setMonitoringState("unavailable"); return; }
+    const current = () => !authTransition.current && sessionEpoch.current === epoch &&
+      roleRef.current === activeRole && tokenRef.current === token;
+    await readMonitoring(token, current, generation);
+  }, [beginMonitoring, readMonitoring]);
+
+  const readControlLots = useCallback(async (token: string, activeRole: PlatformRole) => {
+    if (!token || authTransition.current || tokenRef.current !== token || roleRef.current !== activeRole) return;
+    const epoch = sessionEpoch.current, generation = ++lotListGeneration.current;
+    const current = () => !authTransition.current && tokenRef.current === token && sessionEpoch.current === epoch &&
+      roleRef.current === activeRole && lotListGeneration.current === generation;
+    setLiveLots([]);
+    setLotListStatus("loading");
+    clearLotGovernance();
+    const response = await smartParkFetch<unknown>("/api/v1/super-admin/lots", { token });
+    if (!current()) return;
+    const rows = response.ok ? parseControlLotList(response.data) : null;
+    setLiveLots(rows ?? []);
+    setLotListStatus(rows ? rows.length ? "ready" : "empty" : response.status === 401 || response.status === 403 ? "forbidden" : "error");
+    setLotListRevision(revision => revision + 1);
+  }, [clearLotGovernance]);
+
   const loadWithToken = useCallback(async (token: string, activeRole: PlatformRole) => {
     const generation = ++loadGeneration.current;
     const epoch = sessionEpoch.current;
     const current = () => !authTransition.current && sessionEpoch.current === epoch && tokenRef.current === token && roleRef.current === activeRole && loadGeneration.current === generation;
     if (!current()) return;
+    const monitoringRequest = beginMonitoring();
+    resetOverviewSources("loading");
+    // Clear the previous snapshot immediately, not after the queued finance read.
+    financeGeneration.current++;
+    setLiveFinance(null);
+    setFinanceReadState(activeRole === "SYS_ADMIN" || activeRole === "SYS_ACCOUNTANT" ? "loading" : "forbidden");
     // Wave 1 (max 4 concurrent requests): critical Shell global search, Partner/Lot badges, and Overview KPIs.
     // Keeps >= 2 browser HTTP/1.1 connections free for instant Next.js route/chunk navigation.
-    const [lotsRes, sessRes, partnerRes, custRes] = await Promise.all([
-      smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }),
-      smartParkFetch<LiveSystemSession[]>("/api/v1/super-admin/sessions", { token }),
-      smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }),
+    const [, , , custRes] = await Promise.all([
+      readControlLots(token, activeRole),
+      readOverviewSource("sessions", token, activeRole),
+      readOverviewSource("partners", token, activeRole),
       smartParkFetch<LiveCustomerSummary[]>("/api/v1/super-admin/customers", { token }),
     ]);
 
     if (!current()) return;
-    if (current() && lotsRes.ok && lotsRes.data) setLiveLots(lotsRes.data);
-    if (current() && sessRes.ok && sessRes.data) setLiveSessions(sessRes.data);
-    if (current() && partnerRes.ok && partnerRes.data) setLivePartners(partnerRes.data);
     if (current() && custRes.ok && custRes.data) setLiveCustomers(custRes.data);
 
     // Wave 2 (capped at 3 concurrent requests): remaining operational centers without connection-pool starvation.
@@ -285,23 +487,19 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       [
         async () => {
           if (!current()) return;
-          const postRes = await smartParkFetch<LivePostpaidAccount[]>("/api/v1/super-admin/postpaid", { token });
-          if (current() && postRes.ok && postRes.data) setLivePostpaid(postRes.data);
+          await readOverviewSource("postpaid", token, activeRole);
         },
         async () => {
           if (!current()) return;
-          const kycRes = await smartParkFetch<LiveKycVehicle[]>("/api/v1/super-admin/kyc-vehicles", { token });
-          if (current() && kycRes.ok && kycRes.data) setLiveKycVehicles(kycRes.data);
+          await readOverviewSource("kyc", token, activeRole);
         },
         async () => {
           if (!current()) return;
-          const disputeRes = await smartParkFetch<LiveDisputeTicket[]>("/api/v1/super-admin/disputes", { token });
-          if (current() && disputeRes.ok && disputeRes.data) setLiveDisputes(disputeRes.data);
+          await readOverviewSource("disputes", token, activeRole);
         },
         async () => {
           if (!current()) return;
-          const monRes = await smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token });
-          if (current() && monRes.ok && monRes.data) setLiveMonitoring(monRes.data);
+          await readMonitoring(token, current, monitoringRequest);
         },
         async () => {
           if (!current()) return;
@@ -344,22 +542,25 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         },
         async () => {
           if (!current()) return;
-          if (activeRole !== "SYS_ADMIN" && activeRole !== "SYS_ACCOUNTANT") {
-            setLiveFinance(null);
-            return;
-          }
-          const finRes = await smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token });
-          if (current() && finRes.ok && finRes.data) setLiveFinance(finRes.data);
+          await readFinance(token, activeRole);
         },
       ],
       3
     );
-  }, []);
+  }, [beginMonitoring, readMonitoring, readControlLots, resetOverviewSources, readOverviewSource, readFinance]);
 
   const saveToken = useCallback((token: string | null) => {
+    if (tokenRef.current !== token) {
+      invalidateFinance();
+      invalidateMonitoring();
+      resetOverviewSources();
+      clearLotGovernance();
+      clearControlLots();
+      setGovernanceSessionRevision(revision => revision + 1);
+    }
     tokenRef.current = token;
     if (!token) { loadGeneration.current++; clearProtected(); }
-  }, [clearProtected]);
+  }, [clearProtected, clearLotGovernance, clearControlLots, invalidateFinance, invalidateMonitoring, resetOverviewSources]);
 
   const refreshOrReauthenticate = useCallback(
     async (activeRole: PlatformRole): Promise<string | null> => {
@@ -375,7 +576,14 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         const refreshedRole = refreshRes.data.roles?.[0]?.role;
         if (!refreshedRole || refreshedRole === activeRole) {
           setBackendConnected(true);
+          const changedToken = tokenRef.current !== refreshRes.data.accessToken;
           saveToken(refreshRes.data.accessToken);
+          if (changedToken) {
+            void readControlLots(refreshRes.data.accessToken, activeRole);
+            void refreshMonitoring();
+            void readFinance(refreshRes.data.accessToken, activeRole);
+            void runWithConcurrencyLimit(OVERVIEW_SOURCES.map(source => () => readOverviewSource(source, refreshRes.data!.accessToken, activeRole)), 2);
+          }
           return refreshRes.data.accessToken;
         }
       }
@@ -388,7 +596,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       return null;
     },
-    [saveToken, onOtpLoginRoute]
+    [saveToken, onOtpLoginRoute, readControlLots, refreshMonitoring, readOverviewSource, readFinance]
   );
 
   const authedFetch = useCallback(
@@ -510,18 +718,12 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       ];
       if (domain === "lots" || domain === "partners") {
         tasks.push(
-          smartParkFetch<LiveLotSummary[]>("/api/v1/super-admin/lots", { token }).then((r) => {
-            if (r.ok && r.data) setLiveLots(r.data);
-          }),
-          smartParkFetch<LivePartnerSummary[]>("/api/v1/super-admin/partners", { token }).then((r) => {
-            if (r.ok && r.data) setLivePartners(r.data);
-          })
+          readControlLots(token, roleRef.current),
+          readOverviewSource("partners", token, roleRef.current)
         );
       } else if (domain === "postpaid") {
         tasks.push(
-          smartParkFetch<LivePostpaidAccount[]>("/api/v1/super-admin/postpaid", { token }).then((r) => {
-            if (r.ok && r.data) setLivePostpaid(r.data);
-          })
+          readOverviewSource("postpaid", token, roleRef.current)
         );
       } else if (domain === "customers") {
         tasks.push(
@@ -531,9 +733,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         );
       } else if (domain === "kyc") {
         tasks.push(
-          smartParkFetch<LiveKycVehicle[]>("/api/v1/super-admin/kyc-vehicles", { token }).then((r) => {
-            if (r.ok && r.data) setLiveKycVehicles(r.data);
-          })
+          readOverviewSource("kyc", token, roleRef.current)
         );
       } else if (domain === "staff") {
         tasks.push(
@@ -542,11 +742,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           })
         );
       } else if (domain === "finance") {
-        tasks.push(
-          smartParkFetch<LiveFinanceOverview>("/api/v1/super-admin/finance/overview", { token }).then((r) => {
-            if (r.ok && r.data) setLiveFinance(r.data);
-          })
-        );
+        tasks.push(readFinance(token, roleRef.current));
       } else if (domain === "payments") {
         tasks.push(
           smartParkFetch<LivePaymentConfig>("/api/v1/super-admin/payments/config", { token }).then((r) => {
@@ -555,9 +751,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
         );
       } else if (domain === "disputes") {
         tasks.push(
-          smartParkFetch<LiveDisputeTicket[]>("/api/v1/super-admin/disputes", { token }).then((r) => {
-            if (r.ok && r.data) setLiveDisputes(r.data);
-          })
+          readOverviewSource("disputes", token, roleRef.current)
         );
       } else if (domain === "marketing") {
         tasks.push(
@@ -566,11 +760,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
           })
         );
       } else if (domain === "monitoring") {
-        tasks.push(
-          smartParkFetch<LiveMonitoringOverview>("/api/v1/super-admin/monitoring", { token }).then((r) => {
-            if (r.ok && r.data) setLiveMonitoring(r.data);
-          })
-        );
+        tasks.push(refreshMonitoring());
       } else if (domain === "security") {
         tasks.push(
           smartParkFetch<LiveAuthSessionItem[]>("/api/v1/super-admin/security/sessions", { token }).then((r) => {
@@ -592,7 +782,7 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       }
       await Promise.all(tasks);
     },
-    [role, refreshOrReauthenticate]
+    [role, refreshOrReauthenticate, refreshMonitoring, readControlLots, readOverviewSource, readFinance]
   );
 
   const loginWithCredentials = useCallback(
@@ -764,33 +954,64 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     return { ok: true, message: `Đã điều chỉnh sức chứa tổng lên ${newTotalCapacity} chỗ trên hệ thống.` };
   }
 
-  async function updateLotCapabilitiesLive(
-    lotId: string,
-    configVersion: number,
-    payload: {
-      lotType?: string;
-      operatingMode?: string;
-      uiPreset?: string;
-      capabilities: Record<string, boolean>;
-      reason: string;
+  // Dedicated configuration operations never replay a mutation with a changed token or scope.
+  const readLotGovernance = useCallback(async (lotId: string) => {
+    clearLotGovernance();
+    const token = tokenRef.current, epoch = sessionEpoch.current, activeRole = roleRef.current;
+    if (!lotId || !token || authTransition.current || !["SYS_ADMIN", "SYS_SUPPORT"].includes(activeRole)) {
+      setLotGovernance({ lotId, status: "forbidden", snapshot: null });
+      return;
     }
-  ): Promise<ActionResult> {
-    const res = await authedFetch<{ configVersion: number }>(
-      `/api/v1/super-admin/lots/${lotId}/capabilities`,
-      {
-        method: "PATCH",
-        ifMatch: `"${configVersion}"`,
-        body: payload,
+    const request = { lotId, token, epoch, role: activeRole };
+    governanceRequest.current = request;
+    const current = () => governanceRequest.current === request && !authTransition.current &&
+      tokenRef.current === token && sessionEpoch.current === epoch && roleRef.current === activeRole;
+    setLotGovernance({ lotId, status: "loading", snapshot: null });
+    const response = await smartParkFetch<unknown>(`/api/v1/super-admin/lots/${encodeURIComponent(lotId)}/capabilities`, { token });
+    if (!current()) return;
+    const snapshot = response.ok ? parseGovernance(response.data, lotId) : null;
+    if (snapshot) governanceProof.current = { request, snapshot };
+    setLotGovernance({ lotId, status: snapshot ? "ready" : response.status === 401 || response.status === 403 ? "forbidden" : "error", snapshot });
+  }, [clearLotGovernance]);
+
+  const updateLotCapabilitiesLive = useCallback(async (lotId: string, configVersion: number, payload: GovernanceUpdate): Promise<ActionResult> => {
+    const proof = governanceProof.current, request = proof?.request;
+    const current = () => Boolean(proof && request && governanceProof.current === proof && governanceRequest.current === request &&
+      request.lotId === lotId && request.role === "SYS_ADMIN" && roleRef.current === request.role && tokenRef.current === request.token &&
+      sessionEpoch.current === request.epoch && !authTransition.current && proof.snapshot.configVersion === configVersion);
+    if (!proof || !request || !current() || !validGovernanceUpdate(payload)) return { ok: false, message: "Chưa xác nhận quyền hoặc phiên bản cấu hình của bãi đang chọn. Hãy tải lại." };
+    const key = JSON.stringify([request.epoch, lotId, request.role]);
+    if (governanceMutations.current.has(key)) return { ok: false, message: "Đang lưu cấu hình, không gửi lại yêu cầu." };
+    governanceMutations.current.add(key);
+    try {
+      const response = await smartParkFetch<unknown>(`/api/v1/super-admin/lots/${encodeURIComponent(lotId)}/capabilities`, {
+        method: "PATCH", token: request.token, ifMatch: `"${configVersion}"`, body: { ...payload, reason: payload.reason.trim() },
+      });
+      if (!current()) {
+        const latestRequest = governanceRequest.current, latestProof = governanceProof.current;
+        // A→B→A can return to a stale vN while an old A write is finishing. Re-read
+        // only the currently matching verified session/lot; never use the old receipt.
+        if (latestRequest?.lotId === lotId && latestRequest.token === request.token && latestRequest.epoch === request.epoch &&
+            latestRequest.role === request.role && tokenRef.current === request.token && sessionEpoch.current === request.epoch &&
+            roleRef.current === request.role && !authTransition.current && (!latestProof || latestProof.snapshot.configVersion <= configVersion)) {
+          void readLotGovernance(lotId);
+        }
+        return { ok: false, message: "Phạm vi phiên hoặc bãi đã thay đổi. Hãy kiểm tra cấu hình hiện tại." };
       }
-    );
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Cập nhật cấu hình bãi xe thất bại" };
-    await refreshControlSlice("lots");
-    return {
-      ok: true,
-      newVersion: res.data?.configVersion ?? configVersion + 1,
-      message: `Đã lưu cấu hình lên hệ thống (phiên bản v${res.data?.configVersion ?? configVersion + 1}) và ghi nhật ký kiểm toán.`,
-    };
-  }
+      const receipt = response.ok ? confirmedGovernanceReceipt(response.data, lotId, configVersion, payload) : null;
+      if (!receipt) {
+        governanceProof.current = null;
+        setLotGovernance({ lotId, status: response.status === 401 || response.status === 403 ? "forbidden" : "error", snapshot: null });
+        return { ok: false, message: response.status === 409 ? "Phiên bản cấu hình đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu." : "Chưa xác nhận kết quả lưu cấu hình. Không tự gửi lại; hãy tải lại cấu hình." };
+      }
+      governanceProof.current = { request, snapshot: receipt };
+      setLotGovernance({ lotId, status: "ready", snapshot: receipt });
+      setLiveLots(rows => Array.isArray(rows) ? rows.map(lot => lot.id === lotId ? { ...lot, lotType: receipt.lotType,
+        operatingMode: receipt.operatingMode, uiPreset: receipt.uiPreset, configVersion: receipt.configVersion,
+        capabilities: governanceFlags(receipt) } : lot) : rows);
+      return { ok: true, newVersion: receipt.configVersion, message: `Máy chủ xác nhận đã lưu cấu hình (phiên bản v${receipt.configVersion}).` };
+    } finally { governanceMutations.current.delete(key); }
+  }, [readLotGovernance]);
 
   async function updatePostpaidLive(
     userId: string,
@@ -998,25 +1219,50 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
     return { ok: true, message: "Đã cập nhật trạng thái/giá trị chiến dịch thành công." };
   }
 
-  async function performDeviceActionLive(
+  const performDeviceActionLive = useCallback(async (
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE" | "SET_OFFLINE",
     reason?: string
-  ): Promise<ActionResult> {
-    const res = await authedFetch<LiveMonitoringDevice>(`/api/v1/super-admin/monitoring/devices/${deviceId}/action`, {
-      method: "POST",
-      body: { action, reason },
-    });
-    if (!res.ok) return { ok: false, message: res.errorMessage ?? "Thao tác thiết bị thất bại" };
-    await refreshControlSlice("monitoring");
-    return {
-      ok: true,
-      message:
-        action === "PING" || action === "RESTART"
-          ? `Đã gửi yêu cầu ${action} tới thiết bị (đang chờ tín hiệu heartbeat xác nhận thực tế).`
-          : `Đã cập nhật trạng thái thiết bị (${action}) thành công.`,
-    };
-  }
+  ): Promise<ActionResult> => {
+    const proof = monitoringProof.current;
+    const sameScope = () => Boolean(proof && !authTransition.current && tokenRef.current === proof.token &&
+      sessionEpoch.current === proof.epoch && roleRef.current === proof.role);
+    const device = proof?.snapshot.devices.find(d => d.id === deviceId);
+    const queue = action === "PING" || action === "RESTART";
+    const expectedStatus = action === "SET_DEGRADED" ? "DEGRADED" : action === "SET_MAINTENANCE" ? "MAINTENANCE" : action === "SET_OFFLINE" ? "OFFLINE" : null;
+    if (!proof || !sameScope() || monitoringGeneration.current !== proof.generation || !device ||
+        (proof.role !== "SYS_ADMIN" && proof.role !== "SYS_SUPPORT") || (!queue && !expectedStatus)) {
+      return { ok: false, message: "Chưa xác nhận thiết bị hoặc quyền trong phiên hiện tại. Hãy làm mới trạng thái." };
+    }
+    if (monitoringAction.current || (queue && device.pendingCommand === `${action}_REQUESTED`)) {
+      return { ok: false, message: "Đã có yêu cầu đang chờ xác nhận. Không gửi lặp lại." };
+    }
+    monitoringAction.current = deviceId;
+    setMonitoringActionPending(deviceId);
+    try {
+      // No automatic token refresh / retry for a device mutation. Re-read server
+      // status after an uncertain result rather than replaying the command.
+      const res = await smartParkFetch<unknown>(`/api/v1/super-admin/monitoring/devices/${encodeURIComponent(deviceId)}/action`, {
+        method: "POST", token: proof.token, body: { action, reason },
+      });
+      const current = sameScope();
+      const receipt = res.ok && validMonitoringDevice(res.data) && res.data.id === deviceId && res.data.lotId === device.lotId &&
+        (queue ? res.data.pendingCommand === `${action}_REQUESTED` : res.data.status === expectedStatus);
+      // Even an obsolete command may have changed the same shared device. A fresh
+      // authorized read uses the current bearer only, cannot adopt the old result,
+      // and keeps actions locked until the new snapshot arrives or fails closed.
+      if (tokenRef.current && !authTransition.current) await refreshMonitoring();
+      if (!current || !sameScope()) return { ok: false, message: "Phiên làm việc đã thay đổi. Không sử dụng biên nhận cũ." };
+      if (!receipt) return { ok: false, message: "Chưa xác nhận kết quả thao tác thiết bị. Không tự gửi lại yêu cầu; hãy kiểm tra dữ liệu mới." };
+      const refreshed = monitoringProof.current !== null;
+      const status = refreshed ? "" : " Chưa tải được trạng thái mới.";
+      return { ok: true, message: queue ? `Máy chủ ghi nhận yêu cầu ${action}; đang chờ heartbeat xác nhận thực tế.${status}` :
+        `Máy chủ xác nhận cập nhật trạng thái thiết bị (${action}).${status}` };
+    } finally {
+      monitoringAction.current = null;
+      setMonitoringActionPending(null);
+    }
+  }, [refreshMonitoring]);
 
   async function changeOwnPasswordLive(currentPassword: string, newPassword: string): Promise<ActionResult> {
     const epoch = sessionEpoch.current;
@@ -1089,7 +1335,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       setRole,
       backendConnected,
       liveLots,
+      lotListStatus,
+      lotListRevision,
       liveSessions,
+      overviewReadStates: overviewStates,
       livePostpaid,
       liveCustomers,
       livePartners,
@@ -1097,10 +1346,17 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMaintenance,
       liveControlStaff,
       liveFinance,
+      financeReadState,
+      financeScopeRevision,
+      refreshFinance,
       livePaymentConfig,
       liveDisputes,
       liveMarketing,
       liveMonitoring,
+      monitoringState,
+      monitoringScopeRevision,
+      monitoringActionPending,
+      refreshMonitoring,
       liveAuthSessions,
       livePolicies,
       auditLogs,
@@ -1112,6 +1368,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       fetchPartnerKycLive,
       reviewPartnerKycLive,
       adjustLotCapacityLive,
+      lotGovernance,
+      governanceSessionRevision,
+      readLotGovernance,
+      clearLotGovernance,
       updateLotCapabilitiesLive,
       updatePostpaidLive,
       sendPostpaidReminderLive,
@@ -1138,7 +1398,10 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       role,
       backendConnected,
       liveLots,
+      lotListStatus,
+      lotListRevision,
       liveSessions,
+      overviewStates,
       livePostpaid,
       liveCustomers,
       livePartners,
@@ -1146,16 +1409,29 @@ export function RoleProvider({ children, emailOtpEnabled = false }: { children: 
       liveMaintenance,
       liveControlStaff,
       liveFinance,
+      financeReadState,
+      financeScopeRevision,
+      refreshFinance,
       livePaymentConfig,
       liveDisputes,
       liveMarketing,
       liveMonitoring,
+      monitoringState,
+      monitoringScopeRevision,
+      monitoringActionPending,
+      refreshMonitoring,
       liveAuthSessions,
       livePolicies,
       auditLogs,
       refreshControlData,
       loginWithCredentials,
       loginWithEmailOtp,
+      performDeviceActionLive,
+      lotGovernance,
+      governanceSessionRevision,
+      readLotGovernance,
+      clearLotGovernance,
+      updateLotCapabilitiesLive,
     ]
   );
 

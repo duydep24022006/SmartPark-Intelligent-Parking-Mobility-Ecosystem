@@ -77,6 +77,12 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
       return;
     }
 
+    const deposit = Number(securityDepositVnd);
+    if (!Number.isSafeInteger(deposit) || deposit < 0 || deposit > 10_000_000_000) {
+      onError("Tiền ký quỹ phải là số nguyên từ 0 đến 10 tỷ VND.");
+      return;
+    }
+
     setSubmitting(true);
     const res = await createPartnerLotLive({
       lotName: lotName.trim(),
@@ -99,7 +105,7 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
       bankAccountNumber: bankAccountNumber.trim(),
       bankAccountHolder: bankAccountHolder.trim(),
       contractNumber: contractNumber.trim(),
-      securityDepositVnd: Math.max(0, Number(securityDepositVnd) || 0),
+      securityDepositVnd: deposit,
       liabilityPledgeSigned,
       evidenceNotes: evidenceNotes.trim() || undefined,
     });
@@ -381,7 +387,8 @@ export function CreatePartnerKycForm({ onSuccess, onError, onClose }: CreatePart
           <input
             type="number"
             min={0}
-            step={1000000}
+            step={1}
+            max={10_000_000_000}
             value={securityDepositVnd}
             onChange={(e) => setSecurityDepositVnd(e.target.value)}
             className="min-h-[40px] rounded-md border border-border-strong px-3 font-mono text-sm"

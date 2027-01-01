@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CheckCircle2, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { AlertBanner, StatusBadge, formatVnd, type LivePartnerKycProfile } from "@smartpark/ui";
@@ -28,7 +29,7 @@ export function PartnerKycReviewModal({
   onClose,
   onReviewed,
 }: PartnerKycReviewModalProps) {
-  const { fetchPartnerKycLive, reviewPartnerKycLive } = useControlRole();
+  const { backendConnected, fetchPartnerKycLive, reviewPartnerKycLive } = useControlRole();
   const [profile, setProfile] = useState<LivePartnerKycProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -289,6 +290,14 @@ export function PartnerKycReviewModal({
                 Lần thẩm định gần nhất: {new Date(profile.reviewedAt).toLocaleString("vi-VN")} bởi{" "}
                 <strong>{profile.reviewedByName ?? "Quản trị hệ thống"}</strong>.
               </p>
+            ) : null}
+
+            {isAdmin && backendConnected && !submitting && profile.lotId === lotId && (profile.lotStatus === "PENDING" || profile.lotStatus === "ACTIVE") ? (
+              <div className="rounded-lg border border-border-default bg-surface-bg p-3 text-xs">
+                <p className="font-semibold text-primary-navy">Bước tiếp theo: cấu hình vận hành bãi xe</p>
+                <p className="mt-1 text-text-secondary">Chọn giao diện và khả năng theo thiết bị thực tế. Không có camera vẫn có thể dùng chế độ thủ công. Mở trang cấu hình không phê duyệt KYC và không lưu nội dung thẩm định đang nhập.</p>
+                <Link href={`/lots?configureLot=${encodeURIComponent(lotId)}`} className="mt-2 inline-flex min-h-[42px] items-center rounded-md border border-border-strong bg-surface px-3 font-semibold text-primary-navy hover:bg-surface-subtle">Mở cấu hình vận hành bãi này</Link>
+              </div>
             ) : null}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-default pt-3">
