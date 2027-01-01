@@ -11,12 +11,13 @@ import { useTopupFlow } from "@/features/wallet/hooks/use-topup-flow";
 import { useGo } from "@/providers/GoContext";
 
 export default function GoTopupPage() {
-  const { userSmartId } = useGo();
-  return <TopupFlow key={userSmartId} />;
+  const { userSmartId, walletSnapshotId } = useGo();
+  // Discard only transient UI state; persisted pending/retry recovery remains owner-bound.
+  return <TopupFlow key={userSmartId + ":" + (walletSnapshotId ?? "no-wallet")} />;
 }
 
 function TopupFlow() {
-  const { mainBalance, bonusBalance, balanceLoaded, catalogState, channels, visiblePackages, selection, method,
+  const { mainBalance, bonusBalance, balanceLoaded, walletUnavailable, catalogState, channels, visiblePackages, selection, method,
     submitting, notice, retry, retryUnavailable, orderId, orderExpectation, locked, canSubmit, setCatalogAttempt, dismissOrder,
     setTracking, selectPackage, selectProvider, handleConfirm } = useTopupFlow();
 
@@ -65,7 +66,9 @@ function TopupFlow() {
       </div>
 
       {notice ? <AlertBanner tone="warning" title="Thông báo">{notice}</AlertBanner> : null}
-      {catalogState === "LOADING" ? (
+      {walletUnavailable ? (
+        <AlertBanner tone="warning" title="Tài khoản chưa có ví SmartPark">Chưa thể nạp tiền. Vui lòng kiểm tra tài khoản trong mục Ví.</AlertBanner>
+      ) : catalogState === "LOADING" ? (
         <p role="status" className="rounded-lg border p-3 text-sm">Đang tải danh mục nạp tiền...</p>
       ) : catalogState === "ERROR" ? (
         <>

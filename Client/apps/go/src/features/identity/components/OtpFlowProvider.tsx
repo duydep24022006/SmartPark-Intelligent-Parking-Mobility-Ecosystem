@@ -11,10 +11,15 @@ export type PendingOtp = {
   expiresAt: number;
   resendAt: number;
   registration?: RegistrationDetails;
+  // Login proof is transient, never persisted or passed through a URL.
+  loginPassword?: string;
 };
 export function pendingOtp(purpose: OtpPurpose, email: string, challenge: OtpChallenge, registration?: RegistrationDetails): PendingOtp {
   const now = Date.now();
   return { purpose, email, challengeId: challenge.challengeId, expiresAt: now + challenge.expiresInSeconds * 1000, resendAt: now + challenge.retryAfterSeconds * 1000, registration };
+}
+export function pendingPasswordLogin(email: string, password: string, challenge: OtpChallenge): PendingOtp {
+  return { ...pendingOtp("LOGIN", email, challenge), loginPassword: password };
 }
 export type PendingEnrollment = { smartId: string; email: string; currentPassword: string; challengeId: string; expiresAt: number; resendAt: number };
 export const ENROLLMENT_VERIFY_ROUTE = "/profile/email-verification";

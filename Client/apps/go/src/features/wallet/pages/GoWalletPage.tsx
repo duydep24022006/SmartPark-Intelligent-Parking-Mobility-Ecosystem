@@ -15,6 +15,34 @@ const CREDIT_STATUS_VI: Record<string, { label: string; tone: "success" | "warni
   INACTIVE: { label: "Chưa kích hoạt", tone: "neutral" },
 };
 
+const LIMIT_BOUNDS = {
+  oneTapLimit: { min: 10_000, max: 2_000_000, label: "Hạn mức trả 1 chạm" },
+  dailyLimit: { min: 50_000, max: 20_000_000, label: "Hạn mức chi tiêu tối đa/ngày" },
+  lowBalanceThreshold: { min: 0, max: 5_000_000, label: "Ngưỡng cảnh báo số dư thấp" },
+} as const;
+
+type LimitField = keyof typeof LIMIT_BOUNDS;
+type LimitPayload = Record<LimitField, number>;
+
+function validateLimitDraft(draft: Record<LimitField, string>):
+  { valid: true; payload: LimitPayload } | { valid: false; field: LimitField; message: string } {
+  const payload = {} as LimitPayload;
+  for (const field of Object.keys(LIMIT_BOUNDS) as LimitField[]) {
+    const raw = draft[field];
+    const value = Number(raw);
+    const bounds = LIMIT_BOUNDS[field];
+    if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(value) || value < bounds.min || value > bounds.max) {
+      return { valid: false, field,
+        message: bounds.label + " phải là số nguyên từ " + formatVnd(bounds.min) + " đến " + formatVnd(bounds.max) + "." };
+    }
+    payload[field] = value;
+  }
+  if (payload.oneTapLimit > payload.dailyLimit) {
+    return { valid: false, field: "oneTapLimit", message: "Hạn mức trả 1 chạm không được vượt hạn mức chi tiêu tối đa/ngày." };
+  }
+  return { valid: true, payload };
+}
+
 export default function GoWalletPage() {
   const { backendConnected, userSmartId, walletSnapshotId } = useGo();
   // Discard local form draft/notice state when the confirmed wallet owner changes.
@@ -75,21 +103,17 @@ function GoWalletContent() {
     setNotice({ tone: res.ok ? "success" : "error", text: res.message });
   }
 
+  const limitsValidation = validateLimitDraft({ oneTapLimit, dailyLimit, lowBalanceThreshold });
+  const invalidLimitField = limitsValidation.valid ? null : limitsValidation.field;
+
   async function handleSaveLimits(e: FormEvent) {
     e.preventDefault();
-    const ot = Number(oneTapLimit);
-    const dl = Number(dailyLimit);
-    const lb = Number(lowBalanceThreshold);
-    if (!Number.isFinite(ot) || !Number.isFinite(dl) || !Number.isFinite(lb)) {
-      setNotice({ tone: "error", text: "Vui lòng nhập số tiền hợp lệ cho hạn mức bảo vệ ví." });
+    if (!limitsValidation.valid) {
+      setNotice({ tone: "error", text: limitsValidation.message });
       return;
     }
     setBusy(true);
-    const res = await updateWalletLimitsLive({
-      oneTapLimit: ot,
-      dailyLimit: dl,
-      lowBalanceThreshold: lb,
-    });
+    const res = await updateWalletLimitsLive(limitsValidation.payload);
     setBusy(false);
     setNotice({ tone: res.ok ? "success" : "error", text: res.message });
   }
@@ -225,13 +249,19 @@ function GoWalletContent() {
           </button>
         ) : null}
         {hasLimits ? (
-        <form onSubmit={handleSaveLimits} className="grid grid-cols-1 gap-2.5 text-xs">
+        <form onSubmit={handleSaveLimits} noValidate className="grid grid-cols-1 gap-2.5 text-xs">
+          <p id="wallet-limits-hint" className="text-text-secondary">Nhập số nguyên VND. Hạn mức 1 chạm không vượt hạn mức ngày.</p>
           <label className="flex flex-col gap-1">
             <span className="text-text-secondary">Hạn mức trừ 1 chạm không cần PIN (VND)</span>
             <input
               type="number"
-              min={0}
-              step={10000}
+              min={LIMIT_BOUNDS.oneTapLimit.min}
+              max={LIMIT_BOUNDS.oneTapLimit.max}
+              step={1}
+              required
+              inputMode="numeric"
+              aria-invalid={invalidLimitField === "oneTapLimit"}
+              aria-describedby={invalidLimitField === "oneTapLimit" ? "wallet-limits-hint wallet-limits-error" : "wallet-limits-hint"}
               value={oneTapLimit}
               onChange={(e) => setOneTapLimit(e.target.value)}
               className="min-h-[40px] rounded-lg border border-border-strong bg-surface px-3 text-sm font-mono"
@@ -241,8 +271,13 @@ function GoWalletContent() {
             <span className="text-text-secondary">Hạn mức chi tiêu tối đa / ngày (VND)</span>
             <input
               type="number"
-              min={10000}
-              step={50000}
+              min={LIMIT_BOUNDS.dailyLimit.min}
+              max={LIMIT_BOUNDS.dailyLimit.max}
+              step={1}
+              required
+              inputMode="numeric"
+              aria-invalid={invalidLimitField === "dailyLimit"}
+              aria-describedby={invalidLimitField === "dailyLimit" ? "wallet-limits-hint wallet-limits-error" : "wallet-limits-hint"}
               value={dailyLimit}
               onChange={(e) => setDailyLimit(e.target.value)}
               className="min-h-[40px] rounded-lg border border-border-strong bg-surface px-3 text-sm font-mono"
@@ -252,16 +287,22 @@ function GoWalletContent() {
             <span className="text-text-secondary">Ngưỡng cảnh báo số dư thấp (VND)</span>
             <input
               type="number"
-              min={0}
-              step={10000}
+              min={LIMIT_BOUNDS.lowBalanceThreshold.min}
+              max={LIMIT_BOUNDS.lowBalanceThreshold.max}
+              step={1}
+              required
+              inputMode="numeric"
+              aria-invalid={invalidLimitField === "lowBalanceThreshold"}
+              aria-describedby={invalidLimitField === "lowBalanceThreshold" ? "wallet-limits-hint wallet-limits-error" : "wallet-limits-hint"}
               value={lowBalanceThreshold}
               onChange={(e) => setLowBalanceThreshold(e.target.value)}
               className="min-h-[40px] rounded-lg border border-border-strong bg-surface px-3 text-sm font-mono"
             />
           </label>
+          {!limitsValidation.valid ? <p id="wallet-limits-error" role="status" className="text-error">{limitsValidation.message}</p> : null}
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || !limitsValidation.valid}
             className="min-h-[44px] rounded-lg bg-primary-navy px-4 text-xs font-semibold text-white disabled:opacity-50"
           >
             Lưu hạn mức bảo vệ ví

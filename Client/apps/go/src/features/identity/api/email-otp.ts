@@ -59,3 +59,35 @@ export async function completeEmailOtp(input: { purpose: OtpPurpose; challengeId
   return res.ok && res.status === 200 && typeof res.data?.accessToken === "string" && Boolean(res.data.accessToken)
     ? { ok: true, message: "Đăng nhập thành công." } : { ok: false, message: failure(res.status) };
 }
+
+
+// These are deliberately separate from the optional legacy email-only endpoints.
+// A generic 202 means request accepted, never that a password/account was valid
+// or that an email was delivered.
+export async function requestPasswordEmailOtp(email: string, password: string) {
+  const res = await smartParkFetch<OtpChallenge>(`${BASE}/password/request`, {
+    method: "POST", body: { email, password },
+  });
+  const d = res.data;
+  return res.ok && res.status === 202 && isOtpChallenge(d) &&
+    d.expiresInSeconds === 300 && d.retryAfterSeconds === 60
+      ? { ok: true as const, challenge: d }
+      : { ok: false as const, message: failure(res.status) };
+}
+
+export async function completePasswordEmailOtp(input: { challengeId: string; email: string; password: string; code: string }) {
+  const res = await smartParkFetch<AuthLoginResponse>(`${BASE}/password/login`, {
+    method: "POST", body: { ...input, deviceLabel: "SmartPark Go Web" },
+  });
+  const d = res.data;
+  // Match the canonical Go owner receipt and the stricter single DRIVER grant.
+  // The access token is not persisted here: existing HttpOnly-cookie refresh
+  // adopts the session after navigation.
+  const valid = res.ok && res.status === 200 && d && typeof d.accessToken === "string" && d.accessToken.trim() &&
+    d.tokenType === "Bearer" && d.portal === "GO" && isUuid(d.userId) &&
+    typeof d.smartId === "string" && d.smartId.trim() && d.smartId === d.smartId.trim() && d.smartId !== "-" &&
+    Array.isArray(d.roles) && d.roles.length === 1 &&
+    d.roles[0]?.role === "DRIVER" && d.roles[0]?.lotId === null;
+  return valid ? { ok: true as const, message: "Đăng nhập thành công." }
+    : { ok: false as const, message: failure(res.status) };
+}
