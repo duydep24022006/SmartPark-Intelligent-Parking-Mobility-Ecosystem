@@ -2,6 +2,8 @@
 
 // SRS S12/S42: observed devices and open incident count from the existing monitoring API.
 import { useRef, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { AlertBanner, KpiCard, StatusBadge, formatShortVnTime } from "@smartpark/ui";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
@@ -27,7 +29,15 @@ function telemetry(mode?: string) {
 }
 
 export default function ControlMonitoringPage() {
-  const { role, backendConnected, liveMonitoring, monitoringState, monitoringScopeRevision, monitoringActionPending: busyId, refreshMonitoring, performDeviceActionLive } = useControlRole();
+  const params = useSearchParams();
+  const lotValues = params.getAll("lotId");
+  const attentionValues = params.getAll("attention");
+  // Route changes reset the local text/status filter; a refresh of the same route does not.
+  return <MonitoringWorkspace key={JSON.stringify([lotValues, attentionValues])} lotValues={lotValues} attentionValues={attentionValues} />;
+}
+
+function MonitoringWorkspace({lotValues, attentionValues}: {lotValues: string[]; attentionValues: string[]}) {
+  const { role, backendConnected, liveLots, lotListStatus, liveMonitoring, monitoringState, monitoringScopeRevision, monitoringActionPending: busyId, refreshMonitoring, performDeviceActionLive } = useControlRole();
   const scope = JSON.stringify([role, monitoringScopeRevision]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
@@ -40,15 +50,24 @@ export default function ControlMonitoringPage() {
   const ready = backendConnected && monitoringState === "ready" && liveMonitoring !== null;
   const monitoring = ready ? liveMonitoring : null;
   const devices = monitoring?.devices ?? [];
+  const hasLotScope = lotValues.length > 0;
+  const hasAttentionScope = attentionValues.length > 0;
+  const validLotId = lotValues.length === 1 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lotValues[0]!) ? lotValues[0]!.toLowerCase() : null;
+  const validScope = (!hasLotScope || validLotId !== null) && (!hasAttentionScope || attentionValues.length === 1 && attentionValues[0] === "1");
+  const confirmedLot = hasLotScope && validScope && backendConnected && lotListStatus === "ready"
+    ? liveLots.find(lot => lot.id.toLowerCase() === validLotId) : undefined;
+  const scopeAllowed = validScope && (!hasLotScope || confirmedLot !== undefined);
+  const scopedDevices = scopeAllowed ? devices.filter(d => (!hasLotScope || d.lotId.toLowerCase() === validLotId)
+    && (!hasAttentionScope || d.status !== "ACTIVE")) : [];
   const search = normalized(query.trim());
-  const visible = devices.filter(d => (filter === "ALL" || d.status === filter) &&
+  const visible = scopedDevices.filter(d => (filter === "ALL" || d.status === filter) &&
     (!search || normalized([d.name,d.lotName,d.gateCode,d.connectionType].join(" ")).includes(search)));
   const loading = monitoringState === "loading" || monitoringState === "idle";
   const liveOnly = devices.some(d => d.telemetryMode === "LIVE_HEARTBEAT" && d.latencyMs != null && d.latencyMs > 0) &&
     devices.every(d => d.latencyMs == null || d.latencyMs <= 0 || d.telemetryMode === "LIVE_HEARTBEAT");
 
   async function runAction(deviceId: string, action: "PING" | "RESTART" | "SET_MAINTENANCE") {
-    if (!ready || !canOperate || busyId !== null || pending.current || !devices.some(d => d.id === deviceId && statusLabels.has(d.status))) return;
+    if (!ready || !canOperate || busyId !== null || pending.current || !visible.some(d => d.id === deviceId && statusLabels.has(d.status))) return;
     pending.current = true;
     setNotice(null);
     try {
@@ -72,6 +91,7 @@ export default function ControlMonitoringPage() {
       {loading ? <p role="status" className="rounded-xl border border-border-default bg-surface p-4 text-sm">Đang tải dữ liệu giám sát.</p> :
         !ready ? <p role="alert" className="rounded-xl border border-error bg-surface p-4 text-sm text-error">Không thể xác nhận dữ liệu giám sát. Hãy làm mới; không sử dụng số liệu hoặc thiết bị cũ.</p> : null}
 
+      <p className="text-sm text-text-secondary">Các chỉ số dưới đây là toàn mạng, không giới hạn theo bộ lọc bãi xe.</p>
       <section aria-label="Chỉ số giám sát" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard label="Độ trễ theo số liệu đo"
           value={monitoring?.avgLatencySec != null ? `${monitoring.avgLatencySec.toFixed(2).replace(".", ",")}s` : unknown}
@@ -82,6 +102,7 @@ export default function ControlMonitoringPage() {
         <KpiCard label="Thiết bị cần chú ý" value={monitoring ? String(monitoring.warningDevices) : unknown}
           tone={!monitoring ? "default" : monitoring.warningDevices > 0 ? "warning" : "success"} />
         <KpiCard label="Sự cố kỹ thuật đang mở" value={monitoring ? String(monitoring.openIncidents) : unknown}
+          hint="Tổng toàn mạng; chưa có chi tiết từng sự cố."
           tone={!monitoring ? "default" : monitoring.openIncidents > 0 ? "warning" : "success"} />
       </section>
 
@@ -90,7 +111,17 @@ export default function ControlMonitoringPage() {
 
       <section className="min-w-0 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-section-title">Thiết bị đã xác nhận</h2>
-        {!ready ? <p className="mt-2 text-sm text-text-secondary">Chỉ hiển thị thiết bị và thao tác khi dữ liệu mới được xác nhận.</p> : <>
+        {hasLotScope || hasAttentionScope ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-default bg-surface-subtle p-3">
+            <p className="min-w-0 break-words text-sm font-semibold">
+              {!validScope ? "Liên kết giám sát không hợp lệ." : hasLotScope ? confirmedLot ? `Bãi đang xem: ${confirmedLot.name}` : "Chưa xác nhận bãi xe được yêu cầu." : "Toàn mạng"}
+              {validScope && hasAttentionScope ? " • Chỉ thiết bị cần chú ý" : ""}
+            </p>
+            <Link href="/monitoring" className="inline-flex min-h-[44px] items-center text-sm font-semibold text-primary-navy underline">Bỏ bộ lọc từ liên kết</Link>
+          </div>
+        ) : null}
+        {!scopeAllowed ? <p role="status" className="mt-2 text-sm text-text-secondary">Không hiển thị thiết bị ngoài phạm vi liên kết đã xác nhận. Kiểm tra hoặc bỏ bộ lọc từ liên kết.</p>
+        : !ready ? <p className="mt-2 text-sm text-text-secondary">Chỉ hiển thị thiết bị và thao tác khi dữ liệu mới được xác nhận.</p> : <>
           <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)]">
             <label className="flex min-w-0 flex-col gap-1 text-sm font-semibold">Tìm thiết bị
               <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Tên, bãi, cổng, kết nối..."
@@ -103,9 +134,9 @@ export default function ControlMonitoringPage() {
               </select>
             </label>
           </div>
-          <p role="status" className="mt-3 text-sm text-text-secondary">Hiển thị {visible.length} / {devices.length} thiết bị đã tải.</p>
+          <p role="status" className="mt-3 text-sm text-text-secondary">Hiển thị {visible.length} / {scopedDevices.length} thiết bị đã tải.</p>
           {!canOperate ? <p className="mt-2 text-sm text-text-secondary">Bạn có quyền xem; thao tác kỹ thuật dành cho quản trị và hỗ trợ.</p> : null}
-          {devices.length === 0 ? <p role="status" className="mt-3 text-sm">Chưa có thiết bị trong dữ liệu đã xác nhận.</p>
+          {scopedDevices.length === 0 ? <p role="status" className="mt-3 text-sm">{hasLotScope || hasAttentionScope ? "Không có thiết bị trong phạm vi liên kết đã xác nhận." : "Chưa có thiết bị trong dữ liệu đã xác nhận."}</p>
             : visible.length === 0 ? <p role="status" className="mt-3 text-sm">Không có thiết bị phù hợp bộ lọc.</p>
             : <ul className="mt-4 grid min-w-0 gap-3 lg:grid-cols-2 2xl:grid-cols-3">
               {visible.map(d => <li key={d.id} className="min-w-0 rounded-lg border border-border-default p-3">

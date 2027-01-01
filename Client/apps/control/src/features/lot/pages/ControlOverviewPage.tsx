@@ -23,11 +23,12 @@ const unknown = "Chưa có dữ liệu";
 const openStatuses = new Set(["ACTIVE", "AWAITING_PAYMENT", "PAID", "EXCEPTION"]);
 
 export default function ControlDashboardPage() {
-  const { role, backendConnected, liveLots, lotListStatus, liveSessions, livePartners, liveKycVehicles, overviewReadStates, refreshControlData } = useControlRole();
+  const { role, backendConnected, liveLots, lotListStatus, liveSessions, livePartners, liveKycVehicles, overviewReadStates, liveMonitoring, monitoringState, refreshControlData } = useControlRole();
   const [lotFilter, setLotFilter] = useState<LotFilter>("all");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
 
+  const monitoring = backendConnected && monitoringState === "ready" ? liveMonitoring : null;
   const lotsConfirmed = backendConnected && isOverviewConfirmed(lotListStatus);
   const sessionsConfirmed = backendConnected && isOverviewConfirmed(overviewReadStates.sessions);
   const partnersConfirmed = backendConnected && isOverviewConfirmed(overviewReadStates.partners);
@@ -84,7 +85,7 @@ export default function ControlDashboardPage() {
   return (
     <ControlShell
       title="Tổng quan điều hành toàn mạng lưới"
-      subtitle="Xem sức chứa, phiên gửi và hồ sơ cần xử lý từ dữ liệu đã tải."
+      subtitle="Xem sức chứa, phiên gửi, hồ sơ và giám sát kỹ thuật từ dữ liệu đã tải."
       actions={
         <button
           type="button"
@@ -127,6 +128,25 @@ export default function ControlDashboardPage() {
           value={partnersConfirmed && vehiclesConfirmed ? number(pendingPartners + pendingVehicles) : unknown}
           hint={`Đối tác: ${partnersConfirmed ? number(pendingPartners) : sourceText(overviewReadStates.partners)} • Phương tiện: ${vehiclesConfirmed ? number(pendingVehicles) : sourceText(overviewReadStates.kyc)}. Trong danh sách tải về (tối đa 50 mỗi loại).`}
         />
+      </section>
+
+      <section aria-label="Giám sát kỹ thuật toàn mạng" className="space-y-3 rounded-lg border border-border-default bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-title text-section-title text-text-main">Giám sát kỹ thuật toàn mạng</h2>
+            <p className="text-sm text-text-secondary">Theo dữ liệu giám sát đã tải, không phải xác nhận hoạt động vật lý trực tiếp.</p>
+          </div>
+          <Link href="/monitoring" className="inline-flex min-h-[44px] items-center rounded-md border border-border-strong px-4 py-2 text-sm font-semibold text-primary-navy hover:bg-surface-subtle">Xem giám sát kỹ thuật</Link>
+        </div>
+        {!monitoring ? <p role="status" className="text-sm text-text-secondary">{monitoringState === "idle" || monitoringState === "loading" ? "Đang tải dữ liệu giám sát." : "Không thể xác nhận dữ liệu giám sát."}</p> : null}
+        <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+          <KpiCard label="Thiết bị hoạt động / Tổng" value={monitoring ? `${number(monitoring.onlineDevices)} / ${number(monitoring.totalDevices)}` : unknown} />
+          <div className="min-w-0 space-y-2">
+            <KpiCard label="Thiết bị cần chú ý" value={monitoring ? number(monitoring.warningDevices) : unknown} hint="Suy giảm, ngoại tuyến hoặc bảo trì." />
+            {monitoring && monitoring.warningDevices > 0 ? <Link href="/monitoring?attention=1" className="inline-flex min-h-[44px] items-center text-sm font-semibold text-primary-navy underline">Xem thiết bị cần chú ý</Link> : null}
+          </div>
+          <KpiCard label="Sự cố kỹ thuật đang mở" value={monitoring ? number(monitoring.openIncidents) : unknown} hint="Tổng toàn mạng; chưa có chi tiết từng sự cố." />
+        </div>
       </section>
 
       <section aria-label="Việc cần xử lý" className="flex flex-wrap gap-2">
@@ -174,6 +194,7 @@ export default function ControlDashboardPage() {
                       <div key={label} className="rounded-md bg-surface-subtle p-2"><dt className="text-xs text-text-secondary">{label}</dt><dd className="font-mono font-semibold">{value}</dd></div>
                     ))}
                   </dl>
+                  <Link href={`/monitoring?lotId=${encodeURIComponent(lot.id)}`} aria-label={`Giám sát thiết bị của ${lot.name}`} className="inline-flex min-h-[44px] items-center text-sm font-semibold text-primary-navy underline">Giám sát thiết bị</Link>
                 </li>
               ))}
             </ul>
@@ -181,7 +202,7 @@ export default function ControlDashboardPage() {
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-border-default bg-surface-subtle text-xs font-semibold text-on-surface-subtle">
-                    {["Bãi xe / Mô hình", "Tổng sức chứa", "Đang đỗ", "Giữ chỗ", "Còn trống", "Trạng thái"].map((column) => (
+                    {["Bãi xe / Mô hình", "Tổng sức chứa", "Đang đỗ", "Giữ chỗ", "Còn trống", "Trạng thái", "Thiết bị"].map((column) => (
                       <th key={column} scope="col" className="px-4 py-3">{column}</th>
                     ))}
                   </tr>
@@ -192,6 +213,7 @@ export default function ControlDashboardPage() {
                       <td className="px-4 py-3"><div className="font-semibold">{lot.name}</div><div className="text-xs text-text-secondary">{lot.sub}</div></td>
                       {[lot.capacity, lot.present, lot.held, lot.available].map((value, index) => <td key={index} className="px-4 py-3 font-mono tabular-nums">{value}</td>)}
                       <td className="px-4 py-3"><StatusBadge tone={lot.status === "ACTIVE" ? "success" : "neutral"}>{lot.statusLabel}</StatusBadge></td>
+                      <td className="px-4 py-3"><Link href={`/monitoring?lotId=${encodeURIComponent(lot.id)}`} aria-label={`Giám sát thiết bị của ${lot.name}`} className="inline-flex min-h-[44px] items-center text-sm font-semibold text-primary-navy underline">Giám sát thiết bị</Link></td>
                     </tr>
                   ))}
                 </tbody>

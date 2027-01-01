@@ -145,6 +145,7 @@ export function ControlShell({
   const openDisputes = confirmed(overviewReadStates.disputes) ? liveDisputes.filter(d => d.status === "OPEN" || d.status === "IN_PROGRESS").length : null;
   const monitoringConfirmed = backendConnected && monitoringState === "ready" && liveMonitoring !== null;
   const warnDevices = monitoringConfirmed ? liveMonitoring.warningDevices : null;
+  const openIncidents = monitoringConfirmed ? liveMonitoring.openIncidents : null;
   const alertSources = [
     { label: "Đối tác", status: overviewReadStates.partners, confirmed: pendingPartners !== null },
     { label: "KYC phương tiện", status: overviewReadStates.kyc, confirmed: pendingKyc !== null },
@@ -168,7 +169,10 @@ export function ControlShell({
       ? { key: "disputes", href: "/support", title: `${openDisputes} phiếu tranh chấp / CSKH`, desc: "đang mở chờ xử lý." }
       : null,
     warnDevices !== null && warnDevices > 0
-      ? { key: "devices", href: "/monitoring", title: `${warnDevices} thiết bị cổng cảnh báo`, desc: "độ trễ vượt ngưỡng hoặc đang bảo trì." }
+      ? { key: "devices", href: "/monitoring?attention=1", title: `${warnDevices} thiết bị cần chú ý`, desc: "đang suy giảm, ngoại tuyến hoặc bảo trì." }
+      : null,
+    openIncidents !== null && openIncidents > 0
+      ? { key: "incidents", href: "/monitoring", title: `${openIncidents} sự cố kỹ thuật đang mở`, desc: "tổng toàn mạng; chưa có chi tiết từng sự cố." }
       : null,
   ].filter((x): x is { key: string; href: string; title: string; desc: string } => x !== null);
 
