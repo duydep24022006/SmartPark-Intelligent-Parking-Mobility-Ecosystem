@@ -53,17 +53,17 @@ public class PartnerActivityReportService {
         for (VehicleType type: VehicleType.values()) byType.put(type.name(), new long[2]);
         // Count independently by actual recorded entry and completed exit timestamps.
         db.query("""
-                SELECT day,vehicle_type,sum(entries) entries,sum(exits) exits FROM (
-                  SELECT (entry_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date day,vehicle_type,count(*) entries,0::bigint exits
+                SELECT activity_date,vehicle_type,sum(entries) entries,sum(exits) exits FROM (
+                  SELECT (entry_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS activity_date,vehicle_type,count(*) entries,0::bigint exits
                   FROM parking_sessions WHERE lot_id=? AND status<>'CANCELLED' AND entry_at>=? AND entry_at<?
-                  GROUP BY day,vehicle_type
+                  GROUP BY activity_date,vehicle_type
                   UNION ALL
-                  SELECT (exit_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date day,vehicle_type,0::bigint entries,count(*) exits
+                  SELECT (exit_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS activity_date,vehicle_type,0::bigint entries,count(*) exits
                   FROM parking_sessions WHERE lot_id=? AND status='COMPLETED' AND exit_at>=entry_at AND exit_at>=? AND exit_at<?
-                  GROUP BY day,vehicle_type
-                ) events GROUP BY day,vehicle_type
+                  GROUP BY activity_date,vehicle_type
+                ) events GROUP BY activity_date,vehicle_type
                 """, rs -> {
-            var day=counts.get(rs.getObject("day",LocalDate.class));
+            var day=counts.get(rs.getObject("activity_date",LocalDate.class));
             var type=byType.get(rs.getString("vehicle_type"));
             long entries=rs.getLong("entries"), exits=rs.getLong("exits");
             day[0]=Math.addExact(day[0],entries); day[1]=Math.addExact(day[1],exits);
