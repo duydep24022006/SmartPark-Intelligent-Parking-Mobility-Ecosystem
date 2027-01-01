@@ -165,6 +165,10 @@ export default function PartnerOperationsPage() {
             <WifiOff className="h-4 w-4" aria-hidden="true" />
             <span>{offlineMode ? "Tắt chế độ Ngoại tuyến" : "Giả lập mất mạng"}</span>
           </button>
+          <Link href="/operations/handover"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-border-strong bg-surface px-3.5 text-label-sm text-text-main">
+            <span>Bàn giao ca</span>
+          </Link>
           <Link
             href="/gate/simulator"
             className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-primary-navy px-4 text-label-sm text-white"

@@ -123,6 +123,27 @@ public class GateEvidenceRepository {
                 + EXPIRY + ">? ORDER BY e.direction", MAPPER, lot, session, Timestamp.from(now));
     }
 
+    /** Recorded metadata only, for physically present sessions. No storage read. */
+    public record EntryCoverage(long retainedReady,long reserved,long unavailable,long noAssociation) {}
+
+    public EntryCoverage entryCoverage(UUID lot,Instant now) {
+        return jdbc.queryForObject("""
+                SELECT count(*) FILTER(WHERE e.state='READY' AND i.deleted_at IS NULL AND
+                """+EXPIRY+"""
+                > ?) AS ready,
+                    count(*) FILTER(WHERE e.state='RESERVED' AND i.deleted_at IS NULL AND
+                """+EXPIRY+"""
+                > ?) AS reserved,
+                    count(*) FILTER(WHERE e.image_id IS NOT NULL) AS associated,
+                    count(*) FILTER(WHERE e.image_id IS NULL) AS none
+                FROM parking_sessions s LEFT JOIN gate_evidence e ON e.session_id=s.id AND e.lot_id=s.lot_id AND e.direction='ENTRY'
+                LEFT JOIN images i ON i.id=e.image_id
+                WHERE s.lot_id=? AND s.status IN ('ACTIVE','AWAITING_PAYMENT','PAID','EXCEPTION')
+                """,(rs,n)->new EntryCoverage(rs.getLong("ready"),rs.getLong("reserved"),
+                    rs.getLong("associated")-rs.getLong("ready")-rs.getLong("reserved"),rs.getLong("none")),
+                Timestamp.from(now),Timestamp.from(now),lot);
+    }
+
     public void reserve(UUID image, UUID lot, UUID session, UUID actor, String direction, UUID gate,
                         UUID request, String key, byte[] bytes, String sha, Instant now, Instant expires) {
         jdbc.update("""
