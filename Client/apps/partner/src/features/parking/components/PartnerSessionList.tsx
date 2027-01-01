@@ -113,12 +113,12 @@ export function PartnerSessionList({ sessions, selectedSessionId, loadStatus, co
       </div> : visible.length === 0 ? <p className="p-6 text-center text-sm text-text-secondary">{sessions.length ? sessions.length >= 80 ? "Không tìm thấy phiên phù hợp trong dữ liệu đã tải." : "Không tìm thấy phiên phù hợp." : "Chưa có phiên xe tại bãi."}</p> : <>
         <table className="hidden w-full table-fixed border-collapse text-left text-sm min-[1280px]:table">
           <thead className="border-b border-border-default bg-surface-subtle text-xs font-semibold text-on-surface-subtle"><tr>
-            <th scope="col" className="w-[18%] px-3 py-2">Biển số / Phiên</th>
-            <th scope="col" className="w-[21%] px-3 py-2">Khách hàng</th>
-            <th scope="col" className="w-[14%] px-3 py-2">Giờ vào</th>
-            <th scope="col" className="w-[12%] px-3 py-2 text-right">Phí gửi xe</th>
+            <th scope="col" className="w-[21%] px-3 py-2">Biển số / Phiên</th>
+            <th scope="col" className="w-[17%] px-3 py-2">Khách hàng</th>
+            <th scope="col" className="w-[12%] px-3 py-2">Giờ vào</th>
+            <th scope="col" className="w-[11%] px-3 py-2 text-right">Phí gửi xe</th>
             <th scope="col" className="w-[17%] px-3 py-2">Trạng thái</th>
-            <th scope="col" className="w-[18%] px-3 py-2 text-right">Thao tác</th>
+            <th scope="col" className="w-[22%] px-3 py-2 text-right">Thao tác</th>
           </tr></thead>
           <tbody className="divide-y divide-border-default">{visible.map(s => <tr data-session-row key={s.id} className={`hover:bg-surface-bg ${selectedSessionId === s.id ? "bg-primary-tint/30" : ""}`}>
             <td className="px-3 py-2 align-middle"><Plate s={s} /></td>

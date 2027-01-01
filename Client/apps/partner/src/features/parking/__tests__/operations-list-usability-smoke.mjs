@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+const {chromium}=createRequire(import.meta.url)('playwright');
+const base=process.env.PARTNER_OPS_LIST_ORIGIN||'http://127.0.0.1:3571';
+if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(base))throw Error('Synthetic loopback only');
+const evidenceDir=process.env.LAYOUT_EVIDENCE_DIR||join(tmpdir(),'smartpark-operations-list-usability');
+mkdirSync(evidenceDir,{recursive:true});
+const A='11000000-0000-4000-8000-000000000001', B='11000000-0000-4000-8000-000000000002',actor='22000000-0000-4000-8000-000000000001';
+const id=n=>'33000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const statuses=['PAID','ACTIVE','AWAITING_PAYMENT','EXCEPTION','COMPLETED','CANCELLED'];
+const rows=Array.from({length:80},(_,i)=>({id:id(i+1),lotId:A,plate:i===0?'29A-123.45':i===1?'DEMO-LONG-PLATE-1234':`30K-${10000+i}`,customerName:i===0?'Nguyễn Văn An':i===1?'Trần Thị Khách Hàng Có Tên Dài':`Khách thử ${i+1}`,smartId:`SP-DEMO-${i}`,entryAt:'2026-12-31T03:00:00Z',totalFee:i===3?0:25000,status:statuses[i%statuses.length],pricingStatus:'LEGACY',ticketQrCode:'SYNTH-'+i,theftLocked:i===3,requiresSmartPassQr:i===0,exitQrVerified:i===0,parkingNote:null}));
+const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{channel:'chrome'})});
+const summary=[];
+try{
+ for(const width of (process.env.LAYOUT_WIDTHS||"360,390,768,1024,1280,1440").split(",").map(Number)){
+  const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage(),writes=[],errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:()=>{window.__unexpectedCamera=true;return Promise.reject(Error('synthetic no camera'))}}));
+  await ctx.route('**/*',async route=>{const req=route.request(),u=new URL(req.url()),p=u.pathname;if(u.origin!==base)return route.abort();if(!p.startsWith('/api/backend/'))return route.continue();if(p.includes('/auth/'))return route.fulfill({json:{accessToken:'synthetic',userId:actor,fullName:'Synthetic staff',smartId:'SYNTH',roles:[{role:'OWNER',lotId:A},{role:'OWNER',lotId:B}]}});if(req.method()!=='GET'){writes.push(req.method()+' '+p);return route.abort();}let json=[];if(p.endsWith('/lots'))json=[{id:A,name:'Bãi thử nghiệm A',address:'Synthetic',capacity:120,present:54,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'},{id:B,name:'Bãi thử nghiệm B',address:'Synthetic',capacity:50,present:0,held:0,operatingMode:'MANUAL',lotType:'PUBLIC'}];else if(p.endsWith('/sessions'))json=p.includes(B)?[]:rows;else if(p.endsWith('/workspace'))json={lotId:p.includes(B)?B:A,operatingMode:'MANUAL',configVersion:0,actorRoles:['OWNER'],enabledCapabilities:['MANUAL_ENTRY'],allowedActions:['GATE_MANUAL_ENTRY','GATE_MANUAL_EXIT']};else if(p.endsWith('/finance')||p.endsWith('/devices'))json={};return route.fulfill({json});});
+  await page.goto(base+'/operations',{waitUntil:'domcontentloaded'});const list=page.locator('[data-session-list]');await list.getByText('29A-123.45',{exact:true}).filter({visible:true}).waitFor({timeout:25000});
+  const visible=page.locator('[data-session-row]:visible');assert.equal(await visible.count(),80);const details=await page.evaluate(()=>{
+   const main=document.querySelector('main'),section=document.querySelector('[data-session-list]');const rs=[...section.querySelectorAll('[data-session-row]')].filter(e=>e.getBoundingClientRect().width>0);const box=e=>e.getBoundingClientRect();let overlaps=[],plateWrap=[];
+   for(const [i,r] of rs.entries()) {const plate=r.querySelector('span.font-mono');const status=[...r.querySelectorAll('span')].find(e=>e.className.includes('rounded-full')&&e.textContent.includes('Đã thanh toán'))||[...r.querySelectorAll('span')].find(e=>e.textContent==='Chờ thanh toán');const cols=r.tagName==='TR'?[...r.querySelectorAll('td')]:[];if(plate){const range=document.createRange();range.selectNodeContents(plate);const rects=[...range.getClientRects()];if(rects.length>1)plateWrap.push({i,text:plate.textContent,lines:rects.length});}if(status&&cols.length){let b=box(status),c=box(cols[4]);if(b.right>c.right+.5||b.left<c.left-.5)overlaps.push({i,kind:'status-cell',right:b.right-c.right,left:c.left-b.left});}if(r.scrollWidth>r.clientWidth+1)overlaps.push({i,kind:'row-scroll',delta:r.scrollWidth-r.clientWidth});}
+   const actions=[...rs[0].querySelectorAll("button")].map(b=>box(b)); const actionVerticalSpread=Math.round(Math.max(...actions.map(b=>b.top))-Math.min(...actions.map(b=>b.top)));
+   return{actionVerticalSpread,listWidth:Math.round(box(section).width),mainWidth:Math.round(box(main).width),mainInnerWidth:main.clientWidth,visible:rs.filter(r=>box(r).top>=0&&box(r).bottom<=Math.min(innerHeight,box(main).bottom)).length,total:rs.length,docOverflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,mainOverflow:main.scrollWidth-main.clientWidth,plateWrap,overlaps,layout:rs[0]?.tagName};});
+  console.log('OBS',width,JSON.stringify(details));summary.push({width,...details});
+  const search=page.getByRole('searchbox');await search.fill('29a12345');assert.equal(await visible.count(),1);await search.fill('nguyen van an');assert.equal(await visible.count(),1);await search.fill('');await page.getByRole('button',{name:/Đã thu phí/}).click();assert.equal(await visible.count(),rows.filter(r=>r.status==='PAID').length);await page.getByRole('button',{name:/Tất cả/}).click();assert.equal(await visible.count(),80);await page.getByText(/Đã tải tối đa 80 phiên gần đây/).waitFor();await search.fill('NO-MATCH');await page.getByText(/Không tìm thấy phiên phù hợp trong dữ liệu đã tải/).waitFor();await search.fill('');
+  await page.screenshot({path:join(evidenceDir,`partner-ops-list-${width}.png`)});assert(details.listWidth/details.mainWidth>0.82);assert.equal(details.docOverflow,0);assert.equal(details.mainOverflow,0);assert.deepEqual(details.overlaps,[]);if(width>=1280){assert.equal(details.actionVerticalSpread,0,'desktop action buttons must share one row');assert.deepEqual(details.plateWrap,[],'supported 20-character plate must remain one line');assert(details.visible>=6,'desktop list should show at least six complete rows at 900px height');}assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.equal(await page.evaluate(()=>Boolean(window.__unexpectedCamera)),false);await ctx.close();
+ }
+}finally{await browser.close()};console.log(JSON.stringify({groups:summary.length,summary}));
