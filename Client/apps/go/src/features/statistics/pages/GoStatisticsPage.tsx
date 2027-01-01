@@ -46,7 +46,7 @@ export default function GoStatisticsPage() {
           {periods.map(([id,label])=><option key={id} value={id}>{label}</option>)}
         </select>
       </label>
-      <p className="text-xs text-text-secondary">Tính từ đầu ngày theo giờ Việt Nam đến thời điểm máy chủ kiểm tra. Không dựa trên danh sách rút gọn ở trang chủ.</p>
+      <p className="text-xs text-text-secondary">Khoảng thời gian tính theo giờ Việt Nam; mốc thời gian cụ thể hiển thị sau khi tải. Không dựa trên danh sách rút gọn ở trang chủ.</p>
       <button type="button" disabled={!available || current?.state==="loading"} onClick={load}
         className="min-h-11 rounded-lg bg-action-blue px-3 font-semibold text-on-action-blue disabled:opacity-50">
         {current?.state==="loading"?"Đang tải thống kê…":current?.state==="error"?"Thử lại":"Xem thống kê"}
@@ -71,9 +71,9 @@ export default function GoStatisticsPage() {
         <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Stat label="Chờ xác nhận" value={report.reservations.pending}/><Stat label="Đã xác nhận" value={report.reservations.confirmed}/>
           <Stat label="Đã check-in" value={report.reservations.checkedIn}/><Stat label="Đã hủy" value={report.reservations.cancelled}/>
-          <Stat label="Hết hạn ghi nhận" value={report.reservations.expired}/><Stat label="Không đến" value={report.reservations.noShow}/>
+          <Stat label="Hết hạn giữ chỗ" value={report.reservations.expired}/><Stat label="Không đến" value={report.reservations.noShow}/>
         </dl>
-        <p className="text-xs text-text-secondary">Trạng thái được ghi nhận tại thời điểm kiểm tra, không xác nhận suất vẫn còn hiệu lực.</p>
+        <p className="text-xs text-text-secondary">Đặt chỗ đã xác nhận nhưng chưa check-in được tính là hết hạn khi đến hạn giữ chỗ. Số liệu tại thời điểm máy chủ kiểm tra, không xác nhận suất vẫn còn hiệu lực.</p>
       </section>
       <section className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface p-4">
         <h2 className="font-title text-card-title">Biến động tài khoản ví</h2>

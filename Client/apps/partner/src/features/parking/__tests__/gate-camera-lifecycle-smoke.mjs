@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const {chromium}=createRequire(import.meta.url)("playwright");
-const origin="http://127.0.0.1:3401",lot="11000000-0000-4000-8000-000000000001";
+const origin="http://127.0.0.1:3401",lot="11000000-0000-4000-8000-000000000001",session="33000000-0000-4000-8000-000000000001";
 const browser=await chromium.launch({channel:"chrome"});
 try{
  const page=await browser.newPage({viewport:{width:390,height:844}});page.setDefaultTimeout(10000);const errors=[];page.on("pageerror",e=>errors.push(e.message));
@@ -10,10 +10,10 @@ try{
   const p={calls:[],stops:[]};window.__cameraProof=p;
   Object.defineProperty(navigator.mediaDevices,"getUserMedia",{configurable:true,value:()=>new Promise((resolve,reject)=>{const id=p.calls.length;p.calls.push({resolve:()=>{const stream=new MediaStream();Object.defineProperty(stream,"getTracks",{value:()=>[{stop:()=>p.stops.push(id)}]});resolve(stream);},reject:()=>reject(new DOMException("synthetic denied","NotAllowedError"))});})});
  });
- await page.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(!u.pathname.startsWith("/api/backend/"))return r.continue();let json=[];if(u.pathname.includes("/auth/"))json={accessToken:"synthetic",userId:"22000000-0000-4000-8000-000000000001",fullName:"Synthetic",roles:[{role:"GUARD",lotId:lot}]};else if(u.pathname.endsWith("/lots"))json=[{id:lot,name:"Bãi thử",address:"Synthetic",capacity:50,present:0,held:0,operatingMode:"MANUAL",lotType:"PUBLIC"}];else if(u.pathname.endsWith("/workspace"))json={lotId:lot,operatingMode:"AUTOMATED",configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};return r.fulfill({json});});
+ await page.route("**/*",r=>{const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();if(!u.pathname.startsWith("/api/backend/"))return r.continue();let json=[];if(u.pathname.includes("/auth/"))json={accessToken:"synthetic",userId:"22000000-0000-4000-8000-000000000001",fullName:"Synthetic",roles:[{role:"GUARD",lotId:lot}]};else if(u.pathname.endsWith("/lots"))json=[{id:lot,name:"Bãi thử",address:"Synthetic",capacity:50,present:0,held:0,operatingMode:"MANUAL",lotType:"PUBLIC"}];else if(u.pathname.endsWith("/workspace"))json={lotId:lot,operatingMode:"AUTOMATED",configVersion:1,actorRoles:["GUARD"],enabledCapabilities:["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE","ALPR","AUTO_BARRIER"],allowedActions:["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT","GATE_QR_SCAN"]};else if(u.pathname.endsWith("/sessions"))json=[{id:session,lotId:lot,plate:"SYNTH-EXIT",vehicleType:"CAR",customerName:"Synthetic",smartId:"SYNTHETIC",entryAt:"2027-01-01T10:00:00Z",totalFee:1234,pricingStatus:"LEGACY",status:"ACTIVE",ticketQrCode:"SYNTHETIC-TICKET",theftLocked:false,requiresSmartPassQr:true,exitQrVerified:false}];return r.fulfill({json});});
  await page.goto(origin+"/gate/simulator");await page.getByText("Bãi thử",{exact:false}).first().waitFor();
  const open=()=>page.getByRole("button",{name:"Mở Camera quét QR / Đọc biển số"});
- await open().click();await page.waitForFunction(()=>window.__cameraProof.calls.length===1);await page.getByRole("button",{name:/Làn Ra/}).click();await open().waitFor();await page.evaluate(()=>window.__cameraProof.calls[0].resolve());
+ await open().click();await page.waitForFunction(()=>window.__cameraProof.calls.length===1);await page.getByRole("button",{name:/Làn Ra/}).click();await page.locator('[data-gate-lane="EXIT"]').getByLabel(/Phiên xe đang trong bãi/).selectOption(session);await open().waitFor();await page.evaluate(()=>window.__cameraProof.calls[0].resolve());
  // Microtask resolution and rendering settle, no real hardware or stream data.
  try{await page.waitForFunction(()=>window.__cameraProof.stops.includes(0),{},{timeout:3000});}catch{const stopped=await page.evaluate(()=>window.__cameraProof.stops);throw Error(`Late getUserMedia after scope unmount was not stopped: ${JSON.stringify(stopped)}`);}
  assert.equal(await page.locator("video").count(),0);console.log("Late camera permission resolution after scanner scope unmount stops track PASS");

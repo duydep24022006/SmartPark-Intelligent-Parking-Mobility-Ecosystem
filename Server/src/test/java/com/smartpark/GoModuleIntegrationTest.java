@@ -414,15 +414,25 @@ class GoModuleIntegrationTest {
         for (int seconds : new int[]{-1, 0, 1}) {
             org.mockito.Mockito.doReturn(deadline.plusSeconds(seconds)).when(clock).instant();
             if (seconds == 0) {
-                // A mutation response must leave unrelated expired rows for dashboard access.
+                // A mutation response sees effective expiration without changing either stored row.
+                String before = jdbcTemplate.queryForObject("""
+                        SELECT r.xmin::text || ':' || h.xmin::text
+                        FROM reservations r JOIN capacity_holds h ON h.reservation_id = r.id
+                        WHERE r.id = ? AND r.status = 'CONFIRMED' AND h.status = 'HELD'
+                        """, String.class, id);
                 mockMvc.perform(patch("/api/v1/me/wallet/auto-pay")
                                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content(objectMapper.writeValueAsString(Map.of("enabled", true))))
                         .andExpect(status().isOk())
-                        .andExpect(jsonPath("$.reservations[0].status").value("CONFIRMED"));
+                        .andExpect(jsonPath("$.reservations[0].status").value("EXPIRED"));
                 assertThat(jdbcTemplate.queryForObject("SELECT status FROM capacity_holds WHERE reservation_id = ?",
                         String.class, id)).isEqualTo("HELD");
+                assertThat(jdbcTemplate.queryForObject("""
+                        SELECT r.xmin::text || ':' || h.xmin::text
+                        FROM reservations r JOIN capacity_holds h ON h.reservation_id = r.id
+                        WHERE r.id = ? AND r.status = 'CONFIRMED' AND h.status = 'HELD'
+                        """, String.class, id)).isEqualTo(before);
             }
             checkCapacity(seconds < 0 ? 1 : 0, seconds < 0 ? 0 : 1);
             mockMvc.perform(get("/api/v1/me/dashboard").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))

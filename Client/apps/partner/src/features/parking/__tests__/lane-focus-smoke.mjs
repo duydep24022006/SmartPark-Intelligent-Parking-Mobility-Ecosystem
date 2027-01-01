@@ -58,7 +58,8 @@ try {
       const switchedVisible = (await exit.innerText()).includes('Đang chọn • Camera nếu mở') && (await entry.innerText()).includes('Làn còn lại');
       check(width,'visual status follows focus',switchedVisible,switchedVisible);
       check(width,'actual focused lane panels',await exitPanel.isVisible()&&(await entryPanel.isVisible())===(width>=1024),width>=1024);
-      check(width,'one mounted camera in exit',await page.locator('[data-camera-owner="EXIT"]').count()===1&&await page.locator('input[type=file]').count()===1,true);
+      // This fixture has no eligible exit session; focus still belongs to EXIT without offering a useless media action.
+      check(width,'exit focus waits for confirmed session before mounting camera',await page.locator('[data-camera-owner="EXIT"]').count()===1&&await page.locator('input[type=file]').count()===0&&await exitPanel.getByText(/Chọn phiên xe đã được xác nhận để bật camera làn ra/).isVisible(),true);
 
       await entry.click();
       check(width,'pointer focus state changes',await entry.getAttribute('aria-pressed')==='true'&&await exit.getAttribute('aria-pressed')==='false',[await entry.getAttribute('aria-pressed'),await exit.getAttribute('aria-pressed')]);

@@ -120,14 +120,44 @@ class GoStatisticsIntegrationTest {
         read(user,"90D").andExpect(jsonPath("$.recordedEntries").value(27));
         read(other,"7D").andExpect(jsonPath("$.recordedEntries").value(1));
     }
-    @Test void bookingsByCreatedDateAndRecordedStatusNeverMutates()throws Exception{
+    @Test void bookingsByCreatedDateAndEffectiveStatusNeverMutates()throws Exception{
         for(String state:List.of("PENDING","CONFIRMED","CHECKED_IN","CANCELLED","EXPIRED","NO_SHOW"))booking(user,state,START);
         booking(user,"CONFIRMED",START.minusSeconds(1));booking(user,"CONFIRMED",NOW);booking(other,"CONFIRMED",START);
         read(user,"7D").andExpect(content().json("""
-                {"reservations":{"pending":1,"confirmed":1,"checkedIn":1,"cancelled":1,"expired":1,"noShow":1}}
+                {"reservations":{"pending":1,"confirmed":0,"checkedIn":1,"cancelled":1,"expired":2,"noShow":1}}
                 """));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM reservations WHERE user_id=? AND status='CONFIRMED'",Integer.class,user)).isEqualTo(3);
     }
+    @Test void overdueConfirmedIsExpiredAtExactDeadlineWithoutWritingOrCrossingUserScope()throws Exception{
+        // Stored status remains CONFIRMED before customer accesses the dashboard.
+        // Deliberately use PostgreSQL's microsecond precision at the exact cutoff.
+        for (long micros : new long[]{-1, 0, 1}) {
+            Instant deadline=NOW.plus(micros,java.time.temporal.ChronoUnit.MICROS);
+            jdbc.update("""
+                    INSERT INTO reservations(lot_id,user_id,vehicle_id,arrival_at,hold_until,status,vehicle_type,created_at)
+                    VALUES(?,?,?,?,?,'CONFIRMED','CAR',?)
+                    """,lot,user,vehicle(user),Timestamp.from(deadline.minusSeconds(1800)),Timestamp.from(deadline),Timestamp.from(START));
+        }
+        booking(user,"CHECKED_IN",START);
+        booking(other,"CONFIRMED",START);
+        var before=jdbc.queryForList("""
+                SELECT id,status,xmin::text AS row_version FROM reservations
+                WHERE user_id IN (?,?) ORDER BY id
+                """,user,other);
+        for (int i=0;i<2;i++) {
+            read(user,"7D").andExpect(content().json("""
+                    {"reservations":{"pending":0,"confirmed":1,"checkedIn":1,"cancelled":0,"expired":2,"noShow":0}}
+                    """));
+            read(other,"7D").andExpect(content().json("""
+                    {"reservations":{"pending":0,"confirmed":0,"checkedIn":0,"cancelled":0,"expired":1,"noShow":0}}
+                    """));
+        }
+        assertThat(jdbc.queryForList("""
+                SELECT id,status,xmin::text AS row_version FROM reservations
+                WHERE user_id IN (?,?) ORDER BY id
+                """,user,other)).isEqualTo(before);
+    }
+
     @Test void exactLedgerMovementRefundAndRepayNotDoubleCountedOrRounded()throws Exception{
         UUID w=wallet(user),foreign=wallet(other);
         UUID payment=UUID.randomUUID(),refund=UUID.randomUUID();
