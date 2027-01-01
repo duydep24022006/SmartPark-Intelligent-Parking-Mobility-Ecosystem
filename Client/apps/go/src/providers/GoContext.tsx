@@ -20,6 +20,7 @@ import { PUBLIC_GO_AUTH_ROUTES, type OtpChallenge, type EmailOtpStatus } from "@
 import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/lib/topup-order";
 import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
 import { isWalkInQrResult, type WalkInQrResult } from "@/features/parking/api/walk-in-entry";
+import type { GoStatistics, StatisticsPeriod } from "@/features/statistics/api/go-statistics";
 import { readSessionFee, type GoDashboard as LiveGoDashboard, type GoPricingStatus, type SessionPricingFreshness } from "@/features/parking/lib/session-pricing";
 
 interface GoTransaction {
@@ -124,6 +125,7 @@ interface GoStateValue {
   getEmailOtpStatusLive: (expectedSmartId: string) => Promise<ApiResult<EmailOtpStatus>>;
   requestEmailEnrollmentLive: (expectedSmartId: string, currentPassword: string) => Promise<ApiResult<OtpChallenge>>;
   completeEmailEnrollmentLive: (expectedSmartId: string, challengeId: string, code: string, currentPassword: string) => Promise<ApiResult<{status: "EMAIL_VERIFIED"}>>;
+  getStatisticsLive: (expectedSmartId: string, period: StatisticsPeriod) => Promise<ApiResult<GoStatistics>>;
   createReservationLive: (
     lotId: string,
     arrivalInMinutes?: number,
@@ -1027,6 +1029,17 @@ export function GoProvider({ children }: { children: ReactNode }) {
     await refreshGoLive(tokenRef.current);
   }, [refreshGoLive]);
 
+  const statisticsEpoch = sessionEpoch.current;
+  const getStatisticsLive = useCallback(async (expectedSmartId: string, period: StatisticsPeriod): Promise<ApiResult<GoStatistics>> => {
+    const actor = actorRef.current;
+    const current = () => Boolean(actor && actorRef.current && sameGoActor(actorRef.current, actor) &&
+      actor.smartId === expectedSmartId && tokenRef.current && !authTransition.current &&
+      !loggedOutRef.current && sessionEpoch.current === statisticsEpoch);
+    if (!current()) return { ok: false, status: 401 };
+    const response = await authedFetch<GoStatistics>("/api/v1/me/statistics?period=" + encodeURIComponent(period));
+    return current() ? response : { ok: false, status: 401 };
+  }, [authedFetch, statisticsEpoch]);
+
   async function saveParkingNoteLive(note: string): Promise<{ ok: boolean; message: string }> {
     if (!activeSessionId) {
       return { ok: false, message: "Chưa có phiên gửi xe đang hoạt động để lưu vị trí đỗ." };
@@ -1185,6 +1198,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       getEmailOtpStatusLive,
       requestEmailEnrollmentLive,
       completeEmailEnrollmentLive,
+      getStatisticsLive,
       createReservationLive,
       cancelReservationLive,
       addVehicleLive,
@@ -1243,6 +1257,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       getEmailOtpStatusLive,
       requestEmailEnrollmentLive,
       completeEmailEnrollmentLive,
+      getStatisticsLive,
     ]
   );
 

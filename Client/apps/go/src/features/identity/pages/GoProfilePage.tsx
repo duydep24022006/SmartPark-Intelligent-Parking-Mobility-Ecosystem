@@ -2,6 +2,7 @@
 
 // SRS Traceability: U30-U41 (Profile, Vehicles, Passes, Residential Bills, Loyalty, Tickets, Notifications, Password)
 import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { AlertBanner } from "@smartpark/ui";
@@ -42,6 +43,7 @@ function GoProfileContent() {
   return (
     <GoShell headerTitle="Cá nhân & Dịch vụ" headerSubtitle={`${userFullName} • ${userSmartId}`}>
       {notice ? <AlertBanner tone={notice.tone}>{notice.text}</AlertBanner> : null}
+      <Link href="/statistics" className="flex min-h-11 items-center justify-between rounded-xl border border-border-default bg-surface px-4 py-3 text-sm font-semibold text-action-blue">Thống kê của tôi <span aria-hidden="true">›</span></Link>
 
       <div
         role="group"

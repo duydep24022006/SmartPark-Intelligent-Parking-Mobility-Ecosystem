@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readGoStatistics, type StatisticsPeriod } from "@/features/statistics/api/go-statistics";
 
 const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
 const REFRESH_COOKIE_NAME = "sp_refresh_go";
@@ -88,6 +89,25 @@ function rewriteSetCookie(rawCookie: string): string {
   return rewritten;
 }
 
+async function boundedStatisticsJson(response: Response): Promise<unknown> {
+  if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") { void response.body?.cancel(); return null; }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let text = "", length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 8192) { void reader.cancel(); return null; }
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } catch { return null; }
+  finally { reader.releaseLock(); }
+}
+
 async function proxyRequest(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> }
@@ -98,6 +118,7 @@ async function proxyRequest(
   const paymentNoStore = isPaymentNoStorePath(cleanRelPath);
   const walkInQr = /^api\/v1\/me\/lots\/[^/]+\/walk-in-entry-qr(?:\/|$)/i.test(cleanRelPath);
   const exactWalkInQr = /^api\/v1\/me\/lots\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/walk-in-entry-qr$/.test(cleanRelPath);
+  const statistics = cleanRelPath === "api/v1/me/statistics";
   const json = (body: unknown, init: ResponseInit) => {
     const headers = new Headers(init.headers);
     headers.set("Cache-Control", "no-store");
@@ -124,6 +145,20 @@ async function proxyRequest(
     const site = request.headers.get("sec-fetch-site");
     if (site !== null && site !== "same-origin") return json({code:"FORBIDDEN"},{status:403});
   }
+
+  let statisticsPeriod: StatisticsPeriod | null = null;
+  if (statistics) {
+    if (request.method !== "GET") return json({ code: "METHOD_NOT_ALLOWED" }, { status: 405 });
+    const period = /^\?period=(7D|30D|90D)$/.exec(request.nextUrl.search)?.[1];
+    if (!period || request.body || Number(request.headers.get("content-length") ?? 0) !== 0)
+      return json({ code: "VALIDATION_ERROR" }, { status: 400 });
+    if (!/^Bearer [^\s]+$/i.test(request.headers.get("authorization") ?? ""))
+      return json({ code: "AUTH_REQUIRED" }, { status: 401 });
+    const site = request.headers.get("sec-fetch-site");
+    if (site !== null && site !== "same-origin") return json({ code: "FORBIDDEN" }, { status: 403 });
+    statisticsPeriod = period as StatisticsPeriod;
+  }
+
   let otpHeaders: { origin: string | null; site: string | null } | null = null;
   if (emailOtp) {
     const origins = configuredOtpOrigins();
@@ -171,11 +206,11 @@ async function proxyRequest(
   if (otpHeaders?.origin) forwardHeaders.set("Origin", otpHeaders.origin);
   if (otpHeaders?.site) forwardHeaders.set("Sec-Fetch-Site", otpHeaders.site);
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
-  for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
+  for (const name of statistics ? ["authorization"] : ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
   }
-  const rawCookie = walkInQr ? null : request.headers.get("cookie");
+  const rawCookie = walkInQr || statistics ? null : request.headers.get("cookie");
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|;\s*)sp_refresh_go=([^;]+)/);
     if (match) {
@@ -211,8 +246,25 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled || emailOtp || walkInQr ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || emailOtp || walkInQr || statistics ? { redirect: "error" as const } : {}),
     });
+
+    if (statisticsPeriod) {
+      // This private read never adopts cookies, redirects, validators or
+      // arbitrary upstream error/body fields into the browser session.
+      if (!upstream.ok) {
+        void upstream.body?.cancel();
+        const status = upstream.status;
+        if (status === 401) return json({ code: "AUTH_REQUIRED" }, { status });
+        if (status === 403) return json({ code: "FORBIDDEN" }, { status });
+        if ([400, 404, 422, 429, 503].includes(status))
+          return json({ code: "STATISTICS_UNAVAILABLE" }, { status });
+        return json({ code: "STATISTICS_UNAVAILABLE" }, { status: 502 });
+      }
+      if (upstream.status !== 200) { void upstream.body?.cancel(); return json({ code: "INVALID_STATISTICS_RESPONSE" }, { status: 502 }); }
+      const value = readGoStatistics(await boundedStatisticsJson(upstream), statisticsPeriod);
+      return value ? json(value, { status: 200 }) : json({ code: "INVALID_STATISTICS_RESPONSE" }, { status: 502 });
+    }
 
     if (walkInQr && (!upstream.body || upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json"))
       return json({code:"INVALID_QR_RESPONSE"},{status:502});
