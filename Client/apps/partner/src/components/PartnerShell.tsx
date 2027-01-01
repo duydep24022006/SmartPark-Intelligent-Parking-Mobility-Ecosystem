@@ -23,7 +23,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { computeAvailableCapacity, useOptimisticNav, type PartnerRole } from "@smartpark/ui";
+import { useOptimisticNav, type PartnerRole } from "@smartpark/ui";
 import { usePartner } from "@/providers/PartnerContext";
 
 const PARTNER_NAV = [
@@ -270,7 +270,7 @@ export function PartnerShell({
                 >
                   {lots.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.name} ({computeAvailableCapacity(l)}/{l.capacity} trống{offlineMode || offlineQueueCount > 0 ? " (tạm)" : ""})
+                      {l.name}
                     </option>
                   ))}
                 </select>
@@ -279,7 +279,7 @@ export function PartnerShell({
               <div className="flex items-center gap-2 rounded-md border border-border-strong bg-surface-bg px-3 py-2 text-label-md font-semibold text-text-main">
                 <MapPin className="h-4 w-4 shrink-0 text-action-blue" aria-hidden="true" />
                 <span>
-                  {currentLot.name} ({computeAvailableCapacity(currentLot)}/{currentLot.capacity} trống{offlineMode || offlineQueueCount > 0 ? " (tạm)" : ""})
+                  {currentLot.name}
                 </span>
               </div>
             )}

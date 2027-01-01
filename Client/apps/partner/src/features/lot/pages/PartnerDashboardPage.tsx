@@ -2,19 +2,30 @@
 
 // SRS Traceability: A01 (Partner Desktop Dashboard), A43 (Desktop Lite), A04 (Active Vehicles), A23 (Capacity)
 import Link from "next/link";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { ArrowDownCircle, ArrowUpCircle } from "lucide-react";
-import { StatusBadge, computeAvailableCapacity, formatVnd } from "@smartpark/ui";
+import { StatusBadge, formatVnd } from "@smartpark/ui";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
+import { useForegroundRead } from "@/hooks/useForegroundRead";
+import { parseLotCapacity, lotRoleLabel } from "../types/lot-capacity-read";
 import { formatPartnerFee, isPartnerSessionClosed } from "@/features/parking/types/session-state";
 
 export default function PartnerDashboardPage() {
-  const { dashboardView: mode, setDashboardView: setMode, currentLot, selectedLotId, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
+  const { dashboardView: mode, setDashboardView: setMode, currentLot, selectedLotId, currentUser, role, gateWorkspaceRevision, readLotCapacity, sessions, sessionsConfirmed, canActOnSession, backendConnected, offlineMode, offlineQueueCount, loadState, liveFinance, liveResidents } = usePartner();
   const [plateSearch, setPlateSearch] = useState("");
   const lotConfirmed = backendConnected && !offlineMode && loadState.lots === "ready" &&
     Boolean(selectedLotId) && currentLot.id === selectedLotId;
-  const capacityConfirmed = lotConfirmed && offlineQueueCount === 0;
+  const operatorId=currentUser?.userId??"";
+  const capacityScope=lotConfirmed&&offlineQueueCount===0&&operatorId&&currentUser?.grants.some(g=>g.lotId===selectedLotId&&g.role===role)
+    ?JSON.stringify([operatorId,selectedLotId,role,gateWorkspaceRevision]):null;
+  const readCapacity=useCallback(async(signal:AbortSignal)=>{
+    const response=await readLotCapacity(selectedLotId,role,operatorId,signal);
+    return {status:response.status,data:response.ok?parseLotCapacity(response.data,selectedLotId):null};
+  },[readLotCapacity,selectedLotId,role,operatorId]);
+  const capacityRead=useForegroundRead(capacityScope,readCapacity);
+  const capacity=capacityRead.data;
+  const capacityConfirmed=capacityRead.status==="ready"&&capacity!==null;
   const finance = lotConfirmed && loadState.finance === "ready" && liveFinance?.lotId === currentLot.id
     ? liveFinance : null;
   const residentsConfirmed = lotConfirmed && (loadState.residents === "ready" || loadState.residents === "empty");
@@ -28,7 +39,7 @@ export default function PartnerDashboardPage() {
     return `Chưa xác nhận ${subject} của bãi đang chọn.`;
   };
 
-  const available = computeAvailableCapacity(currentLot);
+  const available = capacity?.available;
   const activeSessions = sessionsConfirmed ? sessions.filter((s) => !isPartnerSessionClosed(s.state) && canActOnSession(s.id)) : [];
   const filteredLite = activeSessions.filter(
     (s) =>
@@ -73,6 +84,38 @@ export default function PartnerDashboardPage() {
         </div>
       }
     >
+      <section aria-label="Thông tin bãi đang làm việc" data-lot-identity className="rounded-lg border border-border-default bg-surface p-3">
+        <h2 className="font-semibold text-primary-navy">Thông tin bãi đang làm việc</h2>
+        <dl className="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+          {[
+            ["Loại bãi", capacityConfirmed ? capacity?.lotType : null],
+            ["Chế độ vận hành", capacityConfirmed ? capacity?.operatingMode : null],
+            ["Quyền tại bãi", capacityConfirmed && capacityScope ? lotRoleLabel(role) : null],
+          ].map(([name,value])=><div key={name} className="min-w-0 rounded-md bg-surface-subtle p-2">
+            <dt className="text-text-secondary">{name}</dt>
+            <dd className="break-words font-semibold text-text-main">{value??(capacityRead.status==="loading"?"Đang xác nhận":"Chưa xác nhận")}</dd>
+          </div>)}
+        </dl>
+      </section>
+      <div data-capacity-refresh className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-default bg-surface p-3 text-sm">
+        <div className="min-w-0" role="status">
+          <p className="font-semibold text-primary-navy">Sức chứa ghi nhận · tự cập nhật khoảng 30 giây khi đang mở</p>
+          <p className="text-text-secondary">
+            {capacityRead.status==="ready"&&capacityRead.receivedAt!==null
+              ?`${capacityRead.refreshing?"Đang cập nhật · ":""}Lần tải thành công ${new Date(capacityRead.receivedAt).toLocaleTimeString("vi-VN")}`
+              :capacityRead.status==="forbidden"?"Không có quyền đọc sức chứa."
+              :capacityRead.status==="error"?"Không thể xác nhận sức chứa. Vui lòng tải lại."
+              :capacityRead.status==="offline"?"Mất kết nối. Không hiển thị sức chứa cũ."
+              :capacityRead.status==="paused"?"Tạm dừng đọc khi không xem trang."
+              :capacityRead.status==="loading"?"Đang tải sức chứa…":"Chưa xác nhận phạm vi hoặc có lượt ghi tạm."}
+          </p>
+        </div>
+        <button type="button" onClick={capacityRead.refresh}
+          disabled={!capacityScope||capacityRead.refreshing||["offline","paused","loading"].includes(capacityRead.status)}
+          className="inline-flex min-h-[44px] items-center rounded-md border border-border-strong px-3 font-semibold text-action-blue disabled:opacity-50">
+          Tải lại sức chứa
+        </button>
+      </div>
       {!capacityConfirmed && <p role="status" className="rounded-lg border border-warning bg-warning-bg p-3 text-sm text-warning-text">
         {offlineQueueCount > 0 ? "Có lượt ghi tạm trong phiên; số xe đang đỗ và chỗ trống chưa được xác nhận hiện tại. Không tính lượt ghi tạm là xe đang gửi." : "Chưa xác nhận sức chứa và số xe hiện tại của bãi đang chọn."}
       </p>}
@@ -99,13 +142,13 @@ export default function PartnerDashboardPage() {
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Xe đang gửi</span>
               <div className="mt-1 font-mono text-mono-lg text-action-blue tabular-nums">
-                {capacityConfirmed ? `${currentLot.present} xe` : "—"}
+                {capacityConfirmed ? `${capacity!.present} xe` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
               <span className="text-body-sm text-text-secondary">Chỗ trống khả dụng</span>
               <div className="mt-1 font-mono text-mono-lg text-success tabular-nums">
-                {capacityConfirmed ? `${available} / ${currentLot.capacity}` : "—"}
+                {capacityConfirmed ? `${available} / ${capacity!.capacity}` : "—"}
               </div>
             </article>
             <article className="rounded-lg border border-border-default bg-surface p-4">
@@ -192,19 +235,19 @@ export default function PartnerDashboardPage() {
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
               <span className="text-body-sm text-text-secondary">Tổng sức chứa</span>
               <span className="font-mono text-mono-lg tabular-nums text-text-main">
-                {lotConfirmed ? `${currentLot.capacity} chỗ` : "—"}
+                {capacityConfirmed ? `${capacity!.capacity} chỗ` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
-              <span className="text-body-sm text-text-secondary">{capacityConfirmed ? "Xe đang đỗ thực tế" : "Xe đang đỗ (chưa xác nhận)"}</span>
+              <span className="text-body-sm text-text-secondary">{capacityConfirmed ? "Xe đang đỗ ghi nhận" : "Xe đang đỗ (chưa xác nhận)"}</span>
               <span className="font-mono text-mono-lg tabular-nums text-action-blue">
-                {capacityConfirmed ? `${currentLot.present} xe` : "—"}
+                {capacityConfirmed ? `${capacity!.present} xe` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">
               <span className="text-body-sm text-text-secondary">Đã đặt trước</span>
               <span className="font-mono text-mono-lg tabular-nums text-warning-text">
-                {lotConfirmed ? `${currentLot.held} chỗ` : "—"}
+                {capacityConfirmed ? `${capacity!.held} chỗ` : "—"}
               </span>
             </article>
             <article className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface p-5">

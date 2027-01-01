@@ -7,6 +7,7 @@ import { AlertBanner, CapacityBar, StatusBadge } from "@smartpark/ui";
 import { CheckCircle2, History, Info, ShieldAlert, Sliders } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner, type PartnerLot } from "@/providers/PartnerContext";
+import { lotTypeLabel, lotRoleLabel } from "../types/lot-capacity-read";
 
 const PartnerLocationMapSection = dynamic(
   () => import("@/features/lot/components/PartnerLocationMapSection").then((mod) => mod.PartnerLocationMapSection),
@@ -246,10 +247,10 @@ export default function PartnerSettingsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-lg bg-surface-subtle p-3">
             <div className="text-text-secondary">Loại hình bãi</div>
-            <div className="mt-0.5 font-semibold text-text-main">{currentLot.lotType}</div>
+            <div className="mt-0.5 font-semibold text-text-main">{savedConfig ? lotTypeLabel(savedConfig.lotType) ?? "Chưa xác nhận" : "Chưa xác nhận"}</div>
             <div className="mt-1 text-xs text-text-secondary">
               Thay đổi loại hình bãi do Quản trị hệ thống phê duyệt
             </div>
@@ -260,6 +261,11 @@ export default function PartnerSettingsPage() {
             <div className="mt-1 text-xs text-text-secondary">
               Tách biệt vai trò nhân sự và năng lực bãi
             </div>
+          </div>
+          <div className="rounded-lg bg-surface-subtle p-3" data-lot-role>
+            <div className="text-text-secondary">Quyền tại bãi</div>
+            <div className="mt-0.5 font-semibold text-text-main">{savedConfig ? lotRoleLabel(role) ?? "Chưa xác nhận" : "Chưa xác nhận"}</div>
+            <div className="mt-1 text-xs text-text-secondary">Vai trò được cấp cho tài khoản tại bãi này</div>
           </div>
           <div className="rounded-lg bg-surface-subtle p-3">
             <div className="text-text-secondary">Cơ chế quản lý chỗ</div>

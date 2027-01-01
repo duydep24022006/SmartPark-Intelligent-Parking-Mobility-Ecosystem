@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { PartnerShell } from "@/components/PartnerShell";
 import { usePartner } from "@/providers/PartnerContext";
+import { useForegroundRead } from "@/hooks/useForegroundRead";
 import { parseHandover, type HandoverSnapshot, type HandoverAttention } from "../types/handover-state";
 
 const formatMoney=(v:number|null)=>v===null?"Chưa xác nhận":new Intl.NumberFormat("vi-VN").format(v)+" đ";
@@ -12,7 +13,6 @@ const formatDate=(v:string)=>new Date(v).toLocaleString("vi-VN",{timeZone:"Asia/
 const statusText:Record<HandoverAttention["status"],string>={
   ACTIVE:"Trong bãi",AWAITING_PAYMENT:"Chờ thanh toán",PAID:"Đã đánh dấu trả phí, chưa ra",EXCEPTION:"Ngoại lệ",
 };
-type Result={key:string;state:"ready";snapshot:HandoverSnapshot}|{key:string;state:"error"|"forbidden"};
 
 function CountCard({label,value}:{label:string;value:number}){
   return <div className="min-w-0 rounded-lg border border-border-default bg-surface p-3">
@@ -97,31 +97,22 @@ function RecordedChecks({snapshot}:{snapshot:HandoverSnapshot}){
   </section>;
 }
 export default function PartnerHandoverPage(){
-  const {currentUser,currentLot,selectedLotId,role,backendConnected,offlineMode,loadState,gateWorkspaceRevision,readHandover}=usePartner();
+  const {currentUser,currentLot,selectedLotId,role,backendConnected,offlineMode,offlineQueueCount,loadState,gateWorkspaceRevision,readHandover}=usePartner();
   const operatorId=currentUser?.userId??"";
   const permitted=Boolean(operatorId&&selectedLotId&&backendConnected&&!offlineMode&&loadState.lots==="ready"&&
     currentUser?.grants.some(g=>g.lotId===selectedLotId&&g.role===role&&["OWNER","MANAGER","GUARD"].includes(g.role)));
-  const [revision,setRevision]=useState(0);
-  const key=permitted?JSON.stringify([operatorId,selectedLotId,role,gateWorkspaceRevision,revision]):null;
-  const [result,setResult]=useState<Result|null>(null);
+  const key=permitted?JSON.stringify([operatorId,selectedLotId,role,gateWorkspaceRevision]):null;
   const manager=role==="OWNER"||role==="MANAGER";
-  useEffect(()=>{
-    let active=true;
-    setResult(null);
-    if(!key)return;
-    void readHandover(selectedLotId,role,operatorId).then(response=>{
-      if(!active)return;
-      const snapshot=response.ok?parseHandover(response.data,selectedLotId):null;
-      if(snapshot&&(!manager||snapshot.lotRecordedOpenShiftCount!==null))setResult({key,state:"ready",snapshot});
-      else setResult({key,state:response.status===401||response.status===403?"forbidden":"error"});
-    }).catch(()=>{if(active)setResult({key,state:"error"});});
-    return()=>{active=false;};
-  },[key,selectedLotId,role,operatorId,manager,readHandover]);
-  const visible=key&&result?.key===key?result:null;
-  const snapshot=visible?.state==="ready"?visible.snapshot:null;
+  const read=useCallback(async(signal:AbortSignal)=>{
+    const response=await readHandover(selectedLotId,role,operatorId,signal);
+    const parsed=response.ok?parseHandover(response.data,selectedLotId):null;
+    return {status:response.status,data:parsed&&(!manager||parsed.lotRecordedOpenShiftCount!==null)?parsed:null};
+  },[readHandover,selectedLotId,role,operatorId,manager]);
+  const result=useForegroundRead(key,read);
+  const snapshot=result.data;
   return <PartnerShell title="Bàn giao ca" actions={<>
     <Link href="/operations" className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-border-strong bg-surface px-3 text-label-sm"><ArrowLeft className="h-4 w-4" aria-hidden="true"/>Vận hành</Link>
-    <button type="button" disabled={!permitted||!visible} onClick={()=>setRevision(n=>n+1)}
+    <button type="button" disabled={!permitted||result.refreshing||["offline","paused","loading"].includes(result.status)} onClick={result.refresh}
       className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-primary-navy px-3 text-label-sm text-white disabled:opacity-50">
       <RefreshCw className="h-4 w-4" aria-hidden="true"/>Tải lại bản ghi</button>
   </>}>
@@ -130,10 +121,12 @@ export default function PartnerHandoverPage(){
         <p className="text-sm text-text-secondary">{currentLot.id===selectedLotId?currentLot.name:"Bãi đang chọn"} • Chỉ xem bản ghi, không xác nhận bàn giao.</p>
       </header>
       {!permitted?<p role="status" className="rounded-lg border border-border-default bg-surface p-4 text-text-secondary">Chưa xác nhận quyền hoặc kết nối tới bãi hiện tại. Không hiển thị dữ liệu trước đó.</p>:
-        !visible?<p role="status" className="rounded-lg border border-border-default bg-surface p-4">Đang tải bản ghi bàn giao…</p>:
-        !snapshot?<p role="alert" className="rounded-lg border border-border-default bg-surface p-4">{visible.state==="forbidden"?"Không có quyền xem bản ghi bàn giao.":"Không thể xác nhận dữ liệu bàn giao. Vui lòng tải lại."}</p>:null}
+        result.status==="loading"?<p role="status" className="rounded-lg border border-border-default bg-surface p-4">Đang tải bản ghi bàn giao…</p>:
+        result.status==="offline"||result.status==="paused"?<p role="status" className="rounded-lg border border-border-default bg-surface p-4">Mất kết nối hoặc đang tạm dừng. Không hiển thị bản ghi trước đó.</p>:
+        !snapshot?<p role="alert" className="rounded-lg border border-border-default bg-surface p-4">{result.status==="forbidden"?"Không có quyền xem bản ghi bàn giao.":"Không thể xác nhận dữ liệu bàn giao. Vui lòng tải lại."}</p>:null}
       {snapshot&&<>
-        <p className="text-sm text-text-secondary" role="status">Dữ liệu lúc {formatDate(snapshot.asOf)} (giờ Việt Nam)</p>
+        <p className="text-sm text-text-secondary" role="status">{result.refreshing?"Đang cập nhật · ":""}Dữ liệu lúc {formatDate(snapshot.asOf)} (giờ Việt Nam) · Tự cập nhật khoảng 30 giây khi đang mở.</p>
+        {offlineQueueCount>0&&<p role="status" className="text-sm text-text-secondary">Bản ghi máy chủ không gồm lượt ghi tạm đang chờ đồng bộ.</p>}
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5" aria-label="Số phiên ghi nhận còn trong bãi">
           <CountCard label="Xe còn trong bãi" value={snapshot.presence.total}/>
           <CountCard label="Chờ thanh toán" value={snapshot.presence.awaitingPayment}/>

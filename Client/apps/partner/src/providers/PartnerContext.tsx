@@ -154,7 +154,8 @@ interface PartnerStateValue {
   gateWorkspaceRevision: string;
   entryAdmission: "allowed" | "denied" | "unknown";
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
-  readHandover: (lotId: string, role: PartnerRole, operatorId: string) => Promise<ApiResult<unknown>>;
+  readHandover: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
+  readLotCapacity: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
   requestPlateOcrLive: (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal) => Promise<Response>;
   liveResidents: LiveResidentRoom[];
   liveServices: LiveServicePlan[];
@@ -1111,16 +1112,24 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     return current() && !offlineModeRef.current ? result : { ok:false, status:401, errorMessage:"Phạm vi phiên đã thay đổi." };
   }, []);
 
-  // Read-only handover; scope and token are checked both before and after the request.
-  const readHandover = useCallback(async (lotId: string, requestedRole: PartnerRole, operatorId: string): Promise<ApiResult<unknown>> => {
+  // These two foreground reads share the existing in-memory token/grant epoch.
+  // They do not refresh auth, mutate the global list, or grant gate authority.
+  const readScopedSnapshot = useCallback(async (path: string, lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal): Promise<ApiResult<unknown>> => {
     const token=tokenRef.current,key=gateAdmissionKey(lotId,requestedRole);
-    const current=()=>Boolean(key && token && tokenRef.current===token &&
+    const current=()=>Boolean(key && token && !signal?.aborted && tokenRef.current===token &&
       gateAdmissionKey(lotId,requestedRole)===key && currentUserRef.current?.userId===operatorId &&
       lotLoadStatusRef.current==="ready" && !offlineModeRef.current);
     if(!current())return {ok:false,status:403,errorMessage:"Phạm vi chưa được xác nhận"};
-    const result=await smartParkFetch<unknown>(`/api/v1/partner/lots/${lotId}/handover`,{token});
+    const result=await smartParkFetch<unknown>(path,{token,...(signal?{signal}:{})});
     return current()?result:{ok:false,status:403,errorMessage:"Phạm vi đã thay đổi"};
   },[gateAdmissionKey]);
+
+  const readHandover = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal) =>
+    readScopedSnapshot(`/api/v1/partner/lots/${lotId}/handover`,lotId,requestedRole,operatorId,signal),[readScopedSnapshot]);
+
+  const readLotCapacity = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal) =>
+    readScopedSnapshot("/api/v1/partner/lots",lotId,requestedRole,operatorId,signal),[readScopedSnapshot]);
+
   // Read-only workspace with latest-request and exact actor/lot/role/epoch checks.
   // An in-flight response may revoke proof while offline, but can never establish fresh offline permission.
   const readGateWorkspace = useCallback(async (lotId: string, requestedRole: PartnerRole): Promise<GateWorkspace | null> => {
@@ -1578,6 +1587,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadCapabilities,
       readGateWorkspace,
       readHandover,
+      readLotCapacity,
       requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,
@@ -1638,6 +1648,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadCapabilities,
       readGateWorkspace,
       readHandover,
+      readLotCapacity,
       requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,

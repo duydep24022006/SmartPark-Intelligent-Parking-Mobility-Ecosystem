@@ -42,7 +42,7 @@ const noVersion=p=>p.getByText(/Phiên bản cấu hình v/).count();
 const version=(p,v)=>p.getByText(`Phiên bản cấu hình v${v}`,{exact:true});
 try{
 await run("fresh version zero config enables explicit edit and exact If-Match zero",{versionA:0},async({p,state,save,reason})=>{
- await version(p,0).waitFor();assert.equal(await save.isEnabled(),true);await reason.fill("Synthetic camera enable");
+ await version(p,0).waitFor();assert.equal(await p.locator("[data-lot-role]").getByText("Chủ bãi",{exact:true}).count(),1);assert.equal(await save.isEnabled(),true);await reason.fill("Synthetic camera enable");
  await p.getByRole("checkbox",{name:"Chụp ảnh bằng chứng vào/ra"}).check();await save.click();await version(p,1).waitFor();
  rec("initial If-Match zero and explicit version one receipt",state.patches.length===1&&state.patches[0].match==='"0"'&&await p.getByRole("checkbox",{name:"Chụp ảnh bằng chứng vào/ra"}).isChecked(),true);
 });
@@ -78,6 +78,6 @@ for(const mode of ["wrongReceipt","malformedReceipt",401,403,409,503])await run(
  rec("unconfirmed mutation keeps local disabled draft",await reason.inputValue()==="Synthetic bad receipt"&&await reason.isDisabled(),true);
  state.mode=undefined;await reload.click();await version(p,7).waitFor();rec("explicit GET retry retains same-version draft and enables deliberate save",await reason.inputValue()==="Synthetic bad receipt"&&await save.isEnabled()&&state.patches.length===1,true);
 });
-await run("manager read-only",{role:"MANAGER",width:1024},async({p,state,save})=>{await version(p,7).waitFor();rec("manager sees confirmed config and cannot save",await save.isDisabled()&&state.patches.length===0,true);});
+await run("manager read-only",{role:"MANAGER",width:1024},async({p,state,save})=>{await version(p,7).waitFor();assert.equal(await p.locator("[data-lot-role]").getByText("Quản lý",{exact:true}).count(),1);rec("manager sees confirmed config and cannot save",await save.isDisabled()&&state.patches.length===0,true);});
 await run("guard no capabilities",{role:"GUARD"},async({p,state,save})=>{await p.getByText(/Bạn chưa có quyền xem cấu hình bãi xe/).waitFor();rec("guard has no capability fetch or mutation",await save.count()===0&&state.reads.length===0&&state.patches.length===0,true);});
 }finally{await browser.close();if(process.env.REPORT_FILE)fs.writeFileSync(process.env.REPORT_FILE,JSON.stringify(records,null,2)+"\n");console.log(JSON.stringify({checks:records.length,pass:records.filter(r=>r.pass).length,red:records.filter(r=>!r.pass).length}));if(records.some(r=>!r.pass))process.exitCode=1;}

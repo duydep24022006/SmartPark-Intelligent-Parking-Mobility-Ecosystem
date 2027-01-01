@@ -687,6 +687,7 @@ export async function smartParkFetch<T>(
     ifMatch?: string | null;
     idempotencyKey?: string | null;
     body?: unknown;
+    signal?: AbortSignal;
   } = {}
 ): Promise<ApiResult<T>> {
   const headers: Record<string, string> = {};
@@ -711,6 +712,7 @@ export async function smartParkFetch<T>(
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       credentials: "include",
       cache: "no-store",
+      ...(options.signal ? { signal: options.signal } : {}),
     });
 
     if (response.headers.get("X-SmartPark-Backend") === "offline") {
