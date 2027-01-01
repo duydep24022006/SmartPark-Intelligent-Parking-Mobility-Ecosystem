@@ -10,6 +10,7 @@ public enum ErrorCode {
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "Thông tin đăng nhập không chính xác"),
     ACCOUNT_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "Tài khoản tạm khóa do thao tác sai nhiều lần, vui lòng thử lại sau"),
     TWO_FA_REQUIRED(HttpStatus.UNAUTHORIZED, "Tài khoản quản trị yêu cầu xác thực 2 bước (2FA)"),
+    ASSISTED_TOPUP_RETIRED(HttpStatus.GONE, "Bãi xe không còn nhận nạp hộ ví"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "Bạn không có quyền thực hiện thao tác này"),
     NOT_FOUND(HttpStatus.NOT_FOUND, "Không tìm thấy dữ liệu hoặc đường dẫn yêu cầu"),
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "Phương thức HTTP không được hỗ trợ cho đường dẫn này"),

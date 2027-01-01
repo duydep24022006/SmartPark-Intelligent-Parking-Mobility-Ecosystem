@@ -12,9 +12,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.ArrayList;
-import com.smartpark.modules.finance.dto.request.AssistedTopupRequest;
-import com.smartpark.modules.finance.service.PartnerFinanceService;
-import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.*;
 import static com.smartpark.modules.parking.TariffNumericLimits.MAX_SAFE_VND;
 
@@ -51,6 +48,9 @@ class PartnerHandoverSnapshotIntegrationTest extends BookedEntryIntegrationTest 
         return "ASSISTED:"+scope.toString().substring(0,8)+":"+raw;
     }
     UUID receipt(UUID scope,UUID shift,long amount,boolean ledger,String key){
+        return receipt(scope,shift,amount,ledger,key,amount);
+    }
+    UUID receipt(UUID scope,UUID shift,long amount,boolean ledger,String key,long balanceAfter){
         UUID order=UUID.randomUUID(),payment=UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO topup_orders(id,code,target_user_id,payer_user_id,service_type,provider,amount,status,expires_at,paid_at)
@@ -63,7 +63,7 @@ class PartnerHandoverSnapshotIntegrationTest extends BookedEntryIntegrationTest 
         if(ledger)jdbc.update("""
                 INSERT INTO wallet_transactions(wallet_id,payment_id,topup_order_id,balance_type,type,delta,balance_after,entry_key)
                 VALUES(?,?,?,'MAIN','TOPUP',?,?,?)
-                """,wallet,payment,order,amount,amount,"LEDGER:"+key);
+                """,wallet,payment,order,amount,balanceAfter,"LEDGER:"+key);
         return payment;
     }
     @Test void wholeLotCountsIndependentOfRecentLimitAndPaidNotReceipt(){
@@ -215,14 +215,11 @@ class PartnerHandoverSnapshotIntegrationTest extends BookedEntryIntegrationTest 
         assertThat(snapshot.entryEvidence()).isEqualTo(new GateEvidenceRepository.EntryCoverage(1,0,1,0));
         assertThat(count("SELECT count(*) FROM gate_evidence WHERE lot_id=?",lot)).isEqualTo(2);
     }
-    @Test void currentSyntheticWriterReceiptIsVerifiedWithoutSnapshotFinancialWrites(){
+    @Test void historicalSyntheticReceiptIsVerifiedWithoutSnapshotFinancialWrites(){
         UUID mine=shift(guard,lot);
-        var writer=new PartnerFinanceService(jdbc,auth,audit,Clock.fixed(NOW,ZoneOffset.UTC));
-        var response=new TransactionTemplate(manager).execute(tx->writer.assistedTopup(lot,
-                new AssistedTopupRequest("B-"+driver.toString().substring(0,12),15000L,"peer-fixture-key",null),
-                "peer-fixture-key"));
-        assertThat(response).isNotNull();
-        assertThat(jdbc.queryForObject("SELECT idempotency_key FROM payments WHERE id=?",String.class,response.paymentId()))
+        UUID payment=receipt(lot,mine,15000,true,currentKey(lot,"peer-fixture-key"),115000);
+        jdbc.update("UPDATE wallets SET main_balance=115000 WHERE id=?",wallet);
+        assertThat(jdbc.queryForObject("SELECT idempotency_key FROM payments WHERE id=?",String.class,payment))
                 .matches("ASSISTED2:[0-9a-f]{64}");
         Long balance=jdbc.queryForObject("SELECT main_balance FROM wallets WHERE id=?",Long.class,wallet);
         assertThat(balance).isEqualTo(115000L);

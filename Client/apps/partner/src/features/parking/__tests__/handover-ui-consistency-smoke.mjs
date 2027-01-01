@@ -117,7 +117,7 @@ try{
  });
  await test("unknown topup provenance is not actual cash",async ctx=>{
    const t=await setup(ctx,{handler:(lot,n,role)=>{const d=snapshot(lot,"UNKNOWN",role);d.ownShift.assistedTopups={verifiedCount:1,verifiedAmountVnd:null,coverage:"UNKNOWN_PROVENANCE"};return {json:d}}});
-   const p=t.page;await p.getByText("UNKNOWN-1",{exact:true}).waitFor();const section=p.getByRole("heading",{name:"Nạp hộ có bản ghi xác minh"}).locator("..");
+   const p=t.page;await p.getByText("UNKNOWN-1",{exact:true}).waitFor();const section=p.getByRole("heading",{name:"Nạp hộ trước đây có bản ghi xác minh"}).locator("..");
    await section.getByText("Chưa xác nhận",{exact:true}).waitFor();assert.equal(await section.getByText("0 đ",{exact:true}).count(),0);assert.match(await section.innerText(),/chưa xác nhận số tiền/);await t.check();
  });
  await test("genuinely empty present sessions, no open shift doesn't invent cash",async ctx=>{

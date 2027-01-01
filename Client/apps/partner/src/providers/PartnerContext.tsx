@@ -9,7 +9,6 @@ import {
   smartParkFetch,
   type ApiResult,
   type AuthLoginResponse,
-  type LiveAssistedTopupResponse,
   type LiveCapabilitiesResponse,
   type LivePartnerDevice,
   type LivePartnerDevicesOverview,
@@ -115,22 +114,6 @@ function parseStaffList(value: unknown): StaffListMember[] | null {
   return result;
 }
 
-export interface AssistedTopupInput {
-  recipientSmartId: string;
-  amount: number;
-  note?: string;
-  idempotencyKey?: string;
-  expectedLotId?: string;
-  expectedOperatorId?: string;
-}
-
-export interface AssistedTopupResult {
-  ok: boolean;
-  message: string;
-  data?: LiveAssistedTopupResponse;
-  outcome: "confirmed" | "rejected" | "unknown";
-}
-
 interface PartnerStateValue {
   role: PartnerRole;
   setRole: (role: PartnerRole) => void;
@@ -222,7 +205,6 @@ interface PartnerStateValue {
     roleGrantId: string,
     status: "ACTIVE" | "SUSPENDED"
   ) => Promise<{ ok: boolean; message: string }>;
-  assistedTopupLive: (payload: AssistedTopupInput) => Promise<AssistedTopupResult>;
   performDeviceActionLive: (
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE",
@@ -1401,75 +1383,6 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     );
   }
 
-  async function assistedTopupLive(payload: AssistedTopupInput): Promise<AssistedTopupResult> {
-    const lotId = selectedLotRef.current;
-    const operatorId = currentUserRef.current?.userId;
-    const token = tokenRef.current;
-    const epoch = sessionEpoch.current;
-    const scopeEpoch = lotScopeEpoch.current;
-    const current = () => !authTransition.current && !loggedOutRef.current &&
-      sessionEpoch.current === epoch && lotScopeEpoch.current === scopeEpoch &&
-      selectedLotRef.current === lotId && currentUserRef.current?.userId === operatorId;
-    const rejectBeforeSend = (message: string): AssistedTopupResult => ({ ok: false, outcome: "rejected", message });
-    const unknown = (message: string): AssistedTopupResult => ({ ok: false, outcome: "unknown", message });
-    const recipientSmartId = payload.recipientSmartId.trim().toUpperCase();
-    if (!lotId || !operatorId || !token || !current()) {
-      return rejectBeforeSend("Chưa xác nhận được phiên làm việc và bãi xe. Không gửi yêu cầu.");
-    }
-    if (payload.idempotencyKey !== undefined &&
-        (!/^PT-[0-9a-f-]{36}$/i.test(payload.idempotencyKey) ||
-          payload.expectedLotId !== lotId || payload.expectedOperatorId !== operatorId)) {
-      return rejectBeforeSend("Mã yêu cầu hoặc phạm vi bãi xe, nhân viên không khớp. Không gửi yêu cầu.");
-    }
-    const idemKey = payload.idempotencyKey ?? `PT-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      // Do not silently refresh/retry a financial mutation under another authenticated identity.
-      const res = await smartParkFetch<LiveAssistedTopupResponse>(
-        `/api/v1/partner/lots/${lotId}/finance/assisted-topup`,
-        {
-          method: "POST",
-          token,
-          idempotencyKey: idemKey,
-          body: {
-            recipientSmartId,
-            amount: payload.amount,
-            idempotencyKey: idemKey,
-            note: payload.note?.trim() || undefined,
-          },
-        }
-      );
-      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc gửi yêu cầu. Chưa xác nhận được kết quả.");
-      if (!res.ok || !res.data) {
-        // The assisted-top-up transaction rejects missing recipients or invalid fields before
-        // crediting; both are canonical business errors, not generic proxy/transport statuses.
-        // The form still preserves an existing unresolved attempt even after such a rejection.
-        const definitive = !res.offline && ((res.status === 404 && res.errorCode === "NOT_FOUND") ||
-          (res.status === 422 && res.errorCode === "VALIDATION_ERROR"));
-        const message = res.errorMessage ?? "Chưa xác nhận được kết quả nạp hộ.";
-        return definitive ? { ok: false, outcome: "rejected", message } : unknown(message);
-      }
-      const data = res.data;
-      if (typeof data.recipientSmartId !== "string" || data.recipientSmartId.toUpperCase() !== recipientSmartId ||
-          data.amount !== payload.amount || typeof data.orderCode !== "string" || !data.orderCode.trim() ||
-          typeof data.paymentId !== "string" || !data.paymentId.trim() ||
-          typeof data.topupOrderId !== "string" || !data.topupOrderId.trim() ||
-          typeof data.recipientName !== "string" || typeof data.idempotentReplay !== "boolean") {
-        return { ...unknown("Kết quả trả về không khớp yêu cầu. Cần đối soát."), data };
-      }
-      // Refresh is presentation only. An authenticated matching receipt is already confirmed.
-      try { await reloadCurrentLot(); } catch { /* Keep the confirmed receipt independent from a failed list refresh. */ }
-      if (!current()) return unknown("Phiên làm việc thay đổi trong lúc cập nhật danh sách. Kiểm tra lại cùng mã yêu cầu.");
-      return {
-        ok: true,
-        outcome: "confirmed",
-        data,
-        message: `Đã nạp hộ ${data.amount.toLocaleString("vi-VN")} đ vào Ví chính của ${data.recipientName} (${data.recipientSmartId}). Mã đơn: ${data.orderCode}.`,
-      };
-    } catch {
-      return unknown("Không nhận được kết quả giao dịch. Kiểm tra lại cùng mã yêu cầu.");
-    }
-  }
-
   async function performDeviceActionLive(
     deviceId: string,
     action: "PING" | "RESTART" | "SET_DEGRADED" | "SET_MAINTENANCE",
@@ -1621,7 +1534,6 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       updateServiceLive,
       createStaffLive,
       updateStaffStatusLive,
-      assistedTopupLive,
       performDeviceActionLive,
       createSupportTicketLive,
       updateLotLocationLive,

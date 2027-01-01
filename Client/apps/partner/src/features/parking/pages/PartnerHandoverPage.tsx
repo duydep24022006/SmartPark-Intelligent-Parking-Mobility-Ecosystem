@@ -66,11 +66,11 @@ function ShiftSummary({snapshot,manager}:{snapshot:HandoverSnapshot;manager:bool
       <Field label="Chênh lệch" value={formatMoney(shift.differenceVnd)}/>
     </dl>
     {receipt&&<div className="mt-4 rounded-md border border-border-default p-3">
-      <h3 className="font-semibold text-primary-navy">Nạp hộ có bản ghi xác minh</h3>
+      <h3 className="font-semibold text-primary-navy">Nạp hộ trước đây có bản ghi xác minh</h3>
       <p className="mt-1 text-sm text-text-secondary">Số bản ghi: {receipt.verifiedCount}</p>
       <p className="mt-1 font-semibold">{formatMoney(receipt.verifiedAmountVnd)}</p>
       <p className="mt-1 text-sm text-text-secondary">
-        {receipt.coverage==="NONE_RECORDED"?"Chưa có bản ghi nạp hộ.":
+        {receipt.coverage==="NONE_RECORDED"?"Chưa có bản ghi nạp hộ trước đây.":
          receipt.coverage==="UNKNOWN_PROVENANCE"?"Có bản ghi thiếu hoặc mâu thuẫn thông tin đối soát, chưa xác nhận số tiền.":
          "Chỉ là tổng số tiền của các bản ghi đã xác minh; không phải số tiền mặt thực tế trong ca."}
       </p>

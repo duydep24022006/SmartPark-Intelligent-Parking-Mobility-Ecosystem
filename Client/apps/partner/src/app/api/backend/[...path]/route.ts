@@ -69,6 +69,23 @@ async function proxyRequest(
   }
 
   const cleanRelPath = path.join("/");
+  // Never forward a retired Partner wallet-credit request, including from a cached client.
+  // Detection only: a cached client may send nested URL escapes and Spring may
+  // interpret matrix parameters. Every decode shrinks the segment; never forward
+  // this normalized representation or change a legitimate unrelated route.
+  const pathWithoutMatrixParams = path.map(segment => {
+    let value = segment;
+    for (;;) {
+      const decoded = value.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)));
+      if (decoded === value) return value.split(";")[0];
+      value = decoded;
+    }
+  }).join("/");
+  if (/^api\/v1\/partner\/lots\/[^/]+\/finance\/assisted-topup(?:\/|$)/i.test(pathWithoutMatrixParams)) {
+    return NextResponse.json({ code: "ASSISTED_TOPUP_RETIRED", message: "Bãi xe không còn nhận nạp hộ ví." },
+      { status: 410, headers: { "Cache-Control": "no-store" } });
+  }
   const otpNamespace = /(?:^|\/)email-otp(?:\/|$)/i.test(cleanRelPath);
   const otpRequest = cleanRelPath === "api/v1/auth/partner/email-otp/request";
   const otpLogin = cleanRelPath === "api/v1/auth/partner/email-otp/login";

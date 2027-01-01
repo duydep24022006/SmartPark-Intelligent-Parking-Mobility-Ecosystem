@@ -3,56 +3,29 @@ package com.smartpark.modules.finance.service;
 import com.smartpark.common.api.ApiException;
 import com.smartpark.common.api.ErrorCode;
 import com.smartpark.common.domain.RoleName;
-import com.smartpark.common.security.SmartParkPrincipal;
 import com.smartpark.common.security.TenantAuthorizationService;
-import com.smartpark.common.security.TokenHasher;
-import com.smartpark.modules.audit.service.AuditService;
-import com.smartpark.modules.finance.dto.request.AssistedTopupRequest;
 import com.smartpark.modules.finance.dto.response.AssistedTopupHistoryItemDto;
-import com.smartpark.modules.finance.dto.response.AssistedTopupResponse;
 import com.smartpark.modules.finance.dto.response.PartnerFinanceOverviewDto;
 import com.smartpark.modules.finance.dto.response.PartnerSettlementSummaryDto;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
 import java.sql.Timestamp;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 
-/**
- * Live Partner Finance, Shift Cash & Assisted Customer Wallet Top-Up Service (SRS A20-A27, BE-08, BE-09).
- * All balances and revenue figures are calculated directly from PostgreSQL tables;
- * assisted top-up locks the recipient wallet FOR UPDATE, enforces idempotency,
- * binds to an open cashier shift (chk_payments_cash_requires_shift), and appends to wallet_transactions.
- */
+/** Read-only Partner finance and historical assisted top-up records. */
 @Service
 public class PartnerFinanceService {
 
-    private static final long MIN_TOPUP_VND = 10_000L;
-    private static final long MAX_TOPUP_VND = 5_000_000L;
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-
     private final JdbcTemplate jdbcTemplate;
     private final TenantAuthorizationService tenantAuthorizationService;
-    private final AuditService auditService;
-    private final Clock clock;
 
     public PartnerFinanceService(JdbcTemplate jdbcTemplate,
-                                 TenantAuthorizationService tenantAuthorizationService,
-                                 AuditService auditService,
-                                 Clock clock) {
+                                 TenantAuthorizationService tenantAuthorizationService) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantAuthorizationService = tenantAuthorizationService;
-        this.auditService = auditService;
-        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -142,164 +115,10 @@ public class PartnerFinanceService {
         );
     }
 
-    @Transactional
-    public AssistedTopupResponse assistedTopup(UUID lotId, AssistedTopupRequest request, String headerIdempotencyKey) {
-        SmartParkPrincipal principal = tenantAuthorizationService.requirePartnerLotAccess(
-                lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD
-        );
-        if (request == null || request.recipientSmartId() == null || request.recipientSmartId().isBlank()) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Vui lòng nhập SmartID khách hàng cần nạp hộ");
-        }
-        if (request.amount() < MIN_TOPUP_VND || request.amount() > MAX_TOPUP_VND) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số tiền nạp hộ phải nằm trong khoảng 10.000 ₫ đến 5.000.000 ₫");
-        }
-
-        String recipientSmartId = request.recipientSmartId().trim().toUpperCase(Locale.ROOT);
-        String rawIdem = (headerIdempotencyKey != null && !headerIdempotencyKey.isBlank())
-                ? headerIdempotencyKey.trim()
-                : (request.idempotencyKey() != null && !request.idempotencyKey().isBlank()
-                ? request.idempotencyKey().trim()
-                : "AUTO-" + UUID.randomUUID());
-        if (rawIdem.length() > 80) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Idempotency-Key tối đa 80 ký tự");
-        }
-        // Use the full lot ID, without truncating the client key, within both VARCHAR(100) limits.
-        String scopedIdemKey = "ASSISTED2:" + TokenHasher.sha256Hex(lotId + ":" + rawIdem);
-        // Preserve replay of transactions written by the previous format, but only in their original lot.
-        String legacyIdemKey = "ASSISTED:" + lotId.toString().substring(0, 8) + ":" + rawIdem;
-
-        // Serialize concurrent replays with the same idempotency key
-        jdbcTemplate.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, scopedIdemKey);
-
-        List<Map<String, Object>> existingPayment = jdbcTemplate.queryForList("""
-                SELECT p.id AS payment_id, p.topup_order_id, t.code AS order_code,
-                       u.smart_id, u.full_name, p.amount,
-                       COALESCE(wt.balance_after, w.main_balance) AS receipt_balance
-                FROM payments p
-                JOIN topup_orders t ON t.id = p.topup_order_id
-                JOIN users u ON u.id = t.target_user_id
-                JOIN wallets w ON w.user_id = u.id
-                LEFT JOIN wallet_transactions wt ON wt.payment_id = p.id AND wt.entry_key = 'LEDGER:' || p.idempotency_key
-                WHERE p.idempotency_key IN (?, ?) AND p.lot_id = ? AND p.purpose = 'ASSISTED_TOPUP'
-                ORDER BY (p.idempotency_key = ?) DESC
-                """, scopedIdemKey, legacyIdemKey, lotId, scopedIdemKey);
-        if (!existingPayment.isEmpty()) {
-            Map<String, Object> row = existingPayment.getFirst();
-            if (!recipientSmartId.equalsIgnoreCase((String) row.get("smart_id"))
-                    || ((Number) row.get("amount")).longValue() != request.amount()) {
-                throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT);
-            }
-            return new AssistedTopupResponse(
-                    (UUID) row.get("payment_id"),
-                    (UUID) row.get("topup_order_id"),
-                    (String) row.get("order_code"),
-                    (String) row.get("smart_id"),
-                    (String) row.get("full_name"),
-                    ((Number) row.get("amount")).longValue(),
-                    ((Number) row.get("receipt_balance")).longValue(),
-                    true
-            );
-        }
-
-        List<Map<String, Object>> targetRows = jdbcTemplate.queryForList("""
-                SELECT u.id AS user_id, u.full_name, u.smart_id, u.status, w.id AS wallet_id, w.main_balance
-                FROM users u
-                JOIN wallets w ON w.user_id = u.id
-                WHERE UPPER(u.smart_id) = ?
-                FOR UPDATE OF w
-                """, recipientSmartId);
-        if (targetRows.isEmpty()) {
-            throw new ApiException(ErrorCode.NOT_FOUND, "Không tìm thấy ví SmartPark của khách hàng có SmartID " + recipientSmartId);
-        }
-        Map<String, Object> target = targetRows.getFirst();
-        if (!"ACTIVE".equals(target.get("status"))) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tài khoản " + recipientSmartId + " đang bị khóa, không thể nạp hộ ví");
-        }
-
-        UUID targetUserId = (UUID) target.get("user_id");
-        UUID walletId = (UUID) target.get("wallet_id");
-        String recipientName = (String) target.get("full_name");
-        long currentBalance = ((Number) target.get("main_balance")).longValue();
-        long nextBalance = currentBalance + request.amount();
-
-        UUID shiftId = ensureOpenShift(lotId, principal.userId());
-        Instant now = clock.instant();
-        UUID orderId = UUID.randomUUID();
-        UUID paymentId = UUID.randomUUID();
-        String orderCode = "AST" + (10000000 + SECURE_RANDOM.nextInt(90000000));
-
-        try {
-            jdbcTemplate.update("""
-                    INSERT INTO topup_orders
-                      (id, code, target_user_id, payer_user_id, service_type, provider, amount, bonus_amount, loyalty_points, status, expires_at, paid_at)
-                    VALUES (?, ?, ?, ?, 'ASSISTED_TOPUP', 'CASH', ?, 0, 0, 'SUCCESS', ?, ?)
-                    """, orderId, orderCode, targetUserId, principal.userId(), request.amount(),
-                    Timestamp.from(now.plus(15, ChronoUnit.MINUTES)), Timestamp.from(now));
-
-            jdbcTemplate.update("""
-                    INSERT INTO payments
-                      (id, lot_id, user_id, shift_id, topup_order_id, purpose, amount, provider, auth_method, status, idempotency_key, paid_at)
-                    VALUES (?, ?, ?, ?, ?, 'ASSISTED_TOPUP', ?, 'CASH', 'CASH', 'PAID', ?, ?)
-                    """, paymentId, lotId, targetUserId, shiftId, orderId, request.amount(), scopedIdemKey, Timestamp.from(now));
-
-            jdbcTemplate.update("UPDATE wallets SET main_balance = ? WHERE id = ?", nextBalance, walletId);
-
-            jdbcTemplate.update("""
-                    INSERT INTO wallet_transactions
-                      (wallet_id, payment_id, topup_order_id, balance_type, type, delta, balance_after, entry_key)
-                    VALUES (?, ?, ?, 'MAIN', 'TOPUP', ?, ?, ?)
-                    """, walletId, paymentId, orderId, request.amount(), nextBalance, "LEDGER:" + scopedIdemKey);
-        } catch (DataIntegrityViolationException ex) {
-            throw new ApiException(ErrorCode.VERSION_CONFLICT, "Giao dịch nạp hộ bị trùng khóa chống lặp, vui lòng kiểm tra lại lịch sử");
-        }
-
-        String note = (request.note() != null && !request.note().isBlank())
-                ? request.note().trim()
-                : "Nạp hộ tiền mặt tại quầy bãi cho " + recipientSmartId;
-        auditService.record(
-                principal.userId(),
-                lotId,
-                "PARTNER_ASSISTED_TOPUP",
-                "WALLET",
-                walletId,
-                Map.of("mainBalance", currentBalance),
-                Map.of("mainBalance", nextBalance, "amount", request.amount(), "recipientSmartId", recipientSmartId, "orderCode", orderCode),
-                note
-        );
-
-        return new AssistedTopupResponse(
-                paymentId,
-                orderId,
-                orderCode,
-                recipientSmartId,
-                recipientName,
-                request.amount(),
-                nextBalance,
-                false
-        );
-    }
-
-    private UUID ensureOpenShift(UUID lotId, UUID operatorUserId) {
-        List<UUID> openShifts = jdbcTemplate.queryForList(
-                "SELECT id FROM shifts WHERE lot_id = ? AND guard_id = ? AND status = 'OPEN' LIMIT 1",
-                UUID.class, lotId, operatorUserId
-        );
-        if (!openShifts.isEmpty()) {
-            return openShifts.getFirst();
-        }
-        UUID shiftId = UUID.randomUUID();
-        try {
-            jdbcTemplate.update(
-                    "INSERT INTO shifts (id, lot_id, guard_id, opening_cash, status) VALUES (?, ?, ?, 0, 'OPEN')",
-                    shiftId, lotId, operatorUserId
-            );
-            return shiftId;
-        } catch (DataIntegrityViolationException ex) {
-            return jdbcTemplate.queryForObject(
-                    "SELECT id FROM shifts WHERE lot_id = ? AND guard_id = ? AND status = 'OPEN' LIMIT 1",
-                    UUID.class, lotId, operatorUserId
-            );
-        }
+    /** Compatibility tombstone: authorize scope, but never credit a wallet or replay a mutation. */
+    public void rejectRetiredAssistedTopup(UUID lotId) {
+        tenantAuthorizationService.requirePartnerLotAccess(lotId, RoleName.OWNER, RoleName.MANAGER, RoleName.GUARD);
+        throw new ApiException(ErrorCode.ASSISTED_TOPUP_RETIRED);
     }
 
     private long queryLong(String sql, Object... args) {

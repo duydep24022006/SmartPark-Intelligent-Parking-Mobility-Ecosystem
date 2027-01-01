@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -123,69 +124,33 @@ class AssistedTopupSecurityIntegrationTest {
     }
 
     @Test
-    void changedAmountRequiresConflictWithoutAnotherCredit() throws Exception {
+    void retiredOperationNeverCreatesNewWalletCredit() throws Exception {
         var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
-        topup(owner, LOT_A, "same-amount-key", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk());
-        topup(owner, LOT_A, "same-amount-key", "SP-T-DRIVER-A", 30000)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
-        assertThat(balance(driverA)).isEqualTo(120000);
-        assertThat(ledgerCount()).isEqualTo(1);
+        topup(owner, LOT_A, "retired-key", "SP-T-DRIVER-A", 20000)
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("ASSISTED_TOPUP_RETIRED"));
+        assertThat(balance(driverA)).isEqualTo(100000);
+        assertThat(ledgerCount()).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payments",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM topup_orders",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM shifts",Long.class)).isZero();
     }
-
     @Test
-    void changedRecipientRequiresConflictWithoutDisclosingOriginalReceipt() throws Exception {
+    void changedAmountOrRecipientAndDifferentLotsRemainRetired() throws Exception {
         var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
-        topup(owner, LOT_A, "same-recipient-key", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk());
-        topup(owner, LOT_A, "same-recipient-key", "SP-T-DRIVER-B", 20000)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
-        assertThat(balance(driverA)).isEqualTo(120000);
+        var other = principal(ownerB, PortalType.PARTNER, RoleName.OWNER, LOT_B);
+        topup(owner, LOT_A, "same-key", "SP-T-DRIVER-A", 20000).andExpect(status().isGone());
+        topup(owner, LOT_A, "same-key", "SP-T-DRIVER-A", 30000).andExpect(status().isGone());
+        topup(owner, LOT_A, "same-key", "SP-T-DRIVER-B", 20000).andExpect(status().isGone());
+        topup(other, LOT_B, "same-key", "SP-T-DRIVER-B", 20000).andExpect(status().isGone());
+        topup(owner, LOT_A, "a".repeat(80), "SP-T-DRIVER-A", 20000).andExpect(status().isGone());
+        assertThat(balance(driverA)).isEqualTo(100000);
         assertThat(balance(driverB)).isEqualTo(100000);
-        assertThat(ledgerCount()).isEqualTo(1);
+        assertThat(ledgerCount()).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payments",Long.class)).isZero();
     }
 
     @Test
-    void differentLotsWithSameUuidPrefixHaveIndependentKeys() throws Exception {
-        var a = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
-        var b = principal(ownerB, PortalType.PARTNER, RoleName.OWNER, LOT_B);
-        topup(a, LOT_A, "same-client-key", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk());
-        topup(b, LOT_B, "same-client-key", "SP-T-DRIVER-B", 20000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.idempotentReplay").value(false));
-        assertThat(balance(driverA)).isEqualTo(120000);
-        assertThat(balance(driverB)).isEqualTo(120000);
-        assertThat(ledgerCount()).isEqualTo(2);
-    }
-
-    @Test
-    void maximumAcceptedHeaderKeyFitsPaymentAndLedgerWithoutTruncation() throws Exception {
-        var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
-        String key = "a".repeat(80);
-        topup(owner, LOT_A, key, "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk());
-        topup(owner, LOT_A, key, "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.idempotentReplay").value(true));
-        assertThat(balance(driverA)).isEqualTo(120000);
-        assertThat(ledgerCount()).isEqualTo(1);
-    }
-
-    @Test
-    void replayReturnsOriginalReceiptBalanceAfterAnotherTopup() throws Exception {
-        var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
-        topup(owner, LOT_A, "original", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.newMainBalance").value(120000));
-        topup(owner, LOT_A, "later", "SP-T-DRIVER-A", 30000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.newMainBalance").value(150000));
-        topup(owner, LOT_A, "original", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.newMainBalance").value(120000))
-                .andExpect(jsonPath("$.idempotentReplay").value(true));
-        assertThat(balance(driverA)).isEqualTo(150000);
-        assertThat(ledgerCount()).isEqualTo(2);
-    }
-
-    @Test
-    void legacyPaymentKeyRemainsReplayableWithoutAnotherCredit() throws Exception {
+    void historicalPaymentRemainsReadableButPostCannotReplayOrCredit() throws Exception {
         UUID shift = UUID.randomUUID();
         UUID order = UUID.randomUUID();
         UUID payment = UUID.randomUUID();
@@ -206,8 +171,12 @@ class AssistedTopupSecurityIntegrationTest {
                 """, payment, order, "LEDGER:" + legacy, driverA);
         var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
         topup(owner, LOT_A, "legacy-key", "SP-T-DRIVER-A", 20000)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.paymentId").value(payment.toString()))
-                .andExpect(jsonPath("$.idempotentReplay").value(true));
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("ASSISTED_TOPUP_RETIRED"));
+        mvc.perform(get("/api/v1/partner/lots/{lotId}/finance",LOT_A).with(authentication(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.assistedTopupCashVnd").value(20000))
+                .andExpect(jsonPath("$.recentAssistedTopups[0].paymentId").value(payment.toString()));
+        mvc.perform(get("/api/v1/partner/lots/{lotId}/finance",LOT_B).with(authentication(owner)))
+                .andExpect(status().isForbidden());
         assertThat(balance(driverA)).isEqualTo(120000);
         assertThat(ledgerCount()).isEqualTo(1);
     }
@@ -225,7 +194,7 @@ class AssistedTopupSecurityIntegrationTest {
     }
 
     @Test
-    void concurrentIdenticalRetriesCreditOnlyOnce() throws Exception {
+    void concurrentIdenticalRetriesCannotCredit() throws Exception {
         var owner = principal(ownerA, PortalType.PARTNER, RoleName.OWNER, LOT_A);
         var start = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -236,14 +205,14 @@ class AssistedTopupSecurityIntegrationTest {
             start.countDown();
             var resultA = first.get(30, TimeUnit.SECONDS);
             var resultB = second.get(30, TimeUnit.SECONDS);
-            assertThat(resultA.getStatus()).isEqualTo(200);
-            assertThat(resultB.getStatus()).isEqualTo(200);
+            assertThat(resultA.getStatus()).isEqualTo(410);
+            assertThat(resultB.getStatus()).isEqualTo(410);
             var bodyA = mapper.readTree(resultA.getContentAsString());
             var bodyB = mapper.readTree(resultB.getContentAsString());
-            assertThat(bodyA.path("paymentId").asText()).isNotBlank().isEqualTo(bodyB.path("paymentId").asText());
-            assertThat(bodyA.path("idempotentReplay").asBoolean()).isNotEqualTo(bodyB.path("idempotentReplay").asBoolean());
+            assertThat(bodyA.path("code").asText()).isEqualTo("ASSISTED_TOPUP_RETIRED");
+            assertThat(bodyB.path("code").asText()).isEqualTo("ASSISTED_TOPUP_RETIRED");
         }
-        assertThat(balance(driverA)).isEqualTo(120000);
-        assertThat(ledgerCount()).isEqualTo(1);
+        assertThat(balance(driverA)).isEqualTo(100000);
+        assertThat(ledgerCount()).isZero();
     }
 }
