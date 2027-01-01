@@ -24,7 +24,9 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
-  outputFileTracingRoot: path.join(__dirname, "../.."),
+  // Vercel supplies the checkout root for Git and CLI deployments. Keep the
+  // Client workspace root for local builds when the platform has not set it.
+  outputFileTracingRoot: process.env.NEXT_PRIVATE_OUTPUT_TRACE_ROOT || path.join(__dirname, "../.."),
   experimental: {
     optimizePackageImports: ["lucide-react", "@smartpark/ui"],
   },
