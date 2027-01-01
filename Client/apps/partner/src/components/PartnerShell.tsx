@@ -30,6 +30,7 @@ const PARTNER_NAV = [
   { href: "/", label: "1. Tổng quan", breadcrumb: "Tổng quan", icon: LayoutDashboard },
   { href: "/operations", label: "2. Vận hành bãi xe", breadcrumb: "Vận hành bãi xe", icon: CarFront },
   { href: "/residents", label: "3. Khách hàng và cư dân", breadcrumb: "Khách hàng & cư dân", icon: Building2 },
+  { href: "/reports", label: "Thống kê bãi xe", breadcrumb: "Thống kê", icon: LayoutDashboard },
   { href: "/finance", label: "4. Tài chính", breadcrumb: "Tài chính", icon: Banknote },
   { href: "/services", label: "5. Dịch vụ và kinh doanh", breadcrumb: "Dịch vụ & kinh doanh", icon: Sparkles },
   { href: "/staff", label: "6. Nhân sự và ca trực", breadcrumb: "Nhân sự & ca trực", icon: UsersRound },
@@ -97,7 +98,7 @@ export function PartnerShell({
       g.lotId === selectedLotId && g.role === role && (g.role === "OWNER" || g.role === "MANAGER")));
   const moreItems = PARTNER_NAV.filter(item =>
     !MOBILE_BOTTOM_NAV.some(primary => primary.href === item.href) &&
-    (item.href !== "/settings" || role !== "GUARD") && (item.href !== "/tariffs" || tariffNavAllowed)
+    (item.href !== "/settings" || role !== "GUARD") && (!["/tariffs","/reports"].includes(item.href) || tariffNavAllowed)
   );
   const closeMore = useCallback(() => {
     if (moreDialog.current?.open) {
@@ -197,7 +198,7 @@ export function PartnerShell({
           aria-label="Điều hướng SmartPark Partner"
           className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-4"
         >
-          {PARTNER_NAV.filter(item => item.href !== "/tariffs" || tariffNavAllowed).map((item) => {
+          {PARTNER_NAV.filter(item => !["/tariffs","/reports"].includes(item.href) || tariffNavAllowed).map((item) => {
             const Icon = item.icon;
             const active = isItemActive(item.href);
             const pending = isItemPending(item.href);

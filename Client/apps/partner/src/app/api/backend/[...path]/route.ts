@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { partnerOtpEnabled, configuredPartnerOtpOrigins } from "@/features/identity/partner-otp-config";
+import { parseReport, rangeDays } from "@/features/reports/activity-report";
 import { isPartnerOtpAuthResponse } from "@/features/identity/partner-otp-api";
 
 const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
@@ -122,6 +123,25 @@ async function proxyRequest(
     );
   }
 
+  const reportNamespace=/^api\/v1\/partner\/lots\/[^/]+\/reports(?:\/|$)/i.test(pathWithoutMatrixParams);
+  const reportRoute=/^api\/v1\/partner\/lots\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/reports\/activity$/.exec(cleanRelPath);
+  const report=reportRoute!==null;
+  const reportError=(code:string,status:number)=>NextResponse.json({code},{status,headers:{"Cache-Control":"no-store"}});
+  const params=request.nextUrl.searchParams;
+  const reportRange={from:params.get("from")??"",to:params.get("to")??""};
+  if(reportNamespace){
+    if(!report)return reportError("VALIDATION_ERROR",400);
+    if(request.method!=="GET")return reportError("METHOD_NOT_ALLOWED",405);
+    if(params.size!==2||params.getAll("from").length!==1||params.getAll("to").length!==1||!rangeDays(reportRange))
+      return reportError("VALIDATION_ERROR",400);
+    const authorization=request.headers.get("authorization");
+    if(!authorization||!/^Bearer [A-Za-z0-9._~+\/-]+={0,2}$/.test(authorization))return reportError("AUTH_REQUIRED",401);
+    const length=request.headers.get("content-length");
+    if(request.body!==null||(length!==null&&length!=="0")||request.headers.has("transfer-encoding"))
+      return reportError("VALIDATION_ERROR",400);
+    const site=request.headers.get("sec-fetch-site");
+    if(site!==null&&site!=="same-origin")return reportError("FORBIDDEN",403);
+  }
   const handoverNamespace = /^api\/v1\/partner\/lots\/[^/]+\/handover(?:\/|$)/.test(cleanRelPath);
   const handover = HANDOVER_ROUTE.test(cleanRelPath);
   const handoverJson = (code: string, status: number) => NextResponse.json({code}, {status, headers: {"Cache-Control": "no-store"}});
@@ -133,7 +153,7 @@ async function proxyRequest(
   const binaryUpload = Boolean(evidenceRoute?.[1]);
   const binaryContent = Boolean(evidenceRoute?.[2]);
   const json = (body: unknown, init: ResponseInit) => {
-    if(!evidence && !emailOtp && !privateWalkIn && !handover)return NextResponse.json(body,init);
+    if(!evidence && !emailOtp && !privateWalkIn && !handover && !report)return NextResponse.json(body,init);
     const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
     return NextResponse.json(body,{...init,headers});
   };
@@ -200,10 +220,10 @@ async function proxyRequest(
       targetUrl.protocol !== "https:" || baseUrl.username || baseUrl.password)) {
     return json({ code: "STAGING_UNAVAILABLE" }, { status: 503 });
   }
-  if (privateWalkIn && (baseUrl.username || baseUrl.password)) return json({code:"DEPENDENCY_UNAVAILABLE"},{status:503});
+  if ((privateWalkIn || report) && (baseUrl.username || baseUrl.password)) return json({code:"DEPENDENCY_UNAVAILABLE"},{status:503});
   const forwardHeaders = new Headers();
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
-  for (const name of ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"]) {
+  for (const name of (report ? ["authorization"] : ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"])) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
   }
@@ -216,7 +236,7 @@ async function proxyRequest(
     if (otpOrigin) forwardHeaders.set("Origin", otpOrigin);
     if (otpSite) forwardHeaders.set("Sec-Fetch-Site", otpSite);
   }
-  const rawCookie = emailOtp || privateWalkIn || handover ? null : request.headers.get("cookie");
+  const rawCookie = emailOtp || privateWalkIn || handover || report ? null : request.headers.get("cookie");
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|;\s*)sp_refresh_partner=([^;]+)/);
     if (match) {
@@ -262,11 +282,11 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled || evidence || emailOtp || privateWalkIn || handover ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || evidence || emailOtp || privateWalkIn || handover || report ? { redirect: "error" as const } : {}),
     });
 
     const resHeaders = new Headers();
-    if(evidence || emailOtp || privateWalkIn || handover)resHeaders.set("Cache-Control","no-store");
+    if(evidence || emailOtp || privateWalkIn || handover || report)resHeaders.set("Cache-Control","no-store");
     let responseBody: string | ArrayBuffer;
     if(privateWalkIn){
       if(!upstream.body || upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
@@ -353,6 +373,17 @@ async function proxyRequest(
       const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
       if(!bytes || !bytes.byteLength)return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
       responseBody=bytes;
+    } else if(report){
+      if(!upstream.ok)return reportError(upstream.status===401?"AUTH_REQUIRED":upstream.status===403?"FORBIDDEN":"REPORT_UNAVAILABLE",upstream.status);
+      if(upstream.status!==200||upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
+        return reportError("INVALID_REPORT_RESPONSE",502);
+      const bytes=await readLimitedBytes(upstream.body,64*1024,false);
+      if(!bytes)return reportError("INVALID_REPORT_RESPONSE",502);
+      try {
+        const decoded=parseReport(JSON.parse(new TextDecoder().decode(bytes)),reportRoute![1]!,reportRange);
+        if(!decoded)return reportError("INVALID_REPORT_RESPONSE",502);
+        return NextResponse.json(decoded,{status:200,headers:{"Cache-Control":"no-store"}});
+      }catch{return reportError("INVALID_REPORT_RESPONSE",502);}
     } else if(handover){
       const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
       if(contentType!=="application/json" || (upstream.ok && upstream.status!==200))return handoverJson("INVALID_HANDOVER_RESPONSE",502);
@@ -394,7 +425,7 @@ async function proxyRequest(
     }
     const setCookies = upstream.headers.getSetCookie();
     for (const cookieStr of setCookies) {
-      if (!privateWalkIn && !handover && (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr)))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
+      if (!privateWalkIn && !handover && !report && (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr)))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
     }
 
     return new NextResponse(responseBody, { status: upstream.status, headers: resHeaders });

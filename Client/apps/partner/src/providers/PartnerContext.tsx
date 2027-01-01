@@ -140,6 +140,7 @@ interface PartnerStateValue {
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
   walkInEntryRequestLive: (scope: WalkInScope, action: WalkInAction) => Promise<WalkInResult>;
   readHandover: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
+  readActivityReport: (lotId: string, role: PartnerRole, operatorId: string, from: string, to: string, signal: AbortSignal) => Promise<ApiResult<unknown>>;
   readLotCapacity: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
   requestPlateOcrLive: (scope: EvidenceScope & { role: PartnerRole }, image: string, signal: AbortSignal) => Promise<Response>;
   liveResidents: LiveResidentRoom[];
@@ -1114,6 +1115,11 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
   const readLotCapacity = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, signal?: AbortSignal) =>
     readScopedSnapshot("/api/v1/partner/lots",lotId,requestedRole,operatorId,signal),[readScopedSnapshot]);
 
+  const readActivityReport = useCallback((lotId: string, requestedRole: PartnerRole, operatorId: string, from: string, to: string, signal: AbortSignal) => {
+    if(requestedRole!=="OWNER"&&requestedRole!=="MANAGER") return Promise.resolve({ok:false,status:403});
+    return readScopedSnapshot(`/api/v1/partner/lots/${lotId}/reports/activity?${new URLSearchParams({from,to})}`,lotId,requestedRole,operatorId,signal);
+  },[readScopedSnapshot]);
+
   // Read-only workspace with latest-request and exact actor/lot/role/epoch checks.
   // An in-flight response may revoke proof while offline, but can never establish fresh offline permission.
   const readGateWorkspace = useCallback(async (lotId: string, requestedRole: PartnerRole): Promise<GateWorkspace | null> => {
@@ -1512,6 +1518,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       walkInEntryRequestLive,
       readHandover,
       readLotCapacity,
+      readActivityReport,
       requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,
@@ -1573,6 +1580,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       walkInEntryRequestLive,
       readHandover,
       readLotCapacity,
+      readActivityReport,
       requestPlateOcrLive,
       gateWorkspaceRevision,
       entryAdmission,
