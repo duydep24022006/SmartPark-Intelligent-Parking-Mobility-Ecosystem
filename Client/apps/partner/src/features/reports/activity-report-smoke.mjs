@@ -22,7 +22,7 @@ const upstream=createServer(async(req,res)=>{
  calls.push({lot,from,to});let n=lot===A?17:28;
  if(mode==="hold"&&lot===A&&!release){firstHeld?.();await new Promise(r=>release=r);n=99;}
  if(mode==="error"){res.writeHead(503,{"content-type":"application/json"});res.end('{"code":"UNAVAILABLE"}');return;}
- const result=sample(mode==="wrong"?B:lot,from,to,n);
+ const result=sample(mode==="wrong"?B:lot,from,to,mode==="zero"?0:n);
  if(mode==="malformed")result.vehicles[0].entries=9;
  if(mode==="nullcapacity")result.currentCapacity=null;
  res.writeHead(200,{"content-type":"application/json","set-cookie":"sp_refresh_token=synthetic-invalid","cache-control":"public, max-age=100"});
@@ -69,8 +69,10 @@ try{
  });
  for(const width of [360,390,1024,1440])await check("actual UI manager report "+width,async()=>{
   const t=await page(width,()=>[{role:"MANAGER",lotId:A},{role:"OWNER",lotId:B}]);try{
-   await t.p.locator("[data-report-results]").getByText("17",{exact:true}).waitFor();
+   await t.p.getByLabel("Hoạt động trong kỳ").locator("dl").first().getByText("17",{exact:true}).waitFor();
    assert.equal(await t.p.getByText("9.007.199.254.740.993 đ",{exact:true}).count(),1);
+   assert.equal(await t.p.locator("[data-donut]").count(),2);
+   assert.equal(await t.p.getByRole("table",{name:"Lượt xe vào và ra ghi nhận theo từng ngày"}).locator("tbody tr").count(),7);
    assert(await t.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    assert.deepEqual(t.errors,[]);
   }finally{await t.ctx.close();}
@@ -78,20 +80,29 @@ try{
  await check("held A→B→A never revives old report, offline and unknown capacity",async()=>{
   const t=await page(390,()=>[{role:"OWNER",lotId:A},{role:"MANAGER",lotId:B}]);const p=t.p;
   try{
-   await p.locator("[data-report-results]").getByText("17",{exact:true}).waitFor();
+   await p.getByLabel("Hoạt động trong kỳ").locator("dl").first().getByText("17",{exact:true}).waitFor();
    mode="hold";const started=new Promise(r=>firstHeld=r);await p.getByRole("button",{name:"Xem báo cáo"}).click();await started;
    const selector=p.locator("select").first();await selector.selectOption(B);
-   await p.locator("[data-report-results]").getByText("28",{exact:true}).waitFor();
-   mode="valid";await selector.selectOption(A);await p.locator("[data-report-results]").getByText("17",{exact:true}).waitFor();release();release=null;
+   await p.getByLabel("Hoạt động trong kỳ").locator("dl").first().getByText("28",{exact:true}).waitFor();
+   mode="valid";await selector.selectOption(A);await p.getByLabel("Hoạt động trong kỳ").locator("dl").first().getByText("17",{exact:true}).waitFor();release();release=null;
    await p.waitForTimeout(300);assert.equal(await p.locator("[data-report-results]").getByText("99",{exact:true}).count(),0);
    mode="nullcapacity";await p.getByRole("button",{name:"Xem báo cáo"}).click();await p.getByLabel("Sức chứa hiện tại").getByText("Chưa xác nhận",{exact:true}).first().waitFor();
    await p.evaluate(()=>window.syntheticOnline(false));assert.equal(await p.locator("[data-report-results]").count(),0);
    assert.deepEqual(t.errors,[]);mode="valid";
   }finally{await t.ctx.close();}
  });
+ await check("zero activity shows neutral donuts without fabricated proportions",async()=>{
+  mode="zero";const t=await page(390,()=>[{role:"OWNER",lotId:A}]);try{
+   await t.p.getByText("Không có lượt ghi nhận trong kỳ; chưa có tỷ trọng.",{exact:true}).first().waitFor();
+   assert.equal(await t.p.getByText("Không có lượt ghi nhận trong kỳ; chưa có tỷ trọng.",{exact:true}).count(),2);
+   assert.equal(await t.p.locator("[data-donut] svg circle").count(),2);
+   assert.equal(await t.p.locator("[data-donut] svg [stroke-dasharray]").count(),0);
+   assert.equal(await t.p.getByRole("table",{name:"Lượt xe vào và ra ghi nhận theo từng ngày"}).locator("tbody td").getByText("0",{exact:true}).count(),14);
+  }finally{mode="valid";await t.ctx.close();}
+ });
  await check("same-lot refreshed role loss clears report, no privileged fetch",async()=>{
   let role="OWNER";const t=await page(390,()=>[{role,lotId:A}]);try{
-   await t.p.locator("[data-report-results]").getByText("17",{exact:true}).waitFor();
+   await t.p.getByLabel("Hoạt động trong kỳ").locator("dl").first().getByText("17",{exact:true}).waitFor();
    role="GUARD";await t.p.clock.fastForward(481000);await t.p.getByRole("link",{name:"Xem bàn giao ca của tôi"}).waitFor();
    assert.equal(await t.p.locator("[data-report-results]").count(),0);
   }finally{await t.ctx.close();}

@@ -15,27 +15,70 @@ function Metric({label,value}:{label:string;value:string}){
   <dt className="text-sm text-text-secondary">{label}</dt><dd className="mt-1 break-words text-lg font-semibold text-primary-navy">{value}</dd>
  </div>;
 }
+type DonutSegment={label:string;value:bigint;color:string;detail?:string};
+const activityColors=["#1d4ed8","#b45309"] as const;
+const vehicleColors={MOTORBIKE:"#1d4ed8",CAR:"#0e7490",BICYCLE:"#7c3aed",EBIKE:"#b45309",TRUCK:"#475569"};
+function Donut({title,caption,segments}:{title:string;caption:string;segments:DonutSegment[]}){
+ const total=segments.reduce((n,s)=>n+s.value,0n);
+ // Exact integer counts stay in the legend. Ratios approximate only SVG geometry.
+ const arc=(value:bigint)=>total===0n?0:Number(value*100000000n/total)/1000000;
+ const percent=(value:bigint)=>total===0n?"—":(Number((value*1000n+total/2n)/total)/10).toLocaleString("vi-VN",{minimumFractionDigits:1,maximumFractionDigits:1})+"%";
+ let offset=0;
+ return <figure className="min-w-0 rounded-xl border border-border-default bg-surface p-4 sm:p-5">
+  <figcaption><h3 className="font-title text-base font-semibold text-primary-navy">{title}</h3><p className="mt-1 text-sm text-text-secondary">{caption}</p></figcaption>
+  <div className="mt-4 grid min-w-0 items-center gap-4 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]">
+   <div className="relative mx-auto w-full max-w-[10rem]" data-donut>
+    <svg aria-hidden="true" viewBox="0 0 160 160" className="w-full">
+     <circle cx="80" cy="80" r="62" fill="none" stroke="#e2e8f0" strokeWidth="20"/>
+     {segments.map(s=>{
+       const length=arc(s.value),start=offset;offset+=length;
+       return length>0?<circle key={s.label} cx="80" cy="80" r="62" pathLength="100" fill="none" stroke={s.color}
+         strokeWidth="20" strokeDasharray={`${length} ${100-length}`} strokeDashoffset={-start} transform="rotate(-90 80 80)"/>:null;
+     })}
+    </svg>
+    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 text-center">
+     <span className="max-w-full break-all font-title text-xl font-bold leading-tight text-primary-navy sm:text-2xl">{fmt(total)}</span>
+     <span className="text-xs text-text-secondary">Tổng lượt</span>
+    </div>
+   </div>
+   <ul className="min-w-0 divide-y divide-border-default" aria-label={title+" — chú giải"}>
+    {segments.map(s=><li key={s.label} className="flex min-w-0 items-start gap-2 py-2">
+     <span aria-hidden="true" className="mt-1 h-3 w-3 shrink-0 rounded-sm" style={{backgroundColor:s.color}}/>
+     <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold text-text-main">{s.label}</p>{s.detail&&<p className="text-xs text-text-secondary">{s.detail}</p>}</div>
+     <div className="shrink-0 text-right"><p className="text-sm font-semibold tabular-nums">{fmt(s.value)}</p><p className="text-xs text-text-secondary">{percent(s.value)}</p></div>
+    </li>)}
+   </ul>
+  </div>
+  {total===0n&&<p className="mt-2 text-sm text-text-secondary">Không có lượt ghi nhận trong kỳ; chưa có tỷ trọng.</p>}
+ </figure>;
+}
 function Results({report:r}:{report:ActivityReport}){
- const total=(key:"entries"|"exits")=>fmt(r.days.reduce((n,d)=>n+BigInt(d[key]),0n));
- const max=Math.max(1,...r.days.flatMap(d=>[d.entries,d.exits]));
+ const sum=(key:"entries"|"exits")=>r.days.reduce((n,d)=>n+BigInt(d[key]),0n);
+ const entries=sum("entries"),exits=sum("exits");
  const p=r.currentPresence,c=r.currentCapacity;
  return <div className="space-y-6" data-report-results>
   <section className="space-y-3" aria-label="Hoạt động trong kỳ">
    <h2 className="text-lg font-semibold">Hoạt động ghi nhận từ {r.from} đến {r.to}</h2>
    <p className="text-sm text-text-secondary">Theo ngày Hà Nội; số phiên xe ghi nhận, không phải phép đo thiết bị cổng.</p>
-   <dl className="grid grid-cols-2 gap-3"><Metric label="Lượt xe vào" value={total("entries")}/><Metric label="Lượt xe ra" value={total("exits")}/></dl>
-   <div className="rounded-lg border border-border-default bg-surface p-3">
-    <h3 className="font-semibold">Lượt xe theo ngày</h3>
-    <ul className="mt-3 space-y-3">{r.days.map(d=><li key={d.date} className="grid gap-1 sm:grid-cols-[7rem_minmax(0,1fr)]">
-     <span className="text-sm">{d.date}</span>
-     <div className="min-w-0 space-y-1">{(["entries","exits"] as const).map((k)=><div key={k} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-      <div aria-hidden="true" className="h-2 rounded bg-surface-subtle"><div className={k==="entries"?"h-2 rounded bg-action-blue":"h-2 rounded bg-brand-yellow"} style={{width:(100*d[k]/max)+"%"}}/></div>
-      <span className="text-xs">{k==="entries"?"Vào":"Ra"} {fmt(d[k])}</span>
-     </div>)}</div>
-    </li>)}</ul>
+   <dl className="grid grid-cols-2 gap-3"><Metric label="Lượt xe vào" value={fmt(entries)}/><Metric label="Lượt xe ra" value={fmt(exits)}/></dl>
+   <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+    <Donut title="Tỷ trọng lượt vào / ra" caption="Mẫu số: tổng lượt vào + ra ghi nhận (không phải sức chứa)." segments={[
+      {label:"Lượt vào",value:entries,color:activityColors[0]},{label:"Lượt ra",value:exits,color:activityColors[1]}
+    ]}/>
+    <Donut title="Cơ cấu phương tiện" caption="Tỷ trọng theo tổng lượt vào + ra của từng loại xe." segments={r.vehicles.map(v=>({
+      label:types[v.type],value:BigInt(v.entries)+BigInt(v.exits),color:vehicleColors[v.type],detail:fmt(v.entries)+" vào · "+fmt(v.exits)+" ra"
+    }))}/>
    </div>
-   <h3 className="font-semibold">Theo loại phương tiện</h3>
-   <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{r.vehicles.map(v=><Metric key={v.type} label={types[v.type]} value={fmt(v.entries)+" vào · "+fmt(v.exits)+" ra"}/>)}</dl>
+   <section className="rounded-xl border border-border-default bg-surface p-3 sm:p-4" aria-label="Chi tiết theo ngày">
+    <h3 className="font-semibold text-primary-navy">Chi tiết theo ngày</h3>
+    <div className="mt-2 max-h-[18rem] overflow-y-auto">
+     <table className="w-full text-sm tabular-nums">
+      <caption className="sr-only">Lượt xe vào và ra ghi nhận theo từng ngày</caption>
+      <thead className="sticky top-0 bg-surface-subtle text-text-secondary"><tr><th scope="col" className="px-2 py-2 text-left">Ngày</th><th scope="col" className="px-2 py-2 text-right">Lượt vào</th><th scope="col" className="px-2 py-2 text-right">Lượt ra</th></tr></thead>
+      <tbody className="divide-y divide-border-default">{r.days.map(d=><tr key={d.date}><th scope="row" className="px-2 py-2 text-left font-medium">{d.date}</th><td className="px-2 py-2 text-right text-action-blue">{fmt(d.entries)}</td><td className="px-2 py-2 text-right text-text-main">{fmt(d.exits)}</td></tr>)}</tbody>
+     </table>
+    </div>
+   </section>
   </section>
   <section className="space-y-3" aria-label="Sức chứa hiện tại">
    <h2 className="text-lg font-semibold">Sức chứa hiện tại (không theo kỳ lọc)</h2>
