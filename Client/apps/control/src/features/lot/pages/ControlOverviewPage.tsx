@@ -8,6 +8,8 @@ import { RefreshCw } from "lucide-react";
 import { ControlShell } from "@/components/ControlShell";
 import { useControlRole } from "@/providers/RoleContext";
 import { isOverviewConfirmed, overviewStatusText } from "@/features/lot/types/control-overview-sources";
+import { ControlOperationalReport } from "@/features/lot/components/ControlOperationalReport";
+import type { OperationalReport } from "@/features/lot/types/control-operational-report";
 
 type LotFilter = "all" | "commercial" | "residential";
 
@@ -63,6 +65,24 @@ export default function ControlDashboardPage() {
       statusLabel: STATUS_LABELS[lot.status] ?? lot.status,
     };
   });
+  const operationalReport: OperationalReport = {
+    role,
+    sources: [
+      { key: "lots", label: "Bãi xe", confirmed: lotsConfirmed, status: sourceText(lotListStatus), scope: lotsConfirmed ? `${number(lots.length)} bãi đã tải, không theo bộ lọc bên dưới` : "Danh sách bãi được phép xem",
+        metrics: [{ label: "Bãi đang hoạt động", value: activeLots }, { label: "Bãi đã tải", value: lots.length }, { label: "Tổng sức chứa", value: capacity }, { label: "Đang đỗ", value: present }, { label: "Giữ chỗ", value: held }] },
+      { key: "sessions", label: "Phiên gửi xe", confirmed: sessionsConfirmed, status: sourceText(overviewReadStates.sessions), scope: sessionsConfirmed ? `${number(sessions.length)} phiên đã tải (tối đa 100)` : "Giới hạn đọc tối đa 100 phiên",
+        metrics: [{ label: "Phiên chưa kết thúc", value: openSessions }] },
+      { key: "partners", label: "Hồ sơ đối tác", confirmed: partnersConfirmed, status: sourceText(overviewReadStates.partners), scope: partnersConfirmed ? `${number(partners.length)} hồ sơ đã tải (tối đa 50)` : "Giới hạn đọc tối đa 50 hồ sơ",
+        metrics: [{ label: "Hồ sơ chờ duyệt", value: pendingPartners }] },
+      { key: "vehicles", label: "KYC phương tiện", confirmed: vehiclesConfirmed, status: sourceText(overviewReadStates.kyc), scope: vehiclesConfirmed ? `${number(vehicles.length)} hồ sơ đã tải (tối đa 50)` : "Giới hạn đọc tối đa 50 hồ sơ",
+        metrics: [{ label: "Hồ sơ chờ xử lý", value: pendingVehicles }] },
+      { key: "monitoring", label: "Giám sát kỹ thuật", confirmed: monitoring !== null, status: monitoring ? "Đã xác nhận dữ liệu tải về" : !backendConnected ? "Chưa xác nhận dữ liệu" : monitoringState === "loading" ? "Đang tải" : "Không thể xác nhận dữ liệu",
+        scope: "Dữ liệu giám sát, không phải xác nhận hoạt động vật lý trực tiếp",
+        metrics: [{ label: "Tổng thiết bị", value: monitoring?.totalDevices ?? null }, { label: "Thiết bị hoạt động", value: monitoring?.onlineDevices ?? null }, { label: "Thiết bị cần chú ý", value: monitoring?.warningDevices ?? null }, { label: "Sự cố đang mở", value: monitoring?.openIncidents ?? null }] },
+    ],
+    lots: effectiveLots,
+  };
+
   const visibleLots = effectiveLots.filter((lot) => lotFilter === "all" || lot.group === lotFilter);
   const tabs = [
     { key: "all", label: "Tất cả", count: effectiveLots.length },
@@ -148,6 +168,8 @@ export default function ControlDashboardPage() {
           <KpiCard label="Sự cố kỹ thuật đang mở" value={monitoring ? number(monitoring.openIncidents) : unknown} hint="Tổng toàn mạng; chưa có chi tiết từng sự cố." />
         </div>
       </section>
+
+      <ControlOperationalReport report={operationalReport} />
 
       <section aria-label="Việc cần xử lý" className="flex flex-wrap gap-2">
         <Link href="/partners" className="inline-flex min-h-[44px] items-center rounded-md bg-action-blue px-4 py-2 text-sm font-semibold text-white hover:bg-action-blue-hover">Xem hồ sơ đối tác</Link>

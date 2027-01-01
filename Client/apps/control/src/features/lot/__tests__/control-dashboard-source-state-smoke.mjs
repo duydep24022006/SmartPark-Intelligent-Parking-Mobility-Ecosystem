@@ -1,5 +1,6 @@
 // Actual production browser, all backend routes intercepted. No real administrative action or data.
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import {createRequire} from "node:module";
 const {chromium}=createRequire(import.meta.url)("playwright");
 const origin=process.env.CONTROL_DASHBOARD_SOURCE_URL||"http://127.0.0.1:3487";
@@ -23,12 +24,13 @@ async function run(name,opts,fn){if(process.env.CASE_FILTER&&!name.includes(proc
   if(path.endsWith("/auth/refresh")){state.auths++;return r.fulfill({json:{accessToken:"synthetic-"+state.auths,userId:state.actor,fullName:"Synthetic operator",roles:[{role:state.role}]}});}
   if(m!=="GET"){state.writes.push(m+" "+path);return r.abort();}
   const key=path.split("/").at(-1),token=q.headers().authorization;state.reads.push({key,token});
+  if(key==="monitoring"&&typeof state.modes[key]==="number")return r.fulfill({status:state.modes[key],json:{message:"Synthetic unavailable"}});
   if(key==="monitoring")return r.fulfill({json:{totalDevices:0,onlineDevices:0,warningDevices:0,avgLatencySec:null,openIncidents:0,hasLiveHardwareTelemetry:false,devices:[]}});
   if(Object.hasOwn(data,key)){
     const mode=state.modes[key],rows=data[key];if(state.holdKeys.has(key)||(state.holdFirst===key&&state.reads.filter(x=>x.key===key).length===1))await state.hold.promise;
     if(typeof mode==="number")return r.fulfill({status:mode,json:{message:"Synthetic unavailable"}});
     if(mode==="null")return r.fulfill({json:[null]});if(mode==="object")return r.fulfill({json:{rows}});if(mode==="duplicate")return r.fulfill({json:[rows[0],rows[0]]});if(mode==="badStatus")return r.fulfill({json:[{...rows[0],[key==="postpaid"?"creditStatus":"status"]:"UNKNOWN"}]});
-    if(mode==="empty")return r.fulfill({json:[]});return r.fulfill({json:rows});
+    if(mode==="formula")return r.fulfill({json:[{...rows[0],name:'=1+1,"demo"'},...rows.slice(1)]});if(mode==="empty")return r.fulfill({json:[]});return r.fulfill({json:rows});
   }
   return r.fulfill({json:[]});});
  const card=label=>p.getByText(label,{exact:true}).locator(".."),refresh=p.getByRole("button",{name:"Tải lại dữ liệu",exact:true}),banner=p.getByText("Chưa xác nhận đầy đủ số liệu điều hành.",{exact:true});
@@ -49,5 +51,47 @@ try{
  await run("token renewal clears old counts and alerts before new actor data",{rotate:true},async t=>{await t.populated();t.state.actor=V;for(const k of keys){t.state.modes[k]="empty";t.state.holdKeys.add(k);}await t.rotate();await t.banner.waitFor();assert.match(await t.sessionCard().innerText(),/Chưa có dữ liệu/);assert.match(await t.pendingCard().innerText(),/Chưa có dữ liệu/);const alert=await t.bell();assert.equal(await alert.getByRole("link").count(),0);t.state.hold.release();await until(async()=> (await t.pendingCard().innerText()).includes("\n0\n"));assert.match(await t.sessionCard().innerText(),/\n0\n/);await alert.getByText("Không có nhóm cảnh báo trong các nguồn đang theo dõi đã xác nhận.",{exact:true}).waitFor();});
  await run("held old actor session read cannot attach after new token",{rotate:true,holdFirst:"sessions"},async t=>{await until(()=>t.state.reads.some(r=>r.key==="sessions"));t.state.actor=V;for(const k of keys)t.state.modes[k]="empty";await t.rotate();await until(async()=> (await t.pendingCard().innerText()).includes("\n0\n"));assert.match(await t.sessionCard().innerText(),/\n0\n/);t.state.hold.release();await sleep(350);assert.match(await t.sessionCard().innerText(),/\n0\n/);assert.match(await t.pendingCard().innerText(),/\n0\n/);});
  await run("support no finance route while existing authorized Bell reads remain",{role:"SYS_SUPPORT",width:390},async t=>{await t.populated();assert.equal(await t.p.locator("main").getByRole("link",{name:"Xem đối soát tài chính"}).count(),0);const alert=await t.bell();await alert.getByText(/1 tài khoản Ví trả sau/).waitFor();assert.equal(await alert.getByText(/Chưa xác nhận đầy đủ nguồn cảnh báo/).count(),0);});
+
+ await run("operational report actual CSV and limited scope 360",{width:360},async t=>{
+   await t.populated();
+   const region=t.p.getByRole("region",{name:"Báo cáo vận hành hiện tại"}),button=region.getByRole("button",{name:"Xuất báo cáo CSV"});
+   await until(async()=>(await region.innerText()).includes("5/5"));
+   const file=t.p.waitForEvent("download");await button.click();const download=await file;
+   assert.match(download.suggestedFilename(),/^smartpark-bao-cao-van-hanh-\d{4}-\d{2}-\d{2}\.csv$/);
+   const csv=await readFile(await download.path(),"utf8");
+   assert.match(csv,/"Bãi xe","Bãi đang hoạt động","1"/);
+   assert.match(csv,/"Bãi xe","Tổng sức chứa","30"/);
+   assert.match(csv,/"Phiên gửi xe","Phiên chưa kết thúc","1".*tối đa 100/);
+   assert.match(csv,/"Giám sát kỹ thuật","Tổng thiết bị","0"/);
+   assert.match(csv,/"Chi tiết bãi","Synthetic active A","Đang đỗ","4"/);
+   assert(!csv.includes("SYNTH-PLATE"));assert(!csv.includes("Synthetic owner"));assert(!csv.includes("Synthetic customer"));
+ });
+ await run("operational report partial scope support and formula escaping 1024",{width:1024,role:"SYS_SUPPORT",modes:{lots:"formula",sessions:503,"kyc-vehicles":403}},async t=>{
+   const region=t.p.getByRole("region",{name:"Báo cáo vận hành hiện tại"}),button=region.getByRole("button",{name:"Xuất báo cáo CSV"});
+   await until(async()=>(await region.innerText()).includes("3/5"));
+   await region.getByText("Chưa xác nhận quyền xem",{exact:true}).waitFor();
+   const file=t.p.waitForEvent("download");await button.click();const csv=await readFile(await (await file).path(),"utf8");
+   assert.match(csv,/"Phiên gửi xe","Phiên chưa kết thúc","","Không thể xác nhận dữ liệu"/);
+   assert.match(csv,/"KYC phương tiện","Hồ sơ chờ xử lý","","Chưa xác nhận quyền xem"/);
+   assert(csv.includes('"\'=1+1,""demo"""'));
+   assert(!csv.includes("SYNTH-PLATE"));assert(!csv.includes("Synthetic owner"));
+ });
+ await run("operational report all sources unavailable disables download",{width:390,modes:{lots:503,sessions:503,partners:403,"kyc-vehicles":503,monitoring:503}},async t=>{
+   const region=t.p.getByRole("region",{name:"Báo cáo vận hành hiện tại"}),button=region.getByRole("button",{name:"Xuất báo cáo CSV"});
+   await t.banner.waitFor();await until(async()=>(await region.innerText()).includes("0/5"));
+   assert(await button.isDisabled());assert.match(await region.innerText(),/Chưa có dữ liệu được phép xuất/);
+ });
+ await run("operational report actor rotation cannot export prior lot rows",{width:390,rotate:true},async t=>{
+   await t.populated();t.state.actor=V;
+   for(const k of ["lots",...keys]){t.state.modes[k]="empty";t.state.holdKeys.add(k);}await t.rotate();await t.banner.waitFor();
+   const region=t.p.getByRole("region",{name:"Báo cáo vận hành hiện tại"}),button=region.getByRole("button",{name:"Xuất báo cáo CSV"});
+   await until(async()=>(await region.innerText()).includes("1/5"));
+   const first=t.p.waitForEvent("download");await button.click();const partial=await readFile(await (await first).path(),"utf8");
+   assert(!partial.includes("Synthetic active A"));assert.match(partial,/"Bãi xe","Bãi đã tải",""/);
+   t.state.hold.release();await until(async()=>(await region.innerText()).includes("5/5"));
+   const second=t.p.waitForEvent("download");await button.click();const empty=await readFile(await (await second).path(),"utf8");
+   assert.match(empty,/"Bãi xe","Bãi đã tải","0"/);assert(!empty.includes("Synthetic active A"));
+ });
+
 }finally{await browser.close();}
 console.log(JSON.stringify({checks:results.length,pass:results.filter(x=>x[1]).length,red:results.filter(x=>!x[1]).length}));if(results.some(x=>!x[1]))process.exitCode=1;
