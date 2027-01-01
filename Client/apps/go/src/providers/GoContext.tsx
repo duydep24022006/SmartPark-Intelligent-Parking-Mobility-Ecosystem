@@ -69,6 +69,7 @@ interface GoStateValue {
   toggleAutoPayLive: (enabled: boolean) => Promise<{ ok: boolean; message: string }>;
   sessionPaid: boolean;
   sessionPricingFreshness: SessionPricingFreshness;
+  offlineVoucherReferenceAllowed: boolean;
   activeSessionId: string | null;
   activeSession: GoActiveSession | null;
   sessionHistory: LiveGoDashboard["sessions"];
@@ -248,6 +249,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const [autoPay, setAutoPay] = useState(false);
   const [sessionPaid, setSessionPaid] = useState(false);
   const [sessionPricingFreshness, setSessionPricingFreshnessState] = useState<SessionPricingFreshness>("idle");
+  const [offlineVoucherReferenceAllowed, setOfflineVoucherReferenceAllowed] = useState(false);
   const sessionPricingFreshnessRef = useRef<SessionPricingFreshness>("idle");
   const sessionPricingSnapshotRef = useRef<GoActiveSession | null>(null);
   const dashboardResponseGeneration = useRef(new WeakMap<object, number>());
@@ -286,6 +288,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
   const saveToken = useCallback((token: string | null) => {
     if (!token) {
       setSessionPricingFreshness("idle");
+      setOfflineVoucherReferenceAllowed(false);
       sessionPricingSnapshotRef.current = null;
       setLoyaltyOverview(null);
       setLoyaltyStatus("idle");
@@ -568,8 +571,15 @@ export function GoProvider({ children }: { children: ReactNode }) {
           smartParkFetch<LiveGoDashboard>("/api/v1/me/dashboard", { token }).then((dashRes) => {
             if (!current()) return;
             if (dashRes.ok && dashRes.data && Array.isArray(dashRes.data.sessions)) {
-              if (applyDashboard(dashRes.data)) setSessionPricingFreshness("ready");
+              if (applyDashboard(dashRes.data)) {
+                setOfflineVoucherReferenceAllowed(true);
+                setSessionPricingFreshness("ready");
+              }
             } else {
+              // Only a transient network/gateway outage may retain a previously
+              // authorised reference. A denial stays revoked through later outages
+              // until a new successful dashboard read for the current actor.
+              if (![0, 502, 503, 504].includes(dashRes.status)) setOfflineVoucherReferenceAllowed(false);
               setSessionPricingFreshness("error");
             }
           }),
@@ -1170,6 +1180,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       toggleAutoPayLive,
       sessionPaid,
       sessionPricingFreshness,
+      offlineVoucherReferenceAllowed,
       activeSessionId,
       activeSession,
       sessionHistory,
@@ -1239,6 +1250,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       autoPay,
       sessionPaid,
       sessionPricingFreshness,
+      offlineVoucherReferenceAllowed,
       activeSessionId,
       activeSession,
       sessionHistory,
