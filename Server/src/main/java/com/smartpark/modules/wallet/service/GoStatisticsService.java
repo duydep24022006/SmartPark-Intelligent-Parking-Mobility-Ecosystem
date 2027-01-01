@@ -55,15 +55,15 @@ public class GoStatisticsService {
                 start, end, start, end, userId, start, end, start, end);
         var reservations = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE status='PENDING') AS pending,
-                       count(*) FILTER (WHERE status='CONFIRMED') AS confirmed,
+                       count(*) FILTER (WHERE status='CONFIRMED' AND hold_until>?) AS confirmed,
                        count(*) FILTER (WHERE status='CHECKED_IN') AS checked_in,
                        count(*) FILTER (WHERE status='CANCELLED') AS cancelled,
-                       count(*) FILTER (WHERE status='EXPIRED') AS expired,
+                       count(*) FILTER (WHERE status='EXPIRED' OR (status='CONFIRMED' AND hold_until<=?)) AS expired,
                        count(*) FILTER (WHERE status='NO_SHOW') AS no_show
                 FROM reservations WHERE user_id=? AND created_at>=? AND created_at<?
                 """, (rs,n)->new GoStatisticsDto.ReservationCounts(rs.getLong("pending"),rs.getLong("confirmed"),
                 rs.getLong("checked_in"),rs.getLong("cancelled"),rs.getLong("expired"),rs.getLong("no_show")),
-                userId,start,end);
+                end,end,userId,start,end);
 
         // Ledger movements, not total spending. Never combine payments/refunds and linked ledger rows,
         // or add CREDIT disbursement/repayment to MAIN movements (that would double count).

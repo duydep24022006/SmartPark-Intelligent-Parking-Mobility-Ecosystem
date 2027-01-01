@@ -287,9 +287,9 @@ export default function GateSimulatorPage() {
       instruction: "Sức chứa bãi xe đã được giải phóng. Làn cổng sẵn sàng đón phương tiện tiếp theo.", barrierOpen: false });
   }
 
-  // Exactly one physical scanner is mounted; a lease change stops the old stream.
+  // At most one eligible physical scanner is mounted; a lease change stops the old stream.
   // The inactive lane keeps its evidence draft and inputs, not its stale OCR suggestion.
-  const scanner = direction === "EXIT" && pricingPending ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Phiên đang chờ tính phí; tạm dừng quét mã và xác nhận xe ra.</p> : !captureMode ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Không có tính năng camera được xác nhận cho bãi này. Nhập biển số và mã vé trực tiếp; không cần thiết bị cố định.</p> : focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
+  const scanner = direction === "EXIT" && pricingPending ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Phiên đang chờ tính phí; tạm dừng quét mã và xác nhận xe ra.</p> : !captureMode ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Không có tính năng camera được xác nhận cho bãi này. Nhập biển số và mã vé trực tiếp; không cần thiết bị cố định.</p> : direction === "EXIT" && !selectedSettleReady ? <p className="rounded-lg bg-surface-bg p-3 text-sm">Chọn phiên xe đã được xác nhận để bật camera làn ra. Chưa cần mở camera lúc này.</p> : focusedBusy ? <p className="rounded-lg bg-surface-bg p-3 text-xs">Làn đang xử lý. Có thể dùng camera ở làn còn lại.</p> : (
     <div className="flex flex-col gap-2">
     {!policy.ocr && policy.qr && policy.photo && <div className="flex flex-wrap gap-2" role="group" aria-label="Chọn mục đích dùng camera">
       <button type="button" aria-pressed={captureMode === "QR"} className="min-h-11 rounded-lg border px-3 text-sm" onClick={() => setCaptureChoice("QR")}>Quét mã QR</button>

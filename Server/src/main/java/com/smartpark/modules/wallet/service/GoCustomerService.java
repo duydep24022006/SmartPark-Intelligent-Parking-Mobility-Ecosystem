@@ -86,6 +86,7 @@ public class GoCustomerService {
     public GoDashboardResponse getDashboard() {
         SmartParkPrincipal principal = tenantAuthorizationService.requireGoUser();
         UUID userId = principal.userId();
+        Instant asOf = clock.instant().truncatedTo(ChronoUnit.MICROS);
 
         // UC23: occupancy already ignores expired holds. Persist the same boundary on access.
         // Only the transaction winning CONFIRMED -> EXPIRED can release the hold.
@@ -97,17 +98,18 @@ public class GoCustomerService {
                 )
                 UPDATE capacity_holds h SET status = 'EXPIRED'
                 FROM expired e WHERE h.reservation_id = e.id AND h.status = 'HELD'
-                """, userId, Timestamp.from(clock.instant()));
+                """, userId, Timestamp.from(asOf));
 
-        return assembleDashboard(userId);
+        return assembleDashboard(userId, asOf);
     }
 
     // Write transactions may already hold row locks. Never expire unrelated reservations here.
     GoDashboardResponse dashboardForMutation() {
-        return assembleDashboard(tenantAuthorizationService.requireGoUser().userId());
+        return assembleDashboard(tenantAuthorizationService.requireGoUser().userId(),
+                clock.instant().truncatedTo(ChronoUnit.MICROS));
     }
 
-    private GoDashboardResponse assembleDashboard(UUID userId) {
+    private GoDashboardResponse assembleDashboard(UUID userId, Instant asOf) {
         Map<String, Object> user = jdbcTemplate.queryForMap(
                 "SELECT id, smart_id, full_name, email, phone FROM users WHERE id = ?",
                 userId
@@ -170,7 +172,9 @@ public class GoCustomerService {
 
         List<ReservationDto> reservations = jdbcTemplate.query("""
                 SELECT r.id, r.lot_id, l.name AS lot_name, v.plate_normalized, r.vehicle_type,
-                       r.arrival_at, r.hold_until, r.status
+                       r.arrival_at, r.hold_until,
+                       CASE WHEN r.status = 'CONFIRMED' AND r.hold_until <= ?
+                            THEN 'EXPIRED' ELSE r.status END AS status
                 FROM reservations r
                 JOIN lots l ON l.id = r.lot_id
                 JOIN vehicles v ON v.id = r.vehicle_id
@@ -186,7 +190,7 @@ public class GoCustomerService {
                 toInstant(rs.getTimestamp("arrival_at")),
                 toInstant(rs.getTimestamp("hold_until")),
                 rs.getString("status")
-        ), userId);
+        ), Timestamp.from(asOf), userId);
 
         List<WalletTxnDto> transactions = wallet.walletId() == null ? List.of() : jdbcTemplate.query("""
                 SELECT id, created_at, balance_type, type, delta, balance_after
