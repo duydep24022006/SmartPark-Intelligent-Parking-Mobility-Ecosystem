@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
-const origin="http://127.0.0.1:3401";
+const origin=process.env.GATE_CAPABILITY_TEST_ORIGIN||"http://127.0.0.1:3401";assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
 const A="11000000-0000-4000-8000-000000000001", B="11000000-0000-4000-8000-000000000002", sid="33000000-0000-4000-8000-000000000001";
 const MANUAL=["MANUAL_ENTRY"], SEMI=["MANUAL_ENTRY","QR_SCAN","PHOTO_CAPTURE"], AUTO=[...SEMI,"ALPR","AUTO_BARRIER"];
 const marker =Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAYAAABS3GwHAAAAAklEQVR4AewaftIAAATXSURBVO3BQXIDRxIEwYgy/P/LubwK2weMEQNCqnQ3P6haaqhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKhabKha7MHNVL5ZEk5UTpJwonJFEl6l8g5JOFH5Zkm4y1C12FC12FC12FC12FC12IM/koRPU3lVEk5U3kHlVUk4UTlJwm8l4dNUPm2oWmyoWmyoWmyoWuzBF1F5hyT8lspJEk5UTpLwWyonSfg0lXdIwjcYqhYbqhYbqhYbqhYbqhZ7UEdJOFE5ScKJykkSnqmcJOEKlZMk1D8NVYsNVYsNVYsNVYsNVYs9qEuScKJyhcqrVOoeQ9ViQ9ViQ9ViQ9ViQ9ViD75IEr6FykkSTpJwonKShFepXJGEuyThv2SoWmyoWmyoWmyoWmyoWuzBH1H5L1E5ScKJyrMkXJGEE5WTJLxKZYOharGharGharGhajHzg/o4lVcl4QqVkyTUPw1Viw1Viw1Viw1Viw1Viz24mcpJEp6pnCThHVRelYR3UHlVEk5UPk3lJAlXqJwk4ZnKSRLuMlQtNlQtNlQtNlQtNlQtZn7wB1R+KwknKidJeKZykoQTlSuScKJylyTcReUkCVeoPEvCpw1Viw1Viw1Viw1Viw1Vi5kffDmVK5JwovIsCXdSeVUS3kHlLkk4UbkiCc9UTpJwl6FqsaFqsaFqsaFqsaFqMfODP6DyLAlXqFyRhGcqfyEJz1ROknCicpKEK1Q+LQnfYKhabKhabKhabKhabKha7MG/gMoVSThReZaEE5WTJJyonCTht1SuULkiCb+lcoXKsyR82lC12FC12FC12FC12IN/gSRcoXKShN9SOUnCpyXhHVSeJeFE5SQJv6VykoS7DFWLDVWLDVWLDVWLDVWLmR/cSOUuSThReVUSTlROknCFykkS7qJykoQTlbsk4ZsNVYsNVYsNVYsNVYsNVYs9uFkSXqVykoR3SMIzlXdQOUnCq1ROknCicpKEK5LwWyonKidJ+AZD1WJD1WJD1WJD1WJD1WLmBzdS+S9JwhUqd0nCicq3SMKJyquScJeharGharGharGharGhajHzg/o/Ku+QhBOVT0vCb6mcJOFE5VVJ+LSharGharGharGharGharEHN1P5Zkn4dkk4UXkHlWdJuFMSvsFQtdhQtdhQtdhQtdiDP5KET1N5VRKuUDlRuUsSTlSuSMJvqZwk4ZsNVYsNVYsNVYsNVYsNVYs9+CIq75CEu6icJOEKlVepnCThCpW7JOFE5SQJz1ROknCXoWqxoWqxoWqxoWqxoWqxB/UWKidJOEnCM5U7JeFE5VkSTlTukoRPG6oWG6oWG6oWG6oWG6oWe1BHKidJOFE5Ufm0JJyonCThmcqdVF6VhLsMVYsNVYsNVYsNVYsNVYs9+CJJ+BZJuFMSnqmcJOFE5YoknKg8S8KdkvBM5dOGqsWGqsWGqsWGqsUe/BGVb6ZyRRJOVF6VhBOVK5JwovIqlZMknKhcofINhqrFhqrFhqrFhqrFhqrFzA+qlhqqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFhuqFvsf3Rmoig6eEsIAAAAASUVORK5CYII=","base64");
@@ -10,7 +10,7 @@ const deferred=()=>{let release;const promise=new Promise(r=>release=r);return {
 const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{channel:"chrome"})});
 let checks=0;
 const pass=(label)=>{checks++;console.log("PASS",label)};
-async function setup(width, mode, caps, {role="GUARD", status=200, wrong=false, wrongRole=false, noAction=false, delay=false}={}) {
+async function setup(width, mode, caps, {role="GUARD", status=200, wrong=false, wrongRole=false, noAction=false, delay=false, configVersion=2}={}) {
  const ctx=await browser.newContext({viewport:{width,height:844},isMobile:width<500,hasTouch:width<500});
  const p=await ctx.newPage();p.setDefaultTimeout(15000);
  const errors=[], unexpected=[], writes=[], requests=[], completed=[];let overrideStatus=status,wrongLot=wrong,roleMismatch=wrongRole,hold=delay?deferred():null;
@@ -28,7 +28,7 @@ async function setup(width, mode, caps, {role="GUARD", status=200, wrong=false, 
    const lot=path.split("/").at(-2);requests.push(lot);
    if(lot===A&&hold){const h=hold;hold=null;await h.promise;}
    const enabled=lot===A?caps:MANUAL;response=lot===A?overrideStatus:200;
-   json={lotId:wrongLot&&lot===A?B:lot,operatingMode:lot===A?mode:"MANUAL",configVersion:2,actorRoles:[roleMismatch&&lot===A?"OWNER":role],enabledCapabilities:enabled,
+   json={lotId:wrongLot&&lot===A?B:lot,operatingMode:lot===A?mode:"MANUAL",configVersion,actorRoles:[roleMismatch&&lot===A?"OWNER":role],enabledCapabilities:enabled,
      allowedActions:[...(!noAction||lot===B ? ["GATE_MANUAL_ENTRY","GATE_MANUAL_EXIT"] : []),...(enabled.includes("QR_SCAN")?["GATE_QR_SCAN"]:[])]};
   }else if(path.endsWith("/capabilities"))json={lotId:path.split("/").at(-2),configVersion:2,capabilities:[]};
   else if(path.endsWith("/sessions")&&m==="GET")json=path.includes(A)?[row]:[];
@@ -53,6 +53,16 @@ async function run(label,width,mode,caps,opts,fn){
  finally{t.release();await t.ctx.close();}
 }
 try{
+ await run("Fresh V001 version 0 MANUAL confirms entry without camera",390,"MANUAL",["MANUAL_ENTRY","CASH_PAYMENT","MULTI_GATE"],{configVersion:0},async t=>{
+  await t.confirmed();assert.equal(await t.enter.isEnabled(),true);assert.equal(await t.p.locator('input[type=file]').count(),0);
+  assert.equal(await t.p.evaluate(()=>window.__syntheticMedia),0);assert.equal(t.writes.length,0);
+ });
+ await run("Fresh version 0 explicit QR and photo enables only configured camera controls",390,"SEMI_AUTOMATED",SEMI,{configVersion:0},async t=>{
+  await t.confirmed();await t.entry.getByRole("button",{name:/Mở Camera quét QR/}).waitFor();
+  await t.entry.getByRole("button",{name:"Chụp ảnh xe",exact:true}).click();
+  await t.entry.getByRole("button",{name:"Mở Camera chụp ảnh xe",exact:true}).waitFor();
+  assert.equal(await t.enter.isEnabled(),true);assert.equal(await t.p.evaluate(()=>window.__syntheticMedia),0);assert.equal(t.writes.length,0);
+ });
  await run("MANUAL household GUARD 360 no equipment, explicit manual entry/QR exit",360,"MANUAL",MANUAL,{},async t=>{
   await t.confirmed();assert.equal(await t.p.locator('input[type=file]').count(),0);assert.equal(await t.p.getByRole("switch").count(),0);
   assert.equal(await t.enter.isEnabled(),true);await t.entry.getByLabel("Biển số xe vào *").fill("DEMO-MANUAL");await t.enter.click();await t.entry.getByText("VÉ LƯỢT ĐIỆN TỬ VỪA PHÁT HÀNH",{exact:true}).waitFor();assert.equal(t.writes.length,1);

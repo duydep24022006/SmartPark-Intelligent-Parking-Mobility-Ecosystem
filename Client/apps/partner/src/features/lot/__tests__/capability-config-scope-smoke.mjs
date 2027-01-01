@@ -12,7 +12,7 @@ async function until(fn){for(let i=0;i<160;i++){if(await fn())return;await sleep
 function rec(name,pass,observed){records.push({name,pass:!!pass,observed});console.log(pass?"PASS":"RED",name,JSON.stringify(observed));}
 async function run(name,opts,fn){
  const ctx=await browser.newContext({viewport:{width:opts.width||390,height:844},isMobile:!opts.width||opts.width<500,hasTouch:!opts.width||opts.width<500});const p=await ctx.newPage();p.setDefaultTimeout(12000);
- const state={reads:[],patches:[],unexpected:[],errors:[],auths:0,patchHold:deferred(),lotHold:deferred(),error:opts.error,malformed:opts.malformed,mode:opts.mutation,server:{[A]:caps(A),[B]:caps(B)}};
+ const state={reads:[],patches:[],unexpected:[],errors:[],auths:0,patchHold:deferred(),lotHold:deferred(),error:opts.error,malformed:opts.malformed,mode:opts.mutation,server:{[A]:caps(A,opts.versionA??7),[B]:caps(B)}};
  p.on("pageerror",e=>state.errors.push(e.message));
  await ctx.route("**/*",async r=>{const q=r.request(),u=new URL(q.url()),path=u.pathname,m=q.method();if(u.hostname==="fonts.googleapis.com")return r.fulfill({contentType:"text/css",body:""});if(u.hostname==="tile.openstreetmap.org")return r.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a98cAAAAASUVORK5CYII=","base64")});if(u.origin!==origin)return r.abort();if(!path.startsWith("/api/"))return r.continue();
  if(path.includes("/auth/")&&m==="POST"){state.auths++;const role=opts.role||"OWNER";return r.fulfill({json:{accessToken:"synthetic-only",userId:uid,fullName:"Synthetic operator",roles:[{role,lotId:A},{role,lotId:B}]}});}
@@ -41,6 +41,11 @@ async function run(name,opts,fn){
 const noVersion=p=>p.getByText(/Phiên bản cấu hình v/).count();
 const version=(p,v)=>p.getByText(`Phiên bản cấu hình v${v}`,{exact:true});
 try{
+await run("fresh version zero config enables explicit edit and exact If-Match zero",{versionA:0},async({p,state,save,reason})=>{
+ await version(p,0).waitFor();assert.equal(await save.isEnabled(),true);await reason.fill("Synthetic camera enable");
+ await p.getByRole("checkbox",{name:"Chụp ảnh bằng chứng vào/ra"}).check();await save.click();await version(p,1).waitFor();
+ rec("initial If-Match zero and explicit version one receipt",state.patches.length===1&&state.patches[0].match==='"0"'&&await p.getByRole("checkbox",{name:"Chụp ảnh bằng chứng vào/ra"}).isChecked(),true);
+});
 for(const [label,opts] of [["503",{error:503}],["403",{error:403}],["malformed",{malformed:true}],["wrong lot",{malformed:"wrongLot"}],["duplicate capability",{malformed:"duplicate"}]])await run("invalid GET "+label,opts,async({p,state,save,reload})=>{
  await until(()=>state.reads.length>0);await p.getByText("Chưa xác nhận phiên bản cấu hình",{exact:true}).waitFor();await until(()=>reload.isEnabled());await sleep(250);
  rec("failed read "+label+" no invented version/mode/history or save",await noVersion(p)===0&&await save.count()===0&&await p.getByText(/Chưa có lần lưu nào/).count()===1&&state.patches.length===0,true);

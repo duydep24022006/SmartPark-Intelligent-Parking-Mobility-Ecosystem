@@ -24,7 +24,7 @@ function isKey(value: unknown): value is CapabilityKey {
   return typeof value === "string" && CAPABILITY_KEYS.some(key => key === value);
 }
 export function parseLotCapabilities(value: unknown, lotId: string): LiveCapabilitiesResponse | null {
-  if (!obj(value) || value.lotId !== lotId || !Number.isSafeInteger(value.configVersion) || Number(value.configVersion) < 1 ||
+  if (!obj(value) || value.lotId !== lotId || !Number.isSafeInteger(value.configVersion) || Number(value.configVersion) < 0 ||
       !MODES.some(mode => mode === value.operatingMode) || !PRESETS.some(preset => preset === value.uiPreset) ||
       !Array.isArray(value.capabilities) || value.capabilities.length !== CAPABILITY_KEYS.length ||
       !["lotName", "lotStatus", "lotType", "environment", "updatedAtUtc"].every(key =>

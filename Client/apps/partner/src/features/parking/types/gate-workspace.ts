@@ -14,7 +14,7 @@ export function parseGateWorkspace(value: unknown, lotId: string, role: string):
   const w = value as Record<string, unknown>;
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === "string");
   if (w.lotId !== lotId || !["MANUAL", "SEMI_AUTOMATED", "AUTOMATED"].includes(String(w.operatingMode)) ||
-      !Number.isSafeInteger(w.configVersion) || Number(w.configVersion) < 1 ||
+      !Number.isSafeInteger(w.configVersion) || Number(w.configVersion) < 0 ||
       !strings(w.actorRoles) || !w.actorRoles.includes(role) ||
       !strings(w.enabledCapabilities) || !strings(w.allowedActions)) return null;
   return w as unknown as GateWorkspace;
