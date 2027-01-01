@@ -32,12 +32,13 @@ function isAllowedPath(relPath: string): boolean {
 
 // Only the three approved gate-evidence routes use image/binary handling.
 const UUID_SEGMENT = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const HANDOVER_ROUTE = new RegExp(`^api/v1/partner/lots/${UUID_SEGMENT}/handover$`);
 const EVIDENCE_ROUTE = new RegExp(`^api/v1/partner/lots/${UUID_SEGMENT}/sessions/${UUID_SEGMENT}/evidence(?:/(ENTRY|EXIT)|/(${UUID_SEGMENT})/content)?$`);
-async function readLimitedBytes(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<ArrayBuffer | null> {
+async function readLimitedBytes(stream: ReadableStream<Uint8Array> | null, limit: number, waitForCancel = true): Promise<ArrayBuffer | null> {
   if(!stream) return new ArrayBuffer(0);
   const reader=stream.getReader();const chunks:Uint8Array[]=[];let size=0;
   try {
-    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();return null;}chunks.push(value);}
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){if(waitForCancel)await reader.cancel();else void reader.cancel().catch(()=>{});return null;}chunks.push(value);}
     const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return bytes.buffer;
   } finally {reader.releaseLock();}
 }
@@ -96,12 +97,18 @@ async function proxyRequest(
     );
   }
 
+  const handoverNamespace = /^api\/v1\/partner\/lots\/[^/]+\/handover(?:\/|$)/.test(cleanRelPath);
+  const handover = HANDOVER_ROUTE.test(cleanRelPath);
+  const handoverJson = (code: string, status: number) => NextResponse.json({code}, {status, headers: {"Cache-Control": "no-store"}});
+  if (handoverNamespace && !handover) return handoverJson("VALIDATION_ERROR", 400);
+  if (handover && request.method !== "GET") return handoverJson("METHOD_NOT_ALLOWED", 405);
+  if (handover && request.nextUrl.search) return handoverJson("VALIDATION_ERROR", 400);
   const evidenceRoute = EVIDENCE_ROUTE.exec(cleanRelPath);
   const evidence = evidenceRoute !== null;
   const binaryUpload = Boolean(evidenceRoute?.[1]);
   const binaryContent = Boolean(evidenceRoute?.[2]);
   const json = (body: unknown, init: ResponseInit) => {
-    if(!evidence && !emailOtp)return NextResponse.json(body,init);
+    if(!evidence && !emailOtp && !handover)return NextResponse.json(body,init);
     const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
     return NextResponse.json(body,{...init,headers});
   };
@@ -156,7 +163,7 @@ async function proxyRequest(
     if (otpOrigin) forwardHeaders.set("Origin", otpOrigin);
     if (otpSite) forwardHeaders.set("Sec-Fetch-Site", otpSite);
   }
-  const rawCookie = emailOtp ? null : request.headers.get("cookie");
+  const rawCookie = emailOtp || handover ? null : request.headers.get("cookie");
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|;\s*)sp_refresh_partner=([^;]+)/);
     if (match) {
@@ -186,11 +193,11 @@ async function proxyRequest(
       headers: forwardHeaders,
       body,
       cache: "no-store",
-      ...(stagingEnabled || evidence || emailOtp ? { redirect: "error" as const } : {}),
+      ...(stagingEnabled || evidence || emailOtp || handover ? { redirect: "error" as const } : {}),
     });
 
     const resHeaders = new Headers();
-    if(evidence || emailOtp)resHeaders.set("Cache-Control","no-store");
+    if(evidence || emailOtp || handover)resHeaders.set("Cache-Control","no-store");
     let responseBody: string | ArrayBuffer;
     if(binaryContent && upstream.ok){
       const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -199,6 +206,19 @@ async function proxyRequest(
       const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
       if(!bytes || !bytes.byteLength)return json({code:"INVALID_IMAGE_RESPONSE"},{status:502});
       responseBody=bytes;
+    } else if(handover){
+      const contentType=upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      if(contentType!=="application/json" || (upstream.ok && upstream.status!==200))return handoverJson("INVALID_HANDOVER_RESPONSE",502);
+      // Next fetch may tee the response; waiting for cancellation of just one branch can stall.
+      const bytes=await readLimitedBytes(upstream.body,128*1024,false);
+      if(!bytes)return handoverJson("HANDOVER_RESPONSE_TOO_LARGE",502);
+      responseBody=new TextDecoder().decode(bytes);
+      try {
+        const data=JSON.parse(responseBody);
+        if(!data || typeof data!=="object" || Array.isArray(data) ||
+            (upstream.ok && (typeof data.lotId!=="string" || data.lotId.toLowerCase()!==path[4]?.toLowerCase())))
+          return handoverJson("INVALID_HANDOVER_RESPONSE",502);
+      } catch { return handoverJson("INVALID_HANDOVER_RESPONSE",502); }
     } else if(evidence || emailOtp){
       const bytes=await readLimitedBytes(upstream.body,MAX_EVIDENCE_BYTES);
       if(!bytes)return json({code:"EVIDENCE_RESPONSE_TOO_LARGE"},{status:502});
@@ -227,7 +247,7 @@ async function proxyRequest(
     }
     const setCookies = upstream.headers.getSetCookie();
     for (const cookieStr of setCookies) {
-      if (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
+      if (!handover && (!emailOtp || (otpLogin && /^sp_refresh_token=/i.test(cookieStr)))) resHeaders.append("Set-Cookie", rewriteSetCookie(cookieStr));
     }
 
     return new NextResponse(responseBody, { status: upstream.status, headers: resHeaders });
