@@ -8,6 +8,7 @@ import { GoShell } from "@/components/GoShell";
 import { useGo } from "@/providers/GoContext";
 import { BookingArrivalCard } from "../components/BookingArrivalCard";
 import { BookingDeadlineReminder, confirmedHoldDeadline } from "../components/BookingDeadlineReminder";
+import { ReservationReminderPanel } from "../components/ReservationReminderPanel";
 
 function GoBookingContent() {
   const searchParams = useSearchParams();
@@ -113,6 +114,7 @@ function GoBookingContent() {
       ) : null}
 
       <BookingDeadlineReminder reservations={hasDashboard ? reservations : []} now={now} />
+      <ReservationReminderPanel />
 
       <form
         onSubmit={handleBook}

@@ -3,6 +3,7 @@
 import { Award, Bell } from "lucide-react";
 import { StatusBadge, formatShortVnTime, formatVnd } from "@smartpark/ui";
 import { useGo } from "@/providers/GoContext";
+import { ReservationReminderPanel } from "@/features/parking/components/ReservationReminderPanel";
 
 export function GoRewardsTab({
   onNotice,
@@ -71,6 +72,7 @@ export function GoRewardsTab({
         )}
       </section>
 
+      <ReservationReminderPanel linkToBooking />
       <section className="flex flex-col gap-2.5 rounded-xl border border-border-default bg-surface p-4">
         <div className="flex items-center gap-2">
           <Bell className="h-4 w-4 text-primary-navy" aria-hidden="true" />

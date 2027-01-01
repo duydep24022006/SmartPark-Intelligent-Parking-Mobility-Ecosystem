@@ -21,6 +21,7 @@ import { clearTopupRecovery, ensureTopupStorageOwner } from "@/features/wallet/l
 import { createTopupApi, type TopupApi } from "@/features/wallet/api/topup-api";
 import { isWalkInQrResult, type WalkInQrResult } from "@/features/parking/api/walk-in-entry";
 import type { GoStatistics, StatisticsPeriod } from "@/features/statistics/api/go-statistics";
+import type { ReservationReminderSummary } from "@/features/parking/api/reservation-reminders";
 import { readSessionFee, type GoDashboard as LiveGoDashboard, type GoPricingStatus, type SessionPricingFreshness } from "@/features/parking/lib/session-pricing";
 
 interface GoTransaction {
@@ -122,6 +123,7 @@ interface GoStateValue {
     newPassword: string
   ) => Promise<{ ok: boolean; message: string }>;
   refreshExtrasLive: () => Promise<void>;
+  getReservationRemindersLive: (expectedSmartId: string) => Promise<ApiResult<ReservationReminderSummary>>;
   getEmailOtpStatusLive: (expectedSmartId: string) => Promise<ApiResult<EmailOtpStatus>>;
   requestEmailEnrollmentLive: (expectedSmartId: string, currentPassword: string) => Promise<ApiResult<OtpChallenge>>;
   completeEmailEnrollmentLive: (expectedSmartId: string, challengeId: string, code: string, currentPassword: string) => Promise<ApiResult<{status: "EMAIL_VERIFIED"}>>;
@@ -1025,6 +1027,18 @@ export function GoProvider({ children }: { children: ReactNode }) {
     return authedFetch<{status:"EMAIL_VERIFIED"}>("/api/v1/me/email-otp/enroll/complete",{method:"POST",body:{challengeId,code,currentPassword},retryUnauthorized:false});
   }, [authedFetch,emailOtpScopeCurrent]);
 
+  // Bind this explicit read to the exact render/session, without exposing the token.
+  const reminderEpoch = sessionEpoch.current;
+  const getReservationRemindersLive = useCallback(async (expectedSmartId: string): Promise<ApiResult<ReservationReminderSummary>> => {
+    const actor = actorRef.current;
+    const current = () => Boolean(actor && actorRef.current && sameGoActor(actorRef.current, actor) &&
+      actor.smartId === expectedSmartId && tokenRef.current && !authTransition.current &&
+      !loggedOutRef.current && sessionEpoch.current === reminderEpoch);
+    if (!current()) return { ok: false, status: 401 };
+    const response = await authedFetch<ReservationReminderSummary>("/api/v1/me/reservation-reminders");
+    return current() ? response : { ok: false, status: 401 };
+  }, [authedFetch, reminderEpoch]);
+
   const refreshExtrasLive = useCallback(async () => {
     await refreshGoLive(tokenRef.current);
   }, [refreshGoLive]);
@@ -1195,6 +1209,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       updateProfileNameLive,
       changePasswordLive,
       refreshExtrasLive,
+      getReservationRemindersLive,
       getEmailOtpStatusLive,
       requestEmailEnrollmentLive,
       completeEmailEnrollmentLive,
@@ -1254,6 +1269,7 @@ export function GoProvider({ children }: { children: ReactNode }) {
       notifications,
       notificationsStatus,
       refreshExtrasLive,
+      getReservationRemindersLive,
       getEmailOtpStatusLive,
       requestEmailEnrollmentLive,
       completeEmailEnrollmentLive,
