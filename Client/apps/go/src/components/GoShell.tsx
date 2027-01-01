@@ -86,7 +86,7 @@ export function GoShell({
             >
               <Bell className="h-5 w-5 text-on-primary-navy" aria-hidden="true" />
               {unreadCount > 0 ? (
-                <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-yellow px-1 text-[10px] font-bold text-on-brand-yellow">
+                <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-yellow px-1 text-[0.625rem] font-bold text-on-brand-yellow">
                   {unreadCount > 9 ? "9+" : unreadCount}
                 </span>
               ) : null}
@@ -122,7 +122,7 @@ export function GoShell({
       {showBottomNav ? (
         <nav
           aria-label="Điều hướng SmartPark Go"
-          className="fixed bottom-0 left-0 right-0 z-40 mx-auto grid max-w-[430px] grid-cols-5 border-t border-border-default bg-surface px-2 py-2"
+          className={`fixed bottom-0 left-0 right-0 z-40 mx-auto grid max-w-[430px] border-t border-border-default bg-surface px-2 py-2 ${largeText ? "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)]" : "grid-cols-5"}`}
         >
           {GO_BOTTOM_NAV.map((item) => {
             const Icon = item.icon;
@@ -138,7 +138,7 @@ export function GoShell({
                   aria-current={pathname === item.href ? "page" : undefined}
                   aria-busy={pending ? "true" : undefined}
                   data-nav-pending={pending ? "true" : undefined}
-                  className="flex min-h-[48px] flex-col items-center justify-center gap-1 text-primary-navy"
+                  className="flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 text-center text-primary-navy"
                 >
                   <span
                     className={`flex h-9 w-9 items-center justify-center rounded-full bg-brand-yellow ${
@@ -160,7 +160,7 @@ export function GoShell({
                 aria-current={pathname === item.href ? "page" : undefined}
                 aria-busy={pending ? "true" : undefined}
                 data-nav-pending={pending ? "true" : undefined}
-                className={`flex min-h-[48px] flex-col items-center justify-center gap-1 ${
+                className={`flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-1 text-center ${
                   active ? "font-semibold text-action-blue" : "text-text-secondary"
                 }`}
               >

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   Activity,
   Bell,
@@ -53,6 +53,8 @@ const CONTROL_NAV_ITEMS: NavItem[] = [
   { href: "/settings", label: "13. Cấu hình nền tảng", breadcrumb: "Cấu hình nền tảng", icon: Sliders },
 ];
 
+const normalizeNavSearch = (value: string) => value.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+
 const ROLE_PROFILES: Record<PlatformRole, { initials: string; fullName: string; label: string }> = {
   SYS_ADMIN: { initials: "TH", fullName: "Trần Hoàng Nam", label: "Quản trị hệ thống" },
   SYS_ACCOUNTANT: { initials: "PH", fullName: "Phạm Thu Hà", label: "Kế toán nền tảng" },
@@ -92,6 +94,34 @@ export function ControlShell({
   const [globalSearch, setGlobalSearch] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
   const notificationButtonRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  const closeDrawer = useCallback(() => {
+    const dialog = drawerRef.current;
+    if (dialog?.open) {
+      dialog.close();
+      menuButtonRef.current?.focus();
+    }
+    setDrawerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const dialog = drawerRef.current;
+    if (!dialog) return;
+    const desktop = window.matchMedia("(min-width: 1280px)");
+    if (desktop.matches) { closeDrawer(); return; }
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Đóng menu điều hướng"]')?.focus();
+    const closeOnDesktop = () => { if (desktop.matches) closeDrawer(); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => {
+      desktop.removeEventListener("change", closeOnDesktop);
+      if (dialog.open) dialog.close();
+    };
+  }, [drawerOpen, closeDrawer]);
+
 
   function closeNotifications() {
     setNotifOpen(false);
@@ -112,8 +142,8 @@ export function ControlShell({
   const deferredGlobalSearch = useDeferredValue(globalSearch);
 
   const filteredNav = useMemo(() => {
-    const nq = deferredNavSearch.trim().toLowerCase();
-    return CONTROL_NAV_ITEMS.filter((i) => i.label.toLowerCase().includes(nq));
+    const nq = normalizeNavSearch(deferredNavSearch);
+    return CONTROL_NAV_ITEMS.filter((i) => normalizeNavSearch(i.label).includes(nq));
   }, [deferredNavSearch]);
 
   const q = deferredGlobalSearch.trim().toLowerCase();
@@ -195,7 +225,7 @@ export function ControlShell({
         <button
           type="button"
           aria-label="Đóng menu điều hướng"
-          onClick={() => setDrawerOpen(false)}
+          onClick={closeDrawer}
           className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-sm hover:bg-primary-navy-hover xl:hidden"
         >
           <X className="h-5 w-5" aria-hidden="true" />
@@ -236,7 +266,7 @@ export function ControlShell({
               prefetch
               onClick={(e) => {
                 handleNavClick(item.href, e);
-                setDrawerOpen(false);
+                closeDrawer();
               }}
               aria-current={pathname === item.href ? "page" : undefined}
               aria-busy={pending ? "true" : undefined}
@@ -285,17 +315,20 @@ export function ControlShell({
 
       {/* Responsive Drawer for <= 1279px */}
       {drawerOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex xl:hidden"
+        <dialog
+          id="control-navigation-drawer"
+          ref={drawerRef}
+          className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none border-0 bg-transparent p-0 backdrop:bg-text-main/50 xl:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Menu điều hướng Control"
+          onCancel={(event) => { event.preventDefault(); closeDrawer(); }}
+          onClick={(event) => { if (event.target === event.currentTarget) closeDrawer(); }}
         >
-          <div className="fixed inset-0 bg-text-main/50" onClick={() => setDrawerOpen(false)} />
-          <aside className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col overflow-hidden bg-primary-navy text-on-primary-navy shadow-xl">
+          <aside className="flex h-full w-[280px] max-w-[85vw] flex-col overflow-hidden bg-primary-navy text-on-primary-navy shadow-xl">
             {renderSidebarBody()}
           </aside>
-        </div>
+        </dialog>
       ) : null}
 
       {/* MAIN WORKSPACE (cuộn độc lập bên phải) */}
@@ -312,7 +345,11 @@ export function ControlShell({
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
+              ref={menuButtonRef}
               aria-label="Mở menu điều hướng"
+              aria-haspopup="dialog"
+              aria-expanded={drawerOpen}
+              aria-controls="control-navigation-drawer"
               onClick={() => setDrawerOpen(true)}
               className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-border-default bg-surface text-text-main hover:bg-surface-subtle xl:hidden"
             >

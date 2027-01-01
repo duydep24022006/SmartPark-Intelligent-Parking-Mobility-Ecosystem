@@ -191,7 +191,7 @@ export default function GoDiscoverPage() {
         </button>
       </div>
 
-      {gpsNotice ? <p role="status" className="text-[11px] font-medium text-action-blue">{gpsNotice}</p> : null}
+      {gpsNotice ? <p role="status" className="text-[0.6875rem] font-medium text-action-blue">{gpsNotice}</p> : null}
 
       <div className="grid grid-cols-2 gap-2">
         <select
@@ -274,7 +274,7 @@ export default function GoDiscoverPage() {
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface px-3 py-2 text-[11px] font-medium text-text-secondary">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface px-3 py-2 text-[0.6875rem] font-medium text-text-secondary">
         <span className="font-semibold text-primary-navy">Mức sức chứa:</span>
         {CAPACITY_LEVEL_LEGEND.map((item) => (
           <span key={item.level} className="inline-flex items-center gap-1">
@@ -410,7 +410,7 @@ export default function GoDiscoverPage() {
                     style={{ width: `${usedPct}%` }}
                   />
                 </div>
-                <div className="flex justify-between text-[11px] text-text-secondary">
+                <div className="flex justify-between text-[0.6875rem] text-text-secondary">
                   <span>Đang gửi: {lot.present} xe</span>
                   <span>Đang giữ suất: {lot.held} chỗ</span>
                 </div>

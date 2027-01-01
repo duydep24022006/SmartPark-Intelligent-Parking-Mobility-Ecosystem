@@ -8,6 +8,7 @@ import { useControlRole } from "@/providers/RoleContext";
 
 const UNKNOWN = "Chưa xác nhận";
 const SEARCH_NORMALIZE = (value: string) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+const normalizePlateSearch = (value: string) => SEARCH_NORMALIZE(value).replace(/[^a-z0-9]/g, "");
 
 interface KycVehicleItem {
   id: string;
@@ -55,6 +56,7 @@ export default function ControlCustomersPage() {
   const canManage = backendConnected && (role === "SYS_ADMIN" || role === "SYS_SUPPORT");
   const deferredSearch = useDeferredValue(search);
   const q = SEARCH_NORMALIZE(deferredSearch.trim());
+  const plateQuery = normalizePlateSearch(deferredSearch);
 
   const filteredCustomers = useMemo(
     () => customers.filter((c) =>
@@ -65,8 +67,9 @@ export default function ControlCustomersPage() {
   const filteredKyc = useMemo(
     () => items.filter((item) =>
       (kycFilter === "ALL" || item.status === kycFilter) &&
-      (!q || [item.plate, item.owner, item.smartId].some((value) => SEARCH_NORMALIZE(value ?? "").includes(q)))),
-    [items, kycFilter, q]
+      (!q || (/[\p{L}\p{N}]/u.test(q) && ([item.plate, item.owner, item.smartId].some((value) => SEARCH_NORMALIZE(value ?? "").includes(q)) ||
+        (plateQuery && normalizePlateSearch(item.plate).includes(plateQuery)))))),
+    [items, kycFilter, q, plateQuery]
   );
 
   async function handleRefresh() {

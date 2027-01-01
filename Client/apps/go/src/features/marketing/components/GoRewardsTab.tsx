@@ -98,7 +98,7 @@ export function GoRewardsTab({
                   <button
                     type="button"
                     onClick={() => void handleMarkRead(n.id)}
-                    className="shrink-0 rounded-md border border-action-blue px-2 py-1 text-[11px] font-semibold text-action-blue"
+                    className="shrink-0 rounded-md border border-action-blue px-2 py-1 text-[0.6875rem] font-semibold text-action-blue"
                   >
                     Đã đọc
                   </button>
