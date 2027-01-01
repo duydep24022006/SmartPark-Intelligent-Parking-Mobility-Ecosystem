@@ -22,7 +22,8 @@ import {
   type PartnerRole,
 } from "@smartpark/ui";
 import { hasConfirmedPricing, isPartnerSessionClosed, parsePartnerSessions, pendingPricingMessage, type PartnerSession, type PartnerSessionApi } from "@/features/parking/types/session-state";
-import { sendWalkInAction, walkInFailure, type WalkInScope, type WalkInAction, type WalkInResult } from "@/features/parking/api/walk-in-entry";
+import { sendWalkInAction, walkInFailure, walkInEntryUiEnabled, type WalkInScope, type WalkInAction, type WalkInResult } from "@/features/parking/api/walk-in-entry";
+import { fetchWalkInBaseEstimate, type WalkInBaseEstimate } from "@/features/parking/api/walk-in-base-estimate";
 import { gatePresentation, parseGateWorkspace, type GateWorkspace } from "@/features/parking/types/gate-workspace";
 import { parseLotCapabilities, confirmedCapabilityReceipt, validCapabilityUpdate, type CapabilityScope, type CapabilityUpdate, type CapabilityMutationResult } from "@/features/lot/types/lot-capability-state";
 export type { PartnerSession } from "@/features/parking/types/session-state";
@@ -139,6 +140,7 @@ interface PartnerStateValue {
   entryAdmission: "allowed" | "denied" | "unknown";
   readGateWorkspace: (lotId: string, role: PartnerRole) => Promise<GateWorkspace | null>;
   walkInEntryRequestLive: (scope: WalkInScope, action: WalkInAction) => Promise<WalkInResult>;
+  readWalkInBaseEstimate: (scope: WalkInScope, sessionId: string) => Promise<ApiResult<WalkInBaseEstimate>>;
   readHandover: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
   readActivityReport: (lotId: string, role: PartnerRole, operatorId: string, from: string, to: string, signal: AbortSignal) => Promise<ApiResult<unknown>>;
   readLotCapacity: (lotId: string, role: PartnerRole, operatorId: string, signal?: AbortSignal) => Promise<ApiResult<unknown>>;
@@ -1180,6 +1182,19 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
     const result=await sendWalkInAction(token,scope,action);
     return current()?result:walkInFailure(401);
   },[gateAdmissionKey]);
+  const readWalkInBaseEstimate=useCallback(async(scope:WalkInScope,sessionId:string):Promise<ApiResult<WalkInBaseEstimate>>=>{
+    const token=tokenRef.current,key=gateAdmissionKey(scope.lotId,scope.role),snapshot=verifiedSessionsRef.current;
+    const current=()=>{
+      const row=snapshot?.rows.find(s=>s.id===sessionId);
+      return walkInEntryUiEnabled&&key!==null&&tokenRef.current===token&&gateAdmissionKey(scope.lotId,scope.role)===key&&
+        currentUserRef.current?.userId===scope.operatorId&&sessionScopeConfirmed()&&verifiedSessionsRef.current===snapshot&&
+        row?.walkInPricing===true&&row.pricingStatus==="PENDING_CALCULATION"&&
+        (row.state==="ACTIVE"||row.state==="AWAITING_PAYMENT");
+    };
+    if(!token||!current())return {ok:false,status:403};
+    const result=await fetchWalkInBaseEstimate(token,scope.lotId,sessionId);
+    return current()?result:{ok:false,status:401};
+  },[gateAdmissionKey,sessionScopeConfirmed]);
   const listEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string)=>withEvidenceScope(scope,token=>listGateEvidence(token,scope,sessionId)),[withEvidenceScope]);
   const readEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,imageId:string)=>withEvidenceScope(scope,token=>readGateEvidence(token,scope,sessionId,imageId)),[withEvidenceScope]);
   const uploadEvidenceLive=useCallback((scope:EvidenceScope,sessionId:string,direction:EvidenceDirection,photo:Blob,requestId:string)=>withEvidenceScope(scope,token=>uploadGateEvidence(token,scope,sessionId,direction,photo,requestId)),[withEvidenceScope]);
@@ -1516,6 +1531,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadCapabilities,
       readGateWorkspace,
       walkInEntryRequestLive,
+      readWalkInBaseEstimate,
       readHandover,
       readLotCapacity,
       readActivityReport,
@@ -1578,6 +1594,7 @@ export function PartnerProvider({ children, privilegedOtpEnabled = false }: { ch
       reloadCapabilities,
       readGateWorkspace,
       walkInEntryRequestLive,
+      readWalkInBaseEstimate,
       readHandover,
       readLotCapacity,
       readActivityReport,

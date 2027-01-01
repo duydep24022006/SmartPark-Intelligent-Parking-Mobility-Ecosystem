@@ -112,4 +112,85 @@ class WalkInEntryApiIntegrationTest extends BookedEntryApiIntegrationTest {
         assertThat(json(response).path("photoMode").asText()).isEqualTo("NO_CAMERA");
         assertThat(json(response).path("entryConfigured").asBoolean()).isTrue();
     }
+    String estimatePath(UUID scope,UUID session){return "/api/v1/partner/lots/"+scope+"/sessions/"+session+"/walk-in-base-estimate";}
+    JsonNode estimate(UUID scope,UUID session,String token,int expected)throws Exception{
+        var result=mvc.perform(get(estimatePath(scope,session)).header("Authorization","Bearer "+token))
+                .andExpect(status().is(expected)).andReturn();
+        assertThat(result.getResponse().getHeader("Cache-Control")).contains("no-store");
+        return json(result);
+    }
+    @Test void ordinaryBaseEstimatePinsOwnerRateAndNeverCreatesPaymentOrExit()throws Exception{
+        noCamera();String token=issueOrdinary();
+        UUID session=UUID.fromString(submit(UUID.randomUUID().toString(),manual(token),201).path("sessionId").asText());
+        var list=json(mvc.perform(get("/api/v1/partner/lots/"+lot+"/sessions").header("Authorization","Bearer "+guardToken))
+                .andExpect(status().isOk()).andReturn());
+        var row=list.get(0);
+        assertThat(row.path("id").asText()).isEqualTo(session.toString());
+        assertThat(row.path("walkInPricing").asBoolean()).isTrue();
+        assertThat(row.has("ticketQrCode")&&row.get("ticketQrCode").isNull()).isTrue();
+        assertThat(row.has("totalFee")&&row.get("totalFee").isNull()).isTrue();
+
+        // Superseding a tariff must not retroactively change this actual admission pin.
+        java.time.Instant later=java.time.Instant.now().plusSeconds(1);
+        jdbc.update("UPDATE tariffs SET status='ARCHIVED',effective_to=? WHERE id=?",Timestamp.from(later),tariff);
+        UUID newTariff=UUID.randomUUID();
+        jdbc.update("INSERT INTO tariffs(id,lot_id,vehicle_type,version,status,effective_from) VALUES(?,?,'CAR',2,'PUBLISHED',?)",newTariff,lot,Timestamp.from(later));
+        jdbc.update("INSERT INTO tariff_rules(tariff_id,rule_type,block_minutes,price) VALUES(?,'ELAPSED_BLOCK',30,9999)",newTariff);
+        var value=estimate(lot,session,guardToken,200);
+        assertThat(value.size()).isEqualTo(16);
+        assertThat(value.path("lotId").asText()).isEqualTo(lot.toString());
+        assertThat(value.path("sessionId").asText()).isEqualTo(session.toString());
+        assertThat(value.path("tariffId").asText()).isEqualTo(tariff.toString());
+        assertThat(value.path("tariffVersion").asInt()).isEqualTo(1);
+        assertThat(value.path("blockPriceVnd").asLong()).isEqualTo(1234L);
+        assertThat(value.path("baseAmountVnd").asLong()).isEqualTo(1234L);
+        assertThat(java.time.Duration.between(java.time.Instant.parse(value.path("quoteAt").asText()),
+                java.time.Instant.parse(value.path("expiresAt").asText())).toSeconds()).isEqualTo(300);
+        assertThat(value.path("basis").asText()).isEqualTo("BASE_ONLY");
+        assertThat(value.path("pricingStatus").asText()).isEqualTo("PENDING_CALCULATION");
+        assertThat(value.has("totalFee")&&value.get("totalFee").isNull()).isTrue();
+        assertThat(value.path("paymentAuthorized").asBoolean()).isFalse();
+        assertThat(value.path("exitAuthorized").asBoolean()).isFalse();
+        assertThat(value.toString()).doesNotContain(token,actualPlate,driver.toString());
+        call("/api/v1/partner/lots/"+lot+"/sessions/"+session+"/pay",guardToken,Map.of("exitPlate",actualPlate),409);
+        call("/api/v1/partner/lots/"+lot+"/sessions/"+session+"/exit",guardToken,Map.of("exitPlate",actualPlate),409);
+        assertThat(count("SELECT count(*) FROM parking_sessions WHERE id=? AND pricing_status='PENDING_CALCULATION' AND base_fee=0 AND total_fee=0 AND paid_at IS NULL AND exit_at IS NULL",session)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM payments WHERE session_id=?",session)).isZero();
+        assertThat(count("SELECT count(*) FROM wallet_transactions WHERE wallet_id=?",wallet)).isZero();
+        assertThat(count("SELECT count(*) FROM barrier_commands WHERE gate_id=?",gate)).isZero();
+
+        // Even an in-place rule change without a version bump is not silently repriced.
+        jdbc.update("UPDATE tariff_rules SET price=4321 WHERE tariff_id=?",tariff);
+        estimate(lot,session,guardToken,409);
+    }
+    @Test void estimateRejectsLegacyBookedForeignAndRevokedWithoutSideEffects()throws Exception{
+        // The confirmed booked entry uses its own immutable lane, never the ordinary estimate.
+        UUID booked=UUID.fromString(confirm(lot,guardToken,command(),201).path("sessionId").asText());
+        estimate(lot,booked,guardToken,409);
+        UUID legacy=UUID.randomUUID();
+        jdbc.update("INSERT INTO parking_sessions(id,lot_id,plate_normalized,entry_gate_id,tariff_id,entry_at,base_fee,total_fee,vehicle_type) VALUES(?,?,?,?,?,?,30000,30000,'CAR')",
+                legacy,lot,"LEG"+legacy.toString().replace("-","").substring(0,8).toUpperCase(Locale.ROOT),gate,tariff,Timestamp.from(now));
+        estimate(lot,legacy,guardToken,409);
+        var legacyList=json(mvc.perform(get("/api/v1/partner/lots/"+lot+"/sessions").header("Authorization","Bearer "+guardToken))
+                .andExpect(status().isOk()).andReturn());
+        JsonNode legacyRow=null;
+        for(JsonNode item:legacyList)if(item.path("id").asText().equals(legacy.toString()))legacyRow=item;
+        assertThat(legacyRow).isNotNull();assertThat(legacyRow.path("walkInPricing").asBoolean()).isFalse();
+        assertThat(legacyRow.path("ticketQrCode").asText()).startsWith("SP-TKT-");
+        estimate(other,booked,guardToken,403);
+        estimate(lot,UUID.randomUUID(),guardToken,404);
+        estimate(lot,booked,otherGuardToken,403);
+        estimate(lot,booked,driverToken,403);
+        mvc.perform(get(estimatePath(lot,booked)+"?unexpected=1").header("Authorization","Bearer "+guardToken))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(get(estimatePath(lot,booked)).header("Authorization","Bearer "+guardToken).content("x"))
+                .andExpect(status().isUnprocessableEntity());
+        mvc.perform(post(estimatePath(lot,booked)).header("Authorization","Bearer "+guardToken))
+                .andExpect(status().isMethodNotAllowed());
+        jdbc.update("UPDATE user_roles SET status='REVOKED' WHERE user_id=?",guard);
+        estimate(lot,booked,guardToken,403);
+        assertThat(count("SELECT count(*) FROM payments WHERE lot_id=?",lot)).isZero();
+        assertThat(count("SELECT count(*) FROM barrier_commands WHERE gate_id=?",gate)).isZero();
+    }
+
 }

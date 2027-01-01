@@ -19,9 +19,13 @@ public class WalkInEntryConfiguration {
             TenantAuthorizationService auth,GoStrictEmailOtpPolicy strict,GoEmailOtpRepository otp,Clock clock){
         return new WalkInEntryQrService(jdbc,manager,auth,strict,otp,clock);
     }
+    @Bean WalkInPricingService walkInPricingService(JdbcTemplate jdbc,PlatformTransactionManager manager,
+            TenantAuthorizationService auth,ParkingTariffCatalog catalog,ParkingTariffQuoteService quotes,Clock clock){
+        return new WalkInPricingService(jdbc,manager,auth,catalog,quotes,clock);
+    }
     @Bean WalkInAdmissionService walkInAdmissionService(JdbcTemplate jdbc,PlatformTransactionManager manager,
-            TenantAuthorizationService auth,ParkingTariffCatalog catalog,ParkingTariffQuoteService quotes,
-            AuditService audit,Clock clock,WalkInEntryQrService qr,GateEvidenceService evidence){
-        return new WalkInAdmissionService(jdbc,manager,auth,new WalkInPricingService(jdbc,manager,auth,catalog,quotes,clock),audit,qr,evidence.preEntryClaims());
+            TenantAuthorizationService auth,WalkInPricingService pricing,
+            AuditService audit,WalkInEntryQrService qr,GateEvidenceService evidence){
+        return new WalkInAdmissionService(jdbc,manager,auth,pricing,audit,qr,evidence.preEntryClaims());
     }
 }

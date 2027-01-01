@@ -9,6 +9,7 @@ import { AlertBanner, CapacityBar, StatusBadge, computeAvailableCapacity, format
 import { usePartner } from "@/providers/PartnerContext";
 import { formatPartnerFee, hasConfirmedPricing, isPartnerSessionClosed, pendingPricingMessage, type PartnerSession } from "../types/session-state";
 import { walkInEntryUiEnabled } from "../api/walk-in-entry";
+import { WalkInBaseEstimatePanel } from "../components/WalkInBaseEstimatePanel";
 import { useGateEvidence } from "../hooks/useGateEvidence";
 import { useGateCameraOwner, useGateLaneState } from "../hooks/useGateLaneState";
 import { normalizeEvidencePlate } from "../api/gate-evidence";
@@ -38,7 +39,7 @@ export default function GateSimulatorPage() {
   const {
     lots, selectedLotId, setSelectedLotId, currentLot, sessions, sessionsConfirmed, canActOnSession, canSettleSession, loadState, reloadSessions,
     offlineMode, setOfflineMode, offlineQueueCount, recordVehicleEntryLive, markSessionPaidLive, confirmVehicleExitedLive,
-    currentUser, role, backendConnected, readGateWorkspace, requestPlateOcrLive, liveCapabilities, gateWorkspaceRevision, entryAdmission,
+    currentUser, role, backendConnected, readGateWorkspace, requestPlateOcrLive, liveCapabilities, gateWorkspaceRevision, entryAdmission, readWalkInBaseEstimate,
   } = usePartner();
 
   // Bind this ephemeral publisher to the current authenticated operator, role and lot.
@@ -506,6 +507,11 @@ export default function GateSimulatorPage() {
               </AlertBanner> : sessions.length >= 80 ? <p className="text-xs text-warning-text">Chỉ hiển thị các phiên đã tải (tối đa 80 phiên gần đây).</p> : null}
               {sessionsConfirmed && !selectedExitSession && activeSessions.length > 0 && <AlertBanner tone="info">Chọn đúng phiên xe trước khi quét QR hoặc đối chiếu biển số.</AlertBanner>}
               {pricingPending && <AlertBanner tone="warning">{pendingPricingMessage} <button type="button" disabled={exitBusy} onClick={() => void reloadSessions()} className="ml-2 min-h-11 underline">Tải lại phí</button></AlertBanner>}
+              {walkInEntryUiEnabled && pricingPending && selectedActionable && selectedExitSession?.walkInPricing === true &&
+                (selectedExitSession.state === "ACTIVE" || selectedExitSession.state === "AWAITING_PAYMENT") &&
+                backendConnected && !offlineMode && !exitBusy && gateActorGranted && currentLot.id === selectedLotId && loadState.lots === "ready" &&
+                <WalkInBaseEstimatePanel key={JSON.stringify([ownerScope,gateWorkspaceRevision,selectedExitSession.id])}
+                  read={()=>readWalkInBaseEstimate({lotId:selectedLotId,operatorId:gateActorId,role},selectedExitSession.id)}/>}
               {selectedSettleReady && selectedExitSession?.fee === 0 && <AlertBanner tone="info">Phí đã xác nhận: 0 ₫, không phát sinh khoản thu. Vẫn phải đối chiếu biển số và mã vé trước khi xác nhận xe ra.</AlertBanner>}
               {selectedExitSession?.theftLocked ? (
                 <AlertBanner tone="error" title="CẢNH BÁO AN NINH: XE ĐANG BẬT KHÓA CHỐNG TRỘM">

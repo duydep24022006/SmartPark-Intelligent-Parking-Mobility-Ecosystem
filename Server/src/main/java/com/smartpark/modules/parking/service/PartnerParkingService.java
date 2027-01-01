@@ -124,7 +124,7 @@ public class PartnerParkingService {
                        COALESCE(u.smart_id, 'Vãng lai') AS smart_id,
                        ps.entry_at, ps.paid_at, ps.exit_at,
                        CASE WHEN ps.pricing_status = 'PENDING_CALCULATION' THEN NULL ELSE ps.total_fee END AS total_fee,
-                       ps.pricing_status, ps.status, ps.parking_note,
+                       ps.pricing_status, ps.walk_in_pricing, ps.status, ps.parking_note,
                        ps.ticket_qr_code, ps.exit_qr_verified_at,
                        COALESCE(v.theft_locked, FALSE) AS theft_locked
                 FROM parking_sessions ps
@@ -136,7 +136,9 @@ public class PartnerParkingService {
                 """, (rs, rowNum) -> {
             UUID id = UUID.fromString(rs.getString("id"));
             String storedTicket = rs.getString("ticket_qr_code");
-            String effectiveTicket = storedTicket != null
+            boolean walkInPricing = rs.getBoolean("walk_in_pricing");
+            boolean pendingOrdinary = walkInPricing && "PENDING_CALCULATION".equals(rs.getString("pricing_status"));
+            String effectiveTicket = pendingOrdinary ? null : storedTicket != null
                     ? storedTicket
                     : "SP-TKT-" + id.toString().substring(0, 6).toUpperCase(Locale.ROOT);
             boolean hasGoAccount = rs.getObject("user_id") != null;
@@ -157,7 +159,8 @@ public class PartnerParkingService {
                     effectiveTicket,
                     rs.getBoolean("theft_locked"),
                     hasGoAccount,
-                    rs.getTimestamp("exit_qr_verified_at") != null
+                    rs.getTimestamp("exit_qr_verified_at") != null,
+                    walkInPricing
             );
         }, lotId);
     }

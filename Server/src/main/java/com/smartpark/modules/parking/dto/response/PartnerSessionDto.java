@@ -19,9 +19,10 @@ public record PartnerSessionDto(
         ParkingPricingStatus pricingStatus,
         String status,
         String parkingNote,
-        String ticketQrCode,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String ticketQrCode,
         boolean theftLocked,
         boolean requiresSmartPassQr,
-        boolean exitQrVerified
+        boolean exitQrVerified,
+        boolean walkInPricing
 ) {
 }

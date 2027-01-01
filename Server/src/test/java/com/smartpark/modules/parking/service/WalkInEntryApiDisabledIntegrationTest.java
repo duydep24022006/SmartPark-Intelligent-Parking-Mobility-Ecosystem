@@ -25,4 +25,11 @@ class WalkInEntryApiDisabledIntegrationTest extends BookedEntryApiIntegrationTes
                 .header("Authorization","Bearer "+guardToken))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound());
     }
+    @Test void ordinaryBaseEstimateAbsentByDefault()throws Exception{
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                "/api/v1/partner/lots/"+lot+"/sessions/"+java.util.UUID.randomUUID()+"/walk-in-base-estimate")
+                .header("Authorization","Bearer "+guardToken))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound());
+    }
+
 }

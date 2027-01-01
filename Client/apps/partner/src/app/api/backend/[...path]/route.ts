@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { partnerOtpEnabled, configuredPartnerOtpOrigins } from "@/features/identity/partner-otp-config";
 import { parseReport, rangeDays } from "@/features/reports/activity-report";
 import { isPartnerOtpAuthResponse } from "@/features/identity/partner-otp-api";
+import { parseWalkInBaseEstimate } from "@/features/parking/api/walk-in-base-estimate";
 
 const BACKEND_BASE = process.env.SMARTPARK_API_URL ?? "http://127.0.0.1:8080";
 const REFRESH_COOKIE_NAME = "sp_refresh_partner";
@@ -94,7 +95,10 @@ async function proxyRequest(
   const canonicalUuidSegment = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   const captureRoute = new RegExp(`^api/v1/partner/lots/(${canonicalUuidSegment})/gates/(${canonicalUuidSegment})/walk-in-entry-evidence(?:/(${canonicalUuidSegment}))?$`).exec(cleanRelPath);
   const captureUpload = Boolean(captureRoute && !captureRoute[3]);
-  const privateWalkIn = walkInQr || captureNamespace;
+  const estimateNamespace=/^api\/v1\/partner\/lots\/[^/]+\/sessions\/[^/]+\/walk-in-base-estimate(?:\/|$)/i;
+  const privateEstimate=estimateNamespace.test(cleanRelPath)||estimateNamespace.test(pathWithoutMatrixParams);
+  const estimateRoute=new RegExp(`^api/v1/partner/lots/(${canonicalUuidSegment})/sessions/(${canonicalUuidSegment})/walk-in-base-estimate$`).exec(cleanRelPath);
+  const privateWalkIn = walkInQr || captureNamespace || privateEstimate;
   const otpNamespace = /(?:^|\/)email-otp(?:\/|$)/i.test(cleanRelPath);
   const otpRequest = cleanRelPath === "api/v1/auth/partner/email-otp/request";
   const otpLogin = cleanRelPath === "api/v1/auth/partner/email-otp/login";
@@ -157,6 +161,17 @@ async function proxyRequest(
     const headers=new Headers(init.headers);headers.set("Cache-Control","no-store");
     return NextResponse.json(body,{...init,headers});
   };
+  if(privateEstimate){
+    if(!estimateRoute||request.nextUrl.search)return json({code:"VALIDATION_ERROR"},{status:400});
+    if(request.method!=="GET")return json({code:"METHOD_NOT_ALLOWED"},{status:405});
+    const authorization=request.headers.get("authorization");
+    if(!authorization||!/^Bearer [A-Za-z0-9._~+\/-]+={0,2}$/.test(authorization))return json({code:"AUTH_REQUIRED"},{status:401});
+    const length=request.headers.get("content-length");
+    if(request.body!==null||(length!==null&&length!=="0")||request.headers.has("transfer-encoding"))
+      return json({code:"VALIDATION_ERROR"},{status:400});
+    const site=request.headers.get("sec-fetch-site");
+    if(site!==null&&site!=="same-origin")return json({code:"FORBIDDEN"},{status:403});
+  }
   if (walkInQr) {
     if ((!exactWalkInQr && !gateDirectory) || request.nextUrl.search) return json({code:"VALIDATION_ERROR"},{status:400});
     if (request.method!==(gateDirectory?"GET":"POST")) return json({code:"METHOD_NOT_ALLOWED"},{status:405});
@@ -206,7 +221,7 @@ async function proxyRequest(
   }
 
   const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader && Number(contentLengthHeader) > (binaryUpload || captureUpload ? MAX_EVIDENCE_BYTES : captureNamespace || gateDirectory ? 0 : walkInQr ? 2048 : MAX_BODY_BYTES)) {
+  if (contentLengthHeader && Number(contentLengthHeader) > (binaryUpload || captureUpload ? MAX_EVIDENCE_BYTES : captureNamespace || gateDirectory || privateEstimate ? 0 : walkInQr ? 2048 : MAX_BODY_BYTES)) {
     return json(
       { code: "VALIDATION_ERROR", message: "Kích thước dữ liệu gửi lên vượt giới hạn cho phép" },
       { status: 413 }
@@ -223,7 +238,7 @@ async function proxyRequest(
   if ((privateWalkIn || report) && (baseUrl.username || baseUrl.password)) return json({code:"DEPENDENCY_UNAVAILABLE"},{status:503});
   const forwardHeaders = new Headers();
   if (stagingEnabled && stagingKey) forwardHeaders.set("X-SmartPark-Staging-Key", stagingKey);
-  for (const name of (report ? ["authorization"] : ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"])) {
+  for (const name of ((report || privateEstimate) ? ["authorization"] : ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"])) {
     const val = request.headers.get(name);
     if (val) forwardHeaders.set(name, val);
   }
@@ -262,7 +277,7 @@ async function proxyRequest(
           if(data && typeof data==="object" && !Array.isArray(data) && data.evidenceState==="VERIFIED_CAPTURE")expectedPhoto=data;
         } catch { /* backend rejects malformed request */ }
       }
-    } else if (captureNamespace || gateDirectory) {
+    } else if (captureNamespace || gateDirectory || privateEstimate) {
       if(request.body){
         const bytes=await readLimitedBytes(request.body,0);
         if(!bytes)return json({code:"VALIDATION_ERROR"},{status:400});
@@ -288,7 +303,21 @@ async function proxyRequest(
     const resHeaders = new Headers();
     if(evidence || emailOtp || privateWalkIn || handover || report)resHeaders.set("Cache-Control","no-store");
     let responseBody: string | ArrayBuffer;
-    if(privateWalkIn){
+    if(privateEstimate){
+      const error=(code:string,status:number)=>json({code},{status});
+      if(upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
+        return error("INVALID_ESTIMATE_RESPONSE",502);
+      const bytes=await readLimitedBytes(upstream.body,4096,false);
+      if(!bytes)return error("INVALID_ESTIMATE_RESPONSE",502);
+      try {
+        const data:unknown=JSON.parse(new TextDecoder().decode(bytes));
+        if(!data||typeof data!=="object"||Array.isArray(data))return error("INVALID_ESTIMATE_RESPONSE",502);
+        if(!upstream.ok)return upstream.status>=400&&upstream.status<=599
+          ?error("ESTIMATE_UNAVAILABLE",upstream.status):error("INVALID_ESTIMATE_RESPONSE",502);
+        const result=estimateRoute&&parseWalkInBaseEstimate(data,estimateRoute[1]??"",estimateRoute[2]??"");
+        return upstream.status===200&&result?json(result,{status:200}):error("INVALID_ESTIMATE_RESPONSE",502);
+      }catch{return error("INVALID_ESTIMATE_RESPONSE",502);}
+    } else if(privateWalkIn){
       if(!upstream.body || upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")
         return json({code:"INVALID_QR_RESPONSE"},{status:502});
       const bytes=gateDirectory?await readLimitedBytes(upstream.body,65536,false):await readLimitedBytes(upstream.body,4096);

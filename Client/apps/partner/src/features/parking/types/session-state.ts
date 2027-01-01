@@ -5,7 +5,7 @@ export { hasConfirmedPricing, parsePartnerPricing, pendingPricingMessage, type P
 export type PartnerSessionState = SessionLifecycleState | "CANCELLED";
 
 /** Partner-only wire adaptation while the legacy shared Go/UI types stay untouched. */
-export type PartnerSessionApi = Omit<LivePartnerSession, "totalFee"> & (
+export type PartnerSessionApi = Omit<LivePartnerSession, "totalFee"> & {walkInPricing?: boolean} & (
   | { pricingStatus: "PENDING_CALCULATION"; totalFee: null }
   | { pricingStatus?: "LEGACY" | "FINALIZED"; totalFee: number }
 );
@@ -20,6 +20,7 @@ type PartnerSessionFields = {
   theftLocked: boolean;
   requiresSmartPassQr: boolean;
   exitQrVerified: boolean;
+  walkInPricing?: boolean;
 };
 export type PartnerSession = PartnerSessionFields & PartnerPricing;
 
@@ -57,6 +58,9 @@ export function parsePartnerSessions(payload: unknown, lotId: string): PartnerSe
         typeof s.plate !== "string" || !s.plate.trim() || typeof s.customerName !== "string" ||
         typeof s.smartId !== "string" || typeof s.entryAt !== "string" || !Number.isFinite(Date.parse(s.entryAt)) ||
         (s.ticketQrCode != null && typeof s.ticketQrCode !== "string") ||
+        (s.walkInPricing != null && typeof s.walkInPricing !== "boolean") ||
+        (s.walkInPricing === true && (pricing.pricingStatus === "LEGACY" ||
+          (pricing.pricingStatus === "PENDING_CALCULATION" && s.ticketQrCode != null))) ||
         [s.theftLocked, s.requiresSmartPassQr, s.exitQrVerified].some(value => value != null && typeof value !== "boolean")) {
       return null;
     }
@@ -73,6 +77,7 @@ export function parsePartnerSessions(payload: unknown, lotId: string): PartnerSe
       theftLocked: s.theftLocked === true,
       requiresSmartPassQr: s.requiresSmartPassQr === true,
       exitQrVerified: s.exitQrVerified === true,
+      walkInPricing: s.walkInPricing === true,
     });
   }
   return result;
